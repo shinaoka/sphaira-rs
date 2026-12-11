@@ -16,12 +16,16 @@ use crate::radial::RadialTable;
 ///
 /// Uses the power series for `x < max(l, 0.5)` and upward recurrence otherwise (stable there).
 ///
+/// Local stand-in until `spherical_jn` lands in `tsci-specials`
+/// (`tensor4all/tenferro-sci-rs#13`; see `shinaoka/sphaira-rs#13`).
+///
 /// ```
 /// use sphaira_atomdata::spherical_bessel_j;
 /// assert!((spherical_bessel_j(0, 1.0) - 1.0f64.sin()).abs() < 1e-15);
 /// assert_eq!(spherical_bessel_j(2, 0.0), 0.0);
 /// assert_eq!(spherical_bessel_j(0, 0.0), 1.0);
 /// ```
+// upstream: tensor4all/tenferro-sci-rs#13
 pub fn spherical_bessel_j(l: usize, x: f64) -> f64 {
     if x == 0.0 {
         return if l == 0 { 1.0 } else { 0.0 };

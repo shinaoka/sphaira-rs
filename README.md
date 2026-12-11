@@ -24,6 +24,15 @@ Key design chapters:
 - [Data structures for a parallel SCF](https://github.com/shinaoka/ab-initio-common-rust-substrate/blob/main/src/methods/lcao-openmx/design/data-structures.md)
 - [A visual guide to the data structures](https://github.com/shinaoka/ab-initio-common-rust-substrate/blob/main/src/methods/lcao-openmx/design/data-structures-guide.md)
 
+## Upstream
+
+Generic numerical routines come from [tenferro-rs](https://github.com/tensor4all/tenferro-rs) and
+[tenferro-sci-rs](https://github.com/tensor4all/tenferro-sci-rs) (tracked in #13). Local stand-ins carried until the
+upstream routine is available:
+
+- `sphaira_atomdata::spherical_bessel_j` (`crates/sphaira-atomdata/src/bessel/mod.rs`) — waiting on
+  [tensor4all/tenferro-sci-rs#13](https://github.com/tensor4all/tenferro-sci-rs/issues/13) (`spherical_jn`).
+
 ## License
 
 Licensed under either of [Apache License 2.0](LICENSE-APACHE) or [MIT license](LICENSE-MIT), at your option.
