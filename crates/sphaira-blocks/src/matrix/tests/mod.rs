@@ -285,8 +285,15 @@ fn hermiticity_check_real_and_complex_across_p1_to_5() {
             fill_hermitian_f64(&mut m, 77);
             m.check_hermitian(comm, 0.0).unwrap()
         });
-        for rep in reports {
+        let worst = reports[0].worst;
+        for rep in &reports {
             assert_eq!(rep.max_abs_error, 0.0);
+            // Every residual ties at exactly 0.0, so this pins the tie-break: the reported location
+            // must agree on every rank of one run at a fixed `P`.
+            assert_eq!(
+                rep.worst, worst,
+                "P={p}: worst location differs across ranks"
+            );
         }
 
         // Complex Hermitian passes with 0.0 residual on all ranks.
@@ -302,8 +309,13 @@ fn hermiticity_check_real_and_complex_across_p1_to_5() {
             fill_hermitian_c64(&mut m, 99);
             m.check_hermitian(comm, 0.0).unwrap()
         });
-        for rep in c_reports {
+        let c_worst = c_reports[0].worst;
+        for rep in &c_reports {
             assert_eq!(rep.max_abs_error, 0.0);
+            assert_eq!(
+                rep.worst, c_worst,
+                "P={p}: worst location differs across ranks"
+            );
         }
     }
 }

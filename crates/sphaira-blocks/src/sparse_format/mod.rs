@@ -144,6 +144,11 @@ impl SparseBlockStructure {
     /// # Errors
     ///
     /// [`BlocksError::ObjectMismatch`] if `graph.n_atoms() != layout.n_atoms()`.
+    ///
+    /// # Panics
+    ///
+    /// If a block element count or the total value length overflows `usize` (no `OrbitalLayout`
+    /// that fits in memory can reach this).
     pub fn from_graph_and_layout(
         graph: &PairGraph,
         layout: &OrbitalLayout,
@@ -551,6 +556,10 @@ impl<T: BlockScalar> BlockMatrix<T> {
     ///   [`BlocksError::InvalidSpinCount`] from [`BlockMatrix::zeros`].
     /// * [`BlocksError::Format`] if `data`'s atom orbital counts or pair set do not match
     ///   `(graph, layout)`.
+    ///
+    /// # Panics
+    ///
+    /// If the packed block layout overflows `usize` (inherited from [`BlockMatrix::zeros`]).
     pub fn import_sparse(
         data: &SparseBlockData<T>,
         graph: Arc<PairGraph>,

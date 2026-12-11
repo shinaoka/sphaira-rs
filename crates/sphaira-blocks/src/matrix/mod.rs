@@ -551,8 +551,17 @@ impl<T: BlockScalar> BlockMatrix<T> {
     /// are gathered deterministically in rank order.
     ///
     /// Every transpose pair `{p, p^T}` is compared exactly once, in the canonical orientation
-    /// `p <= p^T` (a self-transpose pair `p == p^T` once), so both the local work and the reported
-    /// [`HermiticityViolation::pair`] are independent of the rank count and of iteration order.
+    /// `p <= p^T` (a self-transpose pair `p == p^T` once), so the set of measurements — and hence
+    /// [`HermiticityReport::max_abs_error`] — is independent of the rank count and of iteration
+    /// order.
+    ///
+    /// The reported [`HermiticityReport::worst`] location is identical on every rank of one run at a
+    /// fixed rank count `P`, but its tie-break does depend on the rank count: a measurement only
+    /// replaces the current worst on a strict `>`, so a tie is won by the lowest rank attaining it
+    /// (within a rank, same-rank pairs in increasing `PairId` are visited before cross-rank ones,
+    /// which follow in increasing source rank and, per source, increasing `PairId`). With exactly
+    /// tied residuals the location reported at `P = 1` can therefore differ from the one at
+    /// `P = 2`.
     ///
     /// # Errors
     ///
@@ -717,6 +726,12 @@ impl<T: BlockScalar> BlockMatrix<T> {
     /// Asserts Hermiticity within `tol` across all ranks (`data-structures.md` §6.1).
     ///
     /// Returns the [`HermiticityReport`] on success.
+    ///
+    /// `tol` itself takes part in no reduction, but it must be identical on all ranks: it is
+    /// validated *before* entering the collective [`Self::hermiticity_report`], so a rank that
+    /// rejects `tol` returns [`BlocksError::InvalidTolerance`] while its peers enter the
+    /// `alltoallv`/`allgatherv` and block (a deadlock under MPI; only [`sphaira_comm::SimComm`]
+    /// would turn it into a panic). Derive `tol` from a value all ranks agree on.
     ///
     /// # Errors
     ///
