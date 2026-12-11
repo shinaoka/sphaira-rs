@@ -343,4 +343,40 @@ fn parseval_consistency_of_projector_overlaps_on_two_radial_grids() {
         worst_rel < 1e-8,
         "worst |Σ A A / c - ∫r^2 R_a R_b V| = {worst_abs:e} (rel {worst_rel:e})"
     );
+
+    // Direct Parseval check `⟨φ_a|β_a⟩ = c_a` (the claim of the `basis_shells_k` comment): the
+    // `a`-th projector of a given `l` is the Gram–Schmidt image of the `a`-th basis radial
+    // function, so the k-space overlap of the two tables must reproduce `c_a = 1 / channel_inv_c`.
+    // Unlike the closure above, this does not cancel between the two radial grids: `R~_a` is built
+    // on the 120-point GL rule of `[r_min_pao, r_c]` and `b~_a` on the VPS rule, so the residual
+    // is their quadrature mismatch, measured at `2.4e-7` relative and independent of the k grid
+    // (a uniform-trapezoid `k` grid gives the same `2.4e-7`, so it is not an FFT-grid artifact).
+    // `1e-6` pins the claim with ~4x slack; a wrong-grid pairing or a missing `V^{na}` factor moves
+    // it far outside that.
+    let (mut worst_diag_abs, mut worst_diag_rel) = (0.0f64, 0.0f64);
+    for l in 0..=l_max_vna {
+        let basis_of_l: Vec<usize> = (0..n).filter(|&i| table.basis_shells_k[i].l == l).collect();
+        let proj_of_l: Vec<usize> = table
+            .projector_shells_k
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.l == l)
+            .map(|(j, _)| j)
+            .collect();
+        assert!(basis_of_l.len() <= proj_of_l.len());
+        for (&ia, &j) in basis_of_l.iter().zip(&proj_of_l) {
+            for mu in 0..(2 * l + 1) {
+                let col = proj_off[j] + mu;
+                let c_a = 1.0 / table.channel_inv_c[col];
+                let got = a_k[(basis_off[ia] + mu) + n_basis * col];
+                let abs = (got - c_a).abs();
+                worst_diag_abs = worst_diag_abs.max(abs);
+                worst_diag_rel = worst_diag_rel.max(abs / c_a.abs());
+            }
+        }
+    }
+    assert!(
+        worst_diag_rel < 1e-6,
+        "worst |⟨φ_a|β_a⟩ - c_a| = {worst_diag_abs:e} (rel {worst_diag_rel:e})"
+    );
 }
