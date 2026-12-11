@@ -5,7 +5,9 @@ members = ["crates/*"]
 [workspace.package]
 version = "0.0.0"
 edition = "2024"
-rust-version = "1.85"
+# Real minimum: `tenferro* 0.13` and `tsci-specials` declare `rust-version = "1.96"`
+# (dense linear algebra policy in `REPOSITORY_RULES.md`).
+rust-version = "1.96"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/shinaoka/sphaira-rs"
 publish = false

@@ -129,7 +129,7 @@ impl RealGauntTable {
     /// If `l1 > self.l1_max()` or `l2 > self.l2_max()`.
     pub fn entries(&self, l1: usize, l2: usize, big_l: usize) -> &[RealGauntEntry] {
         let l_min = l1.abs_diff(l2);
-        if big_l < l_min || big_l > l1 + l2 || (l1 + l2 + big_l) % 2 != 0 {
+        if big_l < l_min || big_l > l1 + l2 || !(l1 + l2 + big_l).is_multiple_of(2) {
             return &[];
         }
         let idx = (big_l - l_min) / 2;
@@ -174,7 +174,7 @@ pub fn damping_factor(d: f64, r_cut: f64) -> f64 {
 /// (`two-center-overlap-kinetic.md` §2).
 #[inline]
 pub fn two_center_phase(l1: usize, l2: usize, big_l: usize) -> f64 {
-    debug_assert!((l1 + l2 + big_l) % 2 == 0);
+    debug_assert!((l1 + l2 + big_l).is_multiple_of(2));
     let half = (l1 as isize - l2 as isize - big_l as isize) / 2;
     if half.rem_euclid(2) == 0 { 1.0 } else { -1.0 }
 }

@@ -437,7 +437,7 @@ fn parse_old_description(doc: &Document<'_>) -> Result<Description, AtomDataErro
     }
     Ok(ls
         .into_iter()
-        .zip(tokens.chunks_exact(2))
+        .zip(tokens.as_chunks::<2>().0)
         .map(|(l, pair)| (l, (pair[1], None)))
         .collect())
 }
