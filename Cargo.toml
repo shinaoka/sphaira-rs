@@ -11,6 +11,7 @@ repository = "https://github.com/shinaoka/sphaira-rs"
 publish = false
 
 [workspace.dependencies]
+thiserror = "2"
 sphaira-comm = { path = "crates/sphaira-comm" }
 sphaira-atomdata = { path = "crates/sphaira-atomdata" }
 sphaira-structure = { path = "crates/sphaira-structure" }
