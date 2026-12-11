@@ -2,7 +2,9 @@
 //!
 //! Implements the radial-table rules of `pao-basis.md` ("Table of radial functions", "Values outside
 //! the grid") and `nonlocal-pseudopotential.md` §2.7. The book leaves the interpolation scheme free
-//! ((Design)); this crate uses a clamped cubic spline in `x = ln r` (see [`RadialTable`]).
+//! ((Design), naming cubic spline or piecewise cubic Hermite); this crate uses local C1 piecewise
+//! cubic Hermite interpolation in `r` (see [`RadialTable`]), which avoids global spline ringing
+//! near the confinement cutoff radius `r_c`.
 
 use crate::error::AtomDataError;
 
@@ -169,10 +171,10 @@ impl InnerBehavior {
 
 /// A function of `r` tabulated on a [`LogGrid`], with interpolation and out-of-grid rules.
 ///
-/// **Interpolation.** A clamped cubic spline in `x = ln r` (C2; end slopes from the third-order
-/// one-sided finite difference). The book does not prescribe a scheme (`pao-basis.md`, "Values
-/// outside the grid", (Design)); the spline error is `O(dx^4)`, about `1e-7` relative for the
-/// distributed files.
+/// **Interpolation.** Local C1 piecewise cubic Hermite interpolation in `r` with 3-point
+/// Lagrange slopes at interior knots (and one-sided quadratic slopes at the endpoints). Being
+/// local and C1 in `r`, it reproduces smooth radial behavior accurately without global spline
+/// ringing near the confinement cutoff (`pao-basis.md`, "Values outside the grid", (Design)).
 ///
 /// **Out-of-grid values.** `r > r_last` gives 0; `r < r_min` follows the [`InnerBehavior`]; if a
 /// cutoff radius is set (see [`RadialTable::with_cutoff`]) every `r >= r_c` gives exactly 0
@@ -182,7 +184,7 @@ impl InnerBehavior {
 ///
 /// ```
 /// use sphaira_atomdata::{InnerBehavior, LogGrid, RadialTable};
-/// let g = LogGrid::new(-5.0, 0.05, 200).unwrap();
+/// let g = LogGrid::new(-5.0, 0.025, 400).unwrap();
 /// let vals: Vec<f64> = (0..g.len()).map(|i| (-g.r(i).powi(2)).exp()).collect();
 /// let t = RadialTable::new(g, vals, InnerBehavior::Constant).unwrap();
 /// assert!((t.eval(0.7) - (-0.49f64).exp()).abs() < 1e-6);
@@ -192,7 +194,9 @@ impl InnerBehavior {
 pub struct RadialTable {
     grid: LogGrid,
     values: Vec<f64>,
-    d2: Vec<f64>,
+    /// Precomputed `df/dr` slopes at each grid point for local C1 piecewise cubic Hermite
+    /// interpolation in `r`.
+    slopes: Vec<f64>,
     inner: InnerBehavior,
     outer: OuterBehavior,
     cutoff: Option<f64>,
@@ -214,11 +218,11 @@ impl RadialTable {
                 detail: format!("{} values for {} grid points", values.len(), grid.len()),
             });
         }
-        let d2 = spline_second_derivatives(&values, grid.dx());
+        let slopes = hermite_radial_slopes(&grid, &values);
         Ok(Self {
             grid,
             values,
-            d2,
+            slopes,
             inner,
             outer: OuterBehavior::Zero,
             cutoff: None,
@@ -327,21 +331,29 @@ impl RadialTable {
         self.spline(r)
     }
 
-    /// Spline value and derivative at `r` with `r_min <= r <= r_last`.
+    /// Piecewise cubic Hermite value and `df/dr` at `r` with `r_min <= r <= r_last`.
     fn spline(&self, r: f64) -> (f64, f64) {
         let n = self.grid.len();
         let s = (r.ln() - self.grid.x_min()) / self.grid.dx();
         // INVARIANT: negative `s` saturates to 0 in the cast; `i <= n - 2` keeps `i + 1` in range.
         let i = (s.floor() as usize).min(n - 2);
-        let t = (s - i as f64).clamp(0.0, 1.0);
-        let h = self.grid.dx();
+        let r0 = self.grid.r(i);
+        let r1 = self.grid.r(i + 1);
+        let h = r1 - r0;
+        let t = ((r - r0) / h).clamp(0.0, 1.0);
         let (y0, y1) = (self.values[i], self.values[i + 1]);
-        let (m0, m1) = (self.d2[i], self.d2[i + 1]);
-        let u = 1.0 - t;
-        let val = u * y0 + t * y1 + h * h / 6.0 * ((u * u * u - u) * m0 + (t * t * t - t) * m1);
-        let dx_deriv =
-            (y1 - y0) / h + h / 6.0 * (-(3.0 * u * u - 1.0) * m0 + (3.0 * t * t - 1.0) * m1);
-        (val, dx_deriv / r)
+        let (m0, m1) = (self.slopes[i] * h, self.slopes[i + 1] * h);
+        let t2 = t * t;
+        let t3 = t2 * t;
+        let val = (2.0 * t3 - 3.0 * t2 + 1.0) * y0
+            + (t3 - 2.0 * t2 + t) * m0
+            + (-2.0 * t3 + 3.0 * t2) * y1
+            + (t3 - t2) * m1;
+        let dval_dt = (6.0 * t2 - 6.0 * t) * y0
+            + (3.0 * t2 - 4.0 * t + 1.0) * m0
+            + (-6.0 * t2 + 6.0 * t) * y1
+            + (3.0 * t2 - 2.0 * t) * m1;
+        (val, dval_dt / h)
     }
 
     /// `integral r^2 f(r) g(r) dr` by the trapezoidal rule on the table points (as in the book's
@@ -399,37 +411,56 @@ impl RadialTable {
     }
 }
 
-/// Second derivatives (w.r.t. `x`) of the clamped cubic spline through `y` with spacing `h`.
-fn spline_second_derivatives(y: &[f64], h: f64) -> Vec<f64> {
+/// Precomputed `df/dr` slopes at each knot of `grid` via local 3-point Lagrange differentiation
+/// in `r` (convex combination of adjacent secants at interior knots; one-sided quadratic at the
+/// endpoints). Avoids Gibbs ringing across sharp confinement walls and pseudopotential cutoffs.
+fn hermite_radial_slopes(grid: &LogGrid, y: &[f64]) -> Vec<f64> {
     let n = y.len();
-    // INVARIANT: `LogGrid` guarantees n >= 4, so the end-slope stencils below are in range.
-    let d_first = (-11.0 * y[0] + 18.0 * y[1] - 9.0 * y[2] + 2.0 * y[3]) / (6.0 * h);
-    let d_last = (11.0 * y[n - 1] - 18.0 * y[n - 2] + 9.0 * y[n - 3] - 2.0 * y[n - 4]) / (6.0 * h);
-    let mut sub = vec![1.0; n];
-    let mut diag = vec![4.0; n];
-    let mut sup = vec![1.0; n];
-    let mut rhs = vec![0.0; n];
-    diag[0] = 2.0;
-    rhs[0] = 6.0 / h * ((y[1] - y[0]) / h - d_first);
-    for i in 1..n - 1 {
-        rhs[i] = 6.0 / (h * h) * (y[i - 1] - 2.0 * y[i] + y[i + 1]);
+    // INVARIANT: `LogGrid` guarantees n >= 4.
+    let mut slopes = vec![0.0; n];
+    for (k, slot) in slopes.iter_mut().enumerate() {
+        let s = if k == 0 {
+            0
+        } else if k == n - 1 {
+            n - 3
+        } else {
+            k - 1
+        };
+        *slot = lagrange_deriv_at(grid, y, s, 3, k);
     }
-    diag[n - 1] = 2.0;
-    rhs[n - 1] = 6.0 / h * (d_last - (y[n - 1] - y[n - 2]) / h);
-    sub[0] = 0.0;
-    sup[n - 1] = 0.0;
-    // Thomas algorithm.
-    for i in 1..n {
-        let w = sub[i] / diag[i - 1];
-        diag[i] -= w * sup[i - 1];
-        rhs[i] -= w * rhs[i - 1];
+    slopes
+}
+
+/// Derivative `df/dr` at knot `k` of the degree-(m-1) Lagrange polynomial through knots `s..s+m`.
+fn lagrange_deriv_at(grid: &LogGrid, y: &[f64], s: usize, m: usize, k: usize) -> f64 {
+    let rk = grid.r(k);
+    let mut deriv = 0.0;
+    for i in 0..m {
+        let ri = grid.r(s + i);
+        if s + i == k {
+            let mut term = 0.0;
+            for j in 0..m {
+                if j != i {
+                    term += 1.0 / (rk - grid.r(s + j));
+                }
+            }
+            deriv += y[s + i] * term;
+        } else {
+            let mut num = 1.0;
+            let mut denom = 1.0;
+            for j in 0..m {
+                if j != i {
+                    let rj = grid.r(s + j);
+                    denom *= ri - rj;
+                    if s + j != k {
+                        num *= rk - rj;
+                    }
+                }
+            }
+            deriv += y[s + i] * (num / denom);
+        }
     }
-    let mut m = vec![0.0; n];
-    m[n - 1] = rhs[n - 1] / diag[n - 1];
-    for i in (0..n - 1).rev() {
-        m[i] = (rhs[i] - sup[i] * m[i + 1]) / diag[i];
-    }
-    m
+    deriv
 }
 
 #[cfg(test)]

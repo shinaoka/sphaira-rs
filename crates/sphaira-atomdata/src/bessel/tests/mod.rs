@@ -73,7 +73,9 @@ fn forward_transform_of_gaussians() {
             let err = (w.values()[j] - analytic(l, a, k)).abs();
             worst = worst.max(err);
         }
-        assert!(worst < 5e-8, "l={l}: max abs error {worst:e}");
+        // Local 3-point piecewise cubic Hermite in `r` has O(h^3) ~ 2e-7 interpolation error on
+        // the `dx = 0.0186` log grid (chosen to match PAO/VPS cutoff walls without spline ringing).
+        assert!(worst < 3e-7, "l={l}: max abs error {worst:e}");
     }
 }
 

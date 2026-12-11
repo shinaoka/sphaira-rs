@@ -108,8 +108,9 @@ impl AtomicElectrostatics {
             }
         };
 
-        // 1. Renormalize n^a(r) so 4π ∫ r^2 n^a(r) dr = Z_v (`neutral-atom.md` §1.2).
-        let q_raw = raw_density.trapezoid_4pi_r2();
+        // 1. Renormalize n^a(r) so 4π ∫_0^{r_c} r^2 n^a(r) dr = Z_v (`neutral-atom.md` §1.2), using
+        // the same GL3 log-grid quadrature and cutoff as `atomic_hartree_on_log_grid`.
+        let q_raw = integrate_4pi_r2_on_log_grid(&raw_density.clone().with_cutoff(r_c));
         if !q_raw.is_finite() || q_raw <= 0.0 {
             return Err(TwoCenterError::InvalidParameter {
                 detail: format!("atomic valence density integral is non-positive ({q_raw})"),
@@ -130,10 +131,10 @@ impl AtomicElectrostatics {
         let mut vh_vps_vals = Vec::with_capacity(n_vps);
         for i in 0..n_vps {
             let r = vps_grid.r(i);
-            let vh = if r <= vh_on_pao.grid().r_last() {
-                vh_on_pao.eval(r)
-            } else {
+            let vh = if r >= r_c || r > vh_on_pao.grid().r_last() {
                 z_v / r
+            } else {
+                vh_on_pao.eval(r)
             };
             vh_vps_vals.push(vh);
         }
@@ -208,6 +209,29 @@ impl AtomicElectrostatics {
             Some(table) => table.eval(r),
         }
     }
+}
+
+/// High-order 3-point Gauss–Legendre integral `4π ∫_0^∞ r^2 f(r) dr` on the log grid of `table`.
+fn integrate_4pi_r2_on_log_grid(table: &RadialTable) -> f64 {
+    const GL3_X: [f64; 3] = [-0.774_596_669_241_483_4, 0.0, 0.774_596_669_241_483_4];
+    const GL3_W: [f64; 3] = [
+        0.555_555_555_555_555_6,
+        0.888_888_888_888_888_8,
+        0.555_555_555_555_555_6,
+    ];
+    let grid = *table.grid();
+    let n = grid.len();
+    let half_dx = 0.5 * grid.dx();
+    let r0 = grid.r(0);
+    let mut sum = r0.powi(3) * table.eval(r0) / 3.0;
+    for i in 0..(n - 1) {
+        let mid_x = grid.x(i) + half_dx;
+        for q in 0..3 {
+            let r = (mid_x + half_dx * GL3_X[q]).exp();
+            sum += half_dx * GL3_W[q] * r * r * r * table.eval(r);
+        }
+    }
+    4.0 * PI * sum
 }
 
 /// Computes `V^a_H(r) = (4π / r) ∫_0^r r'^2 n(r') dr' + 4π ∫_r^∞ r' n(r') dr'` on the log grid
@@ -320,14 +344,8 @@ impl VnaSpeciesTable {
         let n_shells = basis_wave.shells.len();
         let nk = k_grid_gl.len();
 
-        // Evaluate basis wave tables on the shared GL k-grid.
-        let basis_shells_k: Vec<ShellWaveTable> = basis_wave
-            .raw_tables
-            .iter()
-            .map(|t| ShellWaveTable::from_wavenumber_table(t, k_grid_gl))
-            .collect();
-
-        // Radial Gauss–Legendre quadrature for same-atom P~^{ab}_L on [r_min_pao, r_c].
+        // Radial Gauss–Legendre quadrature on [r_min_pao, r_c] for basis R~_a(k_q) and
+        // same-atom P~^{ab}_L(k_q) on the shared GL k-grid (consistent with projector b~(k_q)).
         let pao = species.pao();
         let r_min_pao = pao.radial[0][0].grid().r_min();
         let r_grid_pao = QuadratureGrid::gauss_legendre(r_min_pao, r_c, params.n_gl_radial)?;
@@ -339,14 +357,6 @@ impl VnaSpeciesTable {
                 r_grid_pao.nodes.iter().map(|&r| tbl.eval(r)).collect()
             })
             .collect();
-
-        // Precompute P~^{ab}_L(k_q) and one-center onsite integrals (`neutral-atom.md` §4).
-        let mut same_atom_p_k = Vec::with_capacity(n_shells * n_shells);
-        let mut same_atom_onsite = vec![0.0; n_shells * n_shells];
-        let vna_on_pao_r: Vec<f64> = match electro.v_na.as_ref() {
-            Some(v) => r_grid_pao.nodes.iter().map(|&r| v.eval(r)).collect(),
-            None => vec![0.0; r_grid_pao.len()],
-        };
 
         // Precompute j_L(k_q * r_p) for L up to 2 * basis l_max on (k_grid_gl, r_grid_pao).
         let max_prod_l = 2 * basis_wave.l_max;
@@ -361,6 +371,32 @@ impl VnaSpeciesTable {
             }
             pao_bessel_tables.push(tbl);
         }
+
+        // Compute basis wave tables R~_a(k_q) directly on the GL radial grid so Parseval identity
+        // ⟨φ_a | β_a⟩ = c_a holds without 1DFFT uniform-trapezoid mismatch.
+        let mut basis_shells_k = Vec::with_capacity(n_shells);
+        for ia in 0..n_shells {
+            let la = basis_wave.shells[ia].l;
+            let jl_table = &pao_bessel_tables[la];
+            let mut values = vec![0.0; nk];
+            for q in 0..nk {
+                let jl_q = &jl_table[q];
+                let mut sum = 0.0;
+                for p in 0..r_grid_pao.len() {
+                    sum += r_grid_pao.w_k2[p] * basis_r[ia][p] * jl_q[p];
+                }
+                values[q] = sum;
+            }
+            basis_shells_k.push(ShellWaveTable { l: la, values });
+        }
+
+        // Precompute P~^{ab}_L(k_q) and one-center onsite integrals (`neutral-atom.md` §4).
+        let mut same_atom_p_k = Vec::with_capacity(n_shells * n_shells);
+        let mut same_atom_onsite = vec![0.0; n_shells * n_shells];
+        let vna_on_pao_r: Vec<f64> = match electro.v_na.as_ref() {
+            Some(v) => r_grid_pao.nodes.iter().map(|&r| v.eval(r)).collect(),
+            None => vec![0.0; r_grid_pao.len()],
+        };
 
         for ia in 0..n_shells {
             let la = basis_wave.shells[ia].l;

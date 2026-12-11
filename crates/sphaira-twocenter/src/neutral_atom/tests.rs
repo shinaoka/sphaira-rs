@@ -15,7 +15,7 @@ fn atomic_hartree_matches_analytic_gaussian_density() {
     // n^a(r) = Z (alpha / pi)^{3/2} exp(-alpha r^2) -> V^a_H(r) = Z erf(sqrt(alpha) r) / r.
     let z = 4.0;
     let alpha = 0.8;
-    let grid = LogGrid::new(-10.0, 0.005, 2500).unwrap();
+    let grid = LogGrid::new(-10.0, 0.001, 12_500).unwrap();
     let pref = z * (alpha / PI).powf(1.5);
     let vals: Vec<f64> = (0..grid.len())
         .map(|i| {
@@ -86,14 +86,14 @@ fn vna_electrostatics_hermiticity_rotation_and_no_onsite_damping() {
 
     // Check density renormalization and asymptotic correction s_I close to 1.
     for (s, e) in species.iter().zip(&electro) {
-        let q = e.renorm_density.as_ref().unwrap().trapezoid_4pi_r2();
+        let q = integrate_4pi_r2_on_log_grid(e.renorm_density.as_ref().unwrap());
         assert!(
-            (q - s.valence_charge()).abs() < 1e-10,
+            (q - s.valence_charge()).abs() < 1e-12,
             "renormalized density integral {q} != Z {}",
             s.valence_charge()
         );
         assert!(
-            (e.asymptotic_scale - 1.0).abs() < 1e-2,
+            (e.asymptotic_scale - 1.0).abs() < 1e-3,
             "asymptotic scale s_I = {} far from 1",
             e.asymptotic_scale
         );

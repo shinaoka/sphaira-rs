@@ -9,13 +9,42 @@ fn gaussian_table(inner: InnerBehavior) -> RadialTable {
 #[test]
 fn spline_reproduces_gaussian_and_derivative() {
     let t = gaussian_table(InnerBehavior::Constant);
-    for &r in &[0.01, 0.3, 0.77, 1.5, 2.9] {
+    // Local 3-point piecewise cubic Hermite in `r` has O(h^3) value error and O(h^2) slope error
+    // on non-uniform log grids (`dx = 0.0186`), avoiding global spline ringing at PAO/VPS cutoff
+    // walls (`pao-basis.md`, "Values outside the grid").
+    for &r in &[0.01_f64, 0.3, 0.77, 1.5, 2.9] {
         let (v, d) = t.eval_with_derivative(r);
         let ev = (-r * r).exp();
-        assert!((v - ev).abs() < 1e-8, "r={r}: value err {}", (v - ev).abs());
+        assert!((v - ev).abs() < 2e-7, "r={r}: value err {}", (v - ev).abs());
         let ed = -2.0 * r * ev;
-        assert!((d - ed).abs() < 1e-6, "r={r}: deriv err {}", (d - ed).abs());
+        assert!((d - ed).abs() < 2e-4, "r={r}: deriv err {}", (d - ed).abs());
     }
+    // Halving `dx` reduces max value error by ~8x (O(h^3)) and max derivative error by ~4x (O(h^2)).
+    let g_fine = LogGrid::new(-7.5, 0.0093, 1000).unwrap();
+    let vals_fine = (0..g_fine.len())
+        .map(|i| (-g_fine.r(i).powi(2)).exp())
+        .collect();
+    let t_fine = RadialTable::new(g_fine, vals_fine, InnerBehavior::Constant).unwrap();
+    let (mut max_vc, mut max_vf, mut max_dc, mut max_df) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
+    for m in 1..=200 {
+        let r = 0.0125 * m as f64;
+        let ev = (-r * r).exp();
+        let ed = -2.0 * r * ev;
+        let (vc, dc) = t.eval_with_derivative(r);
+        let (vf, df) = t_fine.eval_with_derivative(r);
+        max_vc = max_vc.max((vc - ev).abs());
+        max_vf = max_vf.max((vf - ev).abs());
+        max_dc = max_dc.max((dc - ed).abs());
+        max_df = max_df.max((df - ed).abs());
+    }
+    assert!(
+        max_vf < 0.2 * max_vc,
+        "max_vf={max_vf:e} vs max_vc={max_vc:e}"
+    );
+    assert!(
+        max_df < 0.3 * max_dc,
+        "max_df={max_df:e} vs max_dc={max_dc:e}"
+    );
 }
 
 #[test]
