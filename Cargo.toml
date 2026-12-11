@@ -12,6 +12,7 @@ publish = false
 
 [workspace.dependencies]
 thiserror = "2"
+num-complex = { version = "0.4", features = ["bytemuck"] }
 sphaira-comm = { path = "crates/sphaira-comm" }
 sphaira-atomdata = { path = "crates/sphaira-atomdata" }
 sphaira-structure = { path = "crates/sphaira-structure" }

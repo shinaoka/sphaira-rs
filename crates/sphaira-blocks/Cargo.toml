@@ -14,3 +14,5 @@ workspace = true
 [dependencies]
 sphaira-comm.workspace = true
 sphaira-structure.workspace = true
+num-complex.workspace = true
+thiserror.workspace = true
