@@ -1,0 +1,419 @@
+use std::sync::Arc;
+
+use num_complex::Complex;
+use sphaira_comm::{AtomId, Cell, Comm, SelfComm, SimComm, SpeciesId, Spin};
+use sphaira_structure::{AtomPartition, OrbitalLayout, PairGraph, Structure};
+
+use super::*;
+
+/// Deterministic LCG (no external dependency) for reproducible synthetic block fixtures.
+fn det_val(seed: u64, spin: usize, pair: usize, idx: usize) -> f64 {
+    let mut x = seed
+        .wrapping_mul(6_364_136_223_846_793_005)
+        .wrapping_add((spin as u64).wrapping_mul(1_442_695_040_888_963_407))
+        .wrapping_add((pair as u64).wrapping_mul(2_685_821_657_736_338_717))
+        .wrapping_add(idx as u64 + 1);
+    x ^= x >> 33;
+    x = x.wrapping_mul(0xff51_afd7_ed55_8ccd);
+    x ^= x >> 33;
+    // Map to [-1.0, 1.0].
+    let u = ((x >> 11) as f64) / ((1u64 << 53) as f64);
+    2.0 * u - 1.0
+}
+
+fn periodic_test_system() -> (Structure, Arc<OrbitalLayout>, Arc<PairGraph>) {
+    // Skewed cell with 3 atoms and uneven orbital counts so P = 4, 5 exercise empty ranks,
+    // and multi-cell periodic images are present.
+    let lattice = [[5.5, 0.7, 0.0], [0.4, 5.8, -0.3], [-0.2, 0.5, 6.0]];
+    let s = Structure::new(
+        lattice,
+        vec![[0.1, 0.2, 0.3], [2.4, 1.5, 0.8], [4.0, 3.7, 2.9]],
+        vec![SpeciesId::new(0); 3],
+        vec![[1.0, 1.0]; 3],
+    )
+    .unwrap();
+    let layout = Arc::new(OrbitalLayout::from_counts(vec![4, 1, 3]));
+    let graph = Arc::new(PairGraph::from_atom_cutoffs(&s, &[3.2, 2.9, 3.1]).unwrap());
+    (s, layout, graph)
+}
+
+/// Fills a `BlockMatrix<f64>` deterministically from a global seed (general non-Hermitian).
+fn fill_general_f64(mat: &mut BlockMatrix<f64>, seed: u64) {
+    let n_spin = mat.n_spin();
+    for local_idx in 0..mat.n_local_pairs() {
+        let p = mat.local_pairs()[local_idx];
+        for s in 0..n_spin {
+            let blk = mat.local_block_mut(Spin::new(s), local_idx);
+            for (k, slot) in blk.iter_mut().enumerate() {
+                *slot = det_val(seed, s, p.index(), k);
+            }
+        }
+    }
+}
+
+/// Fills a `BlockMatrix<f64>` deterministically so it is exactly Hermitian (`O(p) == O(p^T)^T`).
+fn fill_hermitian_f64(mat: &mut BlockMatrix<f64>, seed: u64) {
+    let n_spin = mat.n_spin();
+    let graph = Arc::clone(mat.graph());
+    for local_idx in 0..mat.n_local_pairs() {
+        let p = mat.local_pairs()[local_idx];
+        let pt = graph.pair_transpose(p);
+        let (n_i, n_j) = mat.block_shape(p);
+        for s in 0..n_spin {
+            let blk = mat.local_block_mut(Spin::new(s), local_idx);
+            for col in 0..n_j {
+                for row in 0..n_i {
+                    let val = if p < pt {
+                        det_val(seed, s, p.index(), col_major_index(row, col, n_i))
+                    } else if p > pt {
+                        det_val(seed, s, pt.index(), col_major_index(col, row, n_j))
+                    } else {
+                        // Self-transpose pair (I, I, [0, 0, 0]): symmetric square block.
+                        let (a, b) = if row <= col { (row, col) } else { (col, row) };
+                        det_val(seed, s, p.index(), col_major_index(a, b, n_i))
+                    };
+                    blk[col_major_index(row, col, n_i)] = val;
+                }
+            }
+        }
+    }
+}
+
+/// Fills a `BlockMatrix<Complex<f64>>` deterministically so `O(p) == O(p^T)†`.
+fn fill_hermitian_c64(mat: &mut BlockMatrix<Complex<f64>>, seed: u64) {
+    let n_spin = mat.n_spin();
+    let graph = Arc::clone(mat.graph());
+    for local_idx in 0..mat.n_local_pairs() {
+        let p = mat.local_pairs()[local_idx];
+        let pt = graph.pair_transpose(p);
+        let (n_i, n_j) = mat.block_shape(p);
+        for s in 0..n_spin {
+            let blk = mat.local_block_mut(Spin::new(s), local_idx);
+            for col in 0..n_j {
+                for row in 0..n_i {
+                    let val = if p < pt {
+                        let re = det_val(seed, s, p.index(), 2 * col_major_index(row, col, n_i));
+                        let im =
+                            det_val(seed, s, p.index(), 2 * col_major_index(row, col, n_i) + 1);
+                        Complex::new(re, im)
+                    } else if p > pt {
+                        let re = det_val(seed, s, pt.index(), 2 * col_major_index(col, row, n_j));
+                        let im =
+                            det_val(seed, s, pt.index(), 2 * col_major_index(col, row, n_j) + 1);
+                        Complex::new(re, -im)
+                    } else if row == col {
+                        let re = det_val(seed, s, p.index(), 2 * col_major_index(row, col, n_i));
+                        Complex::new(re, 0.0)
+                    } else if row < col {
+                        let re = det_val(seed, s, p.index(), 2 * col_major_index(row, col, n_i));
+                        let im =
+                            det_val(seed, s, p.index(), 2 * col_major_index(row, col, n_i) + 1);
+                        Complex::new(re, im)
+                    } else {
+                        let re = det_val(seed, s, p.index(), 2 * col_major_index(col, row, n_i));
+                        let im =
+                            det_val(seed, s, p.index(), 2 * col_major_index(col, row, n_i) + 1);
+                        Complex::new(re, -im)
+                    };
+                    blk[col_major_index(row, col, n_i)] = val;
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn axpy_scale_and_add_into_algebraic_identities() {
+    let (s, layout, graph) = periodic_test_system();
+    let part = Arc::new(AtomPartition::new(&s, &layout, &graph, 1).unwrap());
+
+    let mut a = BlockMatrix::<f64>::zeros(
+        Arc::clone(&graph),
+        Arc::clone(&layout),
+        Arc::clone(&part),
+        0,
+        2,
+    )
+    .unwrap();
+    let mut b = a.zeros_like();
+    fill_general_f64(&mut a, 101);
+    fill_general_f64(&mut b, 202);
+
+    // 2.5 * (a + b) == 2.5 * a + 2.5 * b
+    let mut sum = a.zeros_like();
+    a.add_into(&b, &mut sum).unwrap();
+    let lhs = sum.scale(2.5);
+    let rhs = a.scale(2.5).axpy(2.5, &b).unwrap();
+    for spin in [Spin::new(0), Spin::new(1)] {
+        for (&x, &y) in lhs.spin_values(spin).iter().zip(rhs.spin_values(spin)) {
+            assert!((x - y).abs() < 1e-14);
+        }
+    }
+
+    // a + (-1) * a == 0
+    let mut diff = a.clone();
+    diff.axpy_mut(-1.0, &a).unwrap();
+    for spin in [Spin::new(0), Spin::new(1)] {
+        assert!(diff.spin_values(spin).iter().all(|&v| v == 0.0));
+    }
+
+    // Incompatible n_spin rejected.
+    let single_spin = BlockMatrix::<f64>::zeros(graph, layout, part, 0, 1).unwrap();
+    assert!(matches!(
+        a.axpy(1.0, &single_spin),
+        Err(BlocksError::IncompatibleMatrix { .. })
+    ));
+}
+
+#[test]
+fn ordered_inner_product_consistent_across_ranks_and_bitwise_repeatable() {
+    let (s, layout, graph) = periodic_test_system();
+
+    // Serial reference (P = 1, SelfComm).
+    let part1 = Arc::new(AtomPartition::new(&s, &layout, &graph, 1).unwrap());
+    let mut a1 = BlockMatrix::<f64>::zeros(
+        Arc::clone(&graph),
+        Arc::clone(&layout),
+        Arc::clone(&part1),
+        0,
+        2,
+    )
+    .unwrap();
+    let mut b1 = a1.zeros_like();
+    fill_general_f64(&mut a1, 17);
+    fill_general_f64(&mut b1, 29);
+
+    let ref_s0 = a1.inner_product_spin(&b1, Spin::new(0), &SelfComm).unwrap();
+    let ref_s1 = a1.inner_product_spin(&b1, Spin::new(1), &SelfComm).unwrap();
+    let ref_total = a1.inner_product(&b1, &SelfComm).unwrap();
+    assert_eq!(ref_total.to_bits(), (ref_s0 + ref_s1).to_bits());
+
+    for p in 1..=5 {
+        let part = Arc::new(AtomPartition::new(&s, &layout, &graph, p).unwrap());
+
+        let run_once = || {
+            SimComm::run(p, |comm| {
+                let mut a = BlockMatrix::<f64>::zeros(
+                    Arc::clone(&graph),
+                    Arc::clone(&layout),
+                    Arc::clone(&part),
+                    comm.rank(),
+                    2,
+                )
+                .unwrap();
+                let mut b = a.zeros_like();
+                fill_general_f64(&mut a, 17);
+                fill_general_f64(&mut b, 29);
+
+                let ip0 = a.inner_product_spin(&b, Spin::new(0), comm).unwrap();
+                let ip1 = a.inner_product_spin(&b, Spin::new(1), comm).unwrap();
+                let ip_all = a.inner_product(&b, comm).unwrap();
+                assert_eq!(ip_all.to_bits(), (ip0 + ip1).to_bits());
+                (ip0, ip1, ip_all)
+            })
+        };
+
+        let first = run_once();
+        let second = run_once();
+        // Bitwise identical across repeated runs AND across all ranks of the same run.
+        for r in 0..p {
+            assert_eq!(first[r].0.to_bits(), first[0].0.to_bits());
+            assert_eq!(first[r].1.to_bits(), first[0].1.to_bits());
+            assert_eq!(first[r].2.to_bits(), first[0].2.to_bits());
+            assert_eq!(first[r].0.to_bits(), second[r].0.to_bits());
+            assert_eq!(first[r].1.to_bits(), second[r].1.to_bits());
+            assert_eq!(first[r].2.to_bits(), second[r].2.to_bits());
+        }
+        // Agrees with serial reference within floating-point rounding.
+        assert!(
+            (first[0].0 - ref_s0).abs() < 1e-12,
+            "P={p} spin0 diff = {}",
+            (first[0].0 - ref_s0).abs()
+        );
+        assert!(
+            (first[0].1 - ref_s1).abs() < 1e-12,
+            "P={p} spin1 diff = {}",
+            (first[0].1 - ref_s1).abs()
+        );
+        assert!(
+            (first[0].2 - ref_total).abs() < 1e-12,
+            "P={p} total diff = {}",
+            (first[0].2 - ref_total).abs()
+        );
+    }
+}
+
+#[test]
+fn hermiticity_check_real_and_complex_across_p1_to_5() {
+    let (s, layout, graph) = periodic_test_system();
+
+    for p in 1..=5 {
+        let part = Arc::new(AtomPartition::new(&s, &layout, &graph, p).unwrap());
+
+        // Real Hermitian passes with 0.0 residual on all ranks.
+        let reports = SimComm::run(p, |comm| {
+            let mut m = BlockMatrix::<f64>::zeros(
+                Arc::clone(&graph),
+                Arc::clone(&layout),
+                Arc::clone(&part),
+                comm.rank(),
+                2,
+            )
+            .unwrap();
+            fill_hermitian_f64(&mut m, 77);
+            m.check_hermitian(comm, 0.0).unwrap()
+        });
+        for rep in reports {
+            assert_eq!(rep.max_abs_error, 0.0);
+        }
+
+        // Complex Hermitian passes with 0.0 residual on all ranks.
+        let c_reports = SimComm::run(p, |comm| {
+            let mut m = BlockMatrix::<Complex<f64>>::zeros(
+                Arc::clone(&graph),
+                Arc::clone(&layout),
+                Arc::clone(&part),
+                comm.rank(),
+                1,
+            )
+            .unwrap();
+            fill_hermitian_c64(&mut m, 99);
+            m.check_hermitian(comm, 0.0).unwrap()
+        });
+        for rep in c_reports {
+            assert_eq!(rep.max_abs_error, 0.0);
+        }
+    }
+}
+
+#[test]
+fn hermiticity_check_detects_cross_rank_and_same_rank_perturbations_and_nan() {
+    let (s, layout, graph) = periodic_test_system();
+    // Pick a cross-atom pair (0, 2, n) that lives on different ranks for P = 3..5.
+    let target_pair = graph
+        .row_pairs(AtomId::new(0))
+        .find(|&pid| graph.pair_col(pid) == AtomId::new(2))
+        .expect("atom 0 and atom 2 interact in periodic_test_system");
+    let delta = 1.25e-5;
+
+    for p in [1, 2, 3, 5] {
+        let part = Arc::new(AtomPartition::new(&s, &layout, &graph, p).unwrap());
+
+        let results = SimComm::run(p, |comm| {
+            let mut m = BlockMatrix::<f64>::zeros(
+                Arc::clone(&graph),
+                Arc::clone(&layout),
+                Arc::clone(&part),
+                comm.rank(),
+                2,
+            )
+            .unwrap();
+            fill_hermitian_f64(&mut m, 55);
+            if let Some(blk) = m.block_mut(Spin::new(1), target_pair) {
+                blk[col_major_index(2, 1, 4)] += delta;
+            }
+            m.check_hermitian(comm, 1e-12)
+        });
+
+        for res in results {
+            match res {
+                Err(BlocksError::NonHermitian {
+                    max_abs_error,
+                    spin,
+                    ..
+                }) => {
+                    assert!((max_abs_error - delta).abs() < 1e-14);
+                    assert_eq!(spin, Spin::new(1));
+                }
+                other => panic!("expected NonHermitian for P={p}, got {other:?}"),
+            }
+        }
+    }
+
+    // NaN must always fail `check_hermitian`.
+    let part = Arc::new(AtomPartition::new(&s, &layout, &graph, 3).unwrap());
+    let nan_results = SimComm::run(3, |comm| {
+        let mut m = BlockMatrix::<f64>::zeros(
+            Arc::clone(&graph),
+            Arc::clone(&layout),
+            Arc::clone(&part),
+            comm.rank(),
+            1,
+        )
+        .unwrap();
+        fill_hermitian_f64(&mut m, 55);
+        let self0 = graph.self_pair(AtomId::new(0));
+        if let Some(blk) = m.block_mut(Spin::new(0), self0) {
+            blk[0] = f64::NAN;
+        }
+        m.check_hermitian(comm, 1.0)
+    });
+    for res in nan_results {
+        assert!(matches!(res, Err(BlocksError::NonHermitian { .. })));
+    }
+}
+
+#[test]
+fn empty_structure_handles_all_operations_cleanly() {
+    let lattice = [[10.0, 0.0, 0.0], [0.0, 10.0, 0.0], [0.0, 0.0, 10.0]];
+    let s = Structure::new(lattice, vec![], vec![], vec![]).unwrap();
+    let layout = Arc::new(OrbitalLayout::from_counts(vec![]));
+    let graph = Arc::new(PairGraph::from_atom_cutoffs(&s, &[]).unwrap());
+    let part = Arc::new(AtomPartition::new(&s, &layout, &graph, 3).unwrap());
+
+    let out = SimComm::run(3, |comm| {
+        let m = BlockMatrix::<f64>::zeros(
+            Arc::clone(&graph),
+            Arc::clone(&layout),
+            Arc::clone(&part),
+            comm.rank(),
+            1,
+        )
+        .unwrap();
+        let ip = m.inner_product(&m, comm).unwrap();
+        let rep = m.check_hermitian(comm, 0.0).unwrap();
+        (ip, rep)
+    });
+    for (ip, rep) in out {
+        assert_eq!(ip, 0.0);
+        assert_eq!(rep.max_abs_error, 0.0);
+        assert!(rep.worst.is_none());
+    }
+}
+
+#[test]
+fn block_offset_and_shape_match_packed_layout() {
+    let lattice = [[20.0, 0.0, 0.0], [0.0, 20.0, 0.0], [0.0, 0.0, 20.0]];
+    let s = Structure::new(
+        lattice,
+        vec![[0.0, 0.0, 0.0], [2.0, 0.0, 0.0]],
+        vec![SpeciesId::new(0); 2],
+        vec![[1.0, 1.0]; 2],
+    )
+    .unwrap();
+    let layout = Arc::new(OrbitalLayout::from_counts(vec![3, 2]));
+    let graph = Arc::new(PairGraph::from_atom_cutoffs(&s, &[2.0, 2.0]).unwrap());
+    let part = Arc::new(AtomPartition::new(&s, &layout, &graph, 1).unwrap());
+    let mat = BlockMatrix::<f64>::zeros(Arc::clone(&graph), layout, part, 0, 1).unwrap();
+
+    // Row 0: (0,0) = 3x3 (9), (0,1) = 3x2 (6); Row 1: (1,0) = 2x3 (6), (1,1) = 2x2 (4) -> 25 total.
+    assert_eq!(mat.local_len(), 25);
+    let p00 = graph
+        .find_pair(AtomId::new(0), AtomId::new(0), Cell::new([0, 0, 0]))
+        .unwrap();
+    let p01 = graph
+        .find_pair(AtomId::new(0), AtomId::new(1), Cell::new([0, 0, 0]))
+        .unwrap();
+    let p10 = graph
+        .find_pair(AtomId::new(1), AtomId::new(0), Cell::new([0, 0, 0]))
+        .unwrap();
+    let p11 = graph
+        .find_pair(AtomId::new(1), AtomId::new(1), Cell::new([0, 0, 0]))
+        .unwrap();
+    assert_eq!(mat.block_offset(p00), Some(0));
+    assert_eq!(mat.block_offset(p01), Some(9));
+    assert_eq!(mat.block_offset(p10), Some(15));
+    assert_eq!(mat.block_offset(p11), Some(21));
+    assert_eq!(mat.block_shape(p01), (3, 2));
+    assert_eq!(mat.block_shape(p10), (2, 3));
+}

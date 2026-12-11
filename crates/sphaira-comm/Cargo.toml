@@ -17,7 +17,7 @@ default = []
 mpi = ["dep:mpi", "mpi/mpi-rt-sys-backend"]
 
 [dependencies]
-num-complex = { version = "0.4", features = ["bytemuck"] }
+num-complex.workspace = true
 bytemuck = "1"
 mpi = { package = "rsmpi-rt", version = "0.8.2", default-features = false, optional = true }
 

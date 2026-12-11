@@ -127,8 +127,10 @@ dependencies = [
 name = "sphaira-blocks"
 version = "0.0.0"
 dependencies = [
+ "num-complex",
  "sphaira-comm",
  "sphaira-structure",
+ "thiserror",
 ]
 
 [[package]]
