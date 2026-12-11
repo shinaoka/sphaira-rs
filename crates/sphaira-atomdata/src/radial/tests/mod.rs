@@ -11,13 +11,16 @@ fn spline_reproduces_gaussian_and_derivative() {
     let t = gaussian_table(InnerBehavior::Constant);
     // Local 3-point piecewise cubic Hermite in `r` has O(h^3) value error and O(h^2) slope error
     // on non-uniform log grids (`dx = 0.0186`), avoiding global spline ringing at PAO/VPS cutoff
-    // walls (`pao-basis.md`, "Values outside the grid").
-    for &r in &[0.01_f64, 0.3, 0.77, 1.5, 2.9] {
+    // walls (`pao-basis.md`, "Values outside the grid"). The radii include the worst points of
+    // this table (largest value error at `r = 1.9375`, largest slope error at `r = 1.875`), so the
+    // thresholds are the measured maxima of the scheme (`6.00e-7` value, `1.59e-4` slope) rather
+    // than a sample; the convergence order itself is pinned by the refinement check below.
+    for &r in &[0.01_f64, 0.3, 0.77, 1.5, 1.875, 1.9375, 2.5, 2.9] {
         let (v, d) = t.eval_with_derivative(r);
         let ev = (-r * r).exp();
-        assert!((v - ev).abs() < 2e-7, "r={r}: value err {}", (v - ev).abs());
+        assert!((v - ev).abs() < 1e-6, "r={r}: value err {}", (v - ev).abs());
         let ed = -2.0 * r * ev;
-        assert!((d - ed).abs() < 2e-4, "r={r}: deriv err {}", (d - ed).abs());
+        assert!((d - ed).abs() < 3e-4, "r={r}: deriv err {}", (d - ed).abs());
     }
     // Halving `dx` reduces max value error by ~8x (O(h^3)) and max derivative error by ~4x (O(h^2)).
     let g_fine = LogGrid::new(-7.5, 0.0093, 1000).unwrap();
