@@ -26,9 +26,10 @@ Key design chapters:
 
 ## Upstream
 
-Generic numerical routines come from [tenferro-rs](https://github.com/tensor4all/tenferro-rs) and
-[tenferro-sci-rs](https://github.com/tensor4all/tenferro-sci-rs) (tracked in #13). Local stand-ins carried until the
-upstream routine is available:
+Generic numerical routines will come from [tenferro-rs](https://github.com/tensor4all/tenferro-rs) and
+[tenferro-sci-rs](https://github.com/tensor4all/tenferro-sci-rs) (tracked in
+[shinaoka/sphaira-rs#13](https://github.com/shinaoka/sphaira-rs/issues/13); neither is in `[workspace.dependencies]`
+yet). Local stand-ins carried until the upstream routine is available:
 
 - `sphaira_atomdata::spherical_bessel_j` (`crates/sphaira-atomdata/src/bessel/mod.rs`) — waiting on
   [tensor4all/tenferro-sci-rs#13](https://github.com/tensor4all/tenferro-sci-rs/issues/13) (`spherical_jn`).
