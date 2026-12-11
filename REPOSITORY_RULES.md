@@ -59,6 +59,8 @@ The clean-room rules in [`AGENTS.md`](AGENTS.md) override everything here.
   and every `unsafe` block carries `// SAFETY:` naming the validation site.
 - Non-obvious invariants kept by design (bounded loops, intentional copies, semantic zero-fill) are marked
   `// INVARIANT: <why it is valid, with the bound or validation site>`. An `#[allow(...)]` needs an adjacent `// INVARIANT:`.
+- Local stand-ins for generic routines waiting on an upstream crate carry `// upstream: <owner>/<repo>#<n>` on a
+  standalone line directly above the item, paired with an entry in `README.md`'s `## Upstream` section.
 - Public types implement `Debug`; hand-write a summary for types holding large buffers.
 - Do not zero-fill buffers that are fully overwritten; do not allocate, clone or format inside per-grid-point or per-block hot loops.
 
