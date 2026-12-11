@@ -292,11 +292,11 @@ pub fn atomic_hartree_on_log_grid(
     let mut vh = Vec::with_capacity(n);
     for i in 0..n {
         let r = grid.r(i);
-        if let Some(rc) = density.cutoff() {
-            if r >= rc {
-                vh.push(z_v / r);
-                continue;
-            }
+        if let Some(rc) = density.cutoff()
+            && r >= rc
+        {
+            vh.push(z_v / r);
+            continue;
         }
         vh.push(4.0 * PI * (inner[i] / r + outer[i]));
     }
@@ -598,6 +598,11 @@ fn build_vna_projectors(
 /// * If `‖τ_{IK}‖ >= r_{c,I} + r_{c,K}`: adds nothing.
 /// * If `‖τ_{IK}‖ < 1e-10` (one-center `K == I`): adds the exact diagonal `∫ r^2 R_a R_b V^{na}_I dr`.
 /// * Otherwise evaluates the direct k-space formula of `neutral-atom.md` §4 on `k_grid_gl`.
+///
+/// # Panics
+///
+/// If `out.len() != n_I * n_I` for the shell layout of `vna_i`, or if `gaunt` does not cover
+/// `l_a + l_b` for the shells present.
 pub fn vna_same_atom_neighbor_add_into(
     vna_i: &VnaSpeciesTable,
     vna_k: &VnaSpeciesTable,
@@ -681,6 +686,9 @@ pub fn vna_same_atom_neighbor_add_into(
                 }
                 let coeff = 8.0 * rad_int;
                 let y_l = &ylm_tau[big_l];
+                // contraction-kernel-ok: sparse exact real-Gaunt angular accumulation (a handful of
+                // `(L, mu, lambda)` entries per shell pair); there is no dense operand to hand to
+                // tenferro-einsum.
                 for e in gaunt.entries(la, lb, big_l) {
                     let idx = col_major_index(off_a + e.mu1, off_b + e.mu2, n_i);
                     out[idx] += coeff * e.coeff * y_l[e.lambda];
@@ -695,6 +703,11 @@ pub fn vna_same_atom_neighbor_add_into(
 /// Pure kernel computing the neutral-atom projector overlap block
 /// `A^K_{a, lζm}(τ_{IK}) = ⟨φ_{I a} | β^K_{lζm}(· - τ_{IK})⟩` (`n_I × M_K`, column-major)
 /// (`neutral-atom.md` §3.5).
+///
+/// # Panics
+///
+/// If `gaunt` does not cover the angular momenta of `basis_shells_k` and `proj_shells_k`
+/// (see [`overlap_and_kinetic_block_on_kgrid`]).
 pub fn vna_projector_overlap_block(
     basis_shells_k: &[ShellWaveTable],
     proj_shells_k: &[ShellWaveTable],

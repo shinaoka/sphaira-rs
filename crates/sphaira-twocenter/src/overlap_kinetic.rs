@@ -346,6 +346,9 @@ pub fn overlap_and_kinetic_block_on_kgrid(
                 let t_rad = 4.0 * phase * i2;
                 let y_l = &ylm_tau[big_l];
 
+                // contraction-kernel-ok: sparse exact real-Gaunt angular accumulation (a handful of
+                // `(L, mu, lambda)` entries per shell pair, both branches below); there is no dense
+                // operand to hand to tenferro-einsum.
                 if let Some(ref mut t_buf) = out_t {
                     for e in entries {
                         let ang = e.coeff * y_l[e.lambda];
