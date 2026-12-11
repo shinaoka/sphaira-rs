@@ -14,3 +14,4 @@ workspace = true
 [dependencies]
 sphaira-comm.workspace = true
 sphaira-atomdata.workspace = true
+thiserror.workspace = true
