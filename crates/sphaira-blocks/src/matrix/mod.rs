@@ -550,18 +550,28 @@ impl<T: BlockScalar> BlockMatrix<T> {
     /// cross-rank transpose blocks are exchanged with one [`Comm::alltoallv`], and per-rank maxima
     /// are gathered deterministically in rank order.
     ///
-    /// Every transpose pair `{p, p^T}` is compared exactly once, in the canonical orientation
-    /// `p <= p^T` (a self-transpose pair `p == p^T` once), so the set of measurements — and hence
-    /// [`HermiticityReport::max_abs_error`] — is independent of the rank count and of iteration
-    /// order.
+    /// Every transpose pair `{p, p^T}` is measured exactly once, in the canonical orientation
+    /// `p <= p^T` (a self-transpose pair `p == p^T` once). The local phase and the exchanged phase
+    /// evaluate the same expression on the same two blocks, so neither the set of measurements nor
+    /// the bit pattern of [`HermiticityReport::max_abs_error`] depends on the rank count.
     ///
-    /// The reported [`HermiticityReport::worst`] location is identical on every rank of one run at a
-    /// fixed rank count `P`, but its tie-break does depend on the rank count: a measurement only
-    /// replaces the current worst on a strict `>`, so a tie is won by the lowest rank attaining it
-    /// (within a rank, same-rank pairs in increasing `PairId` are visited before cross-rank ones,
-    /// which follow in increasing source rank and, per source, increasing `PairId`). With exactly
-    /// tied residuals the location reported at `P = 1` can therefore differ from the one at
-    /// `P = 2`.
+    /// [`HermiticityReport::worst`] is the *first* measurement that attains the maximum, so unlike
+    /// the maximum itself its location follows the visiting order below.
+    ///
+    /// * A measurement replaces the current worst when it is strictly larger. In addition the
+    ///   `is_worse` helper makes a `NaN` residual win over every non-`NaN` one and never be
+    ///   displaced (only the first `NaN` encountered is kept), so a `NaN` pins the location to its
+    ///   first occurrence rather than to a comparison result.
+    /// * Within one rank, the pairs whose transpose it also owns are measured first, in increasing
+    ///   `PairId`; the pairs it receives for comparison follow, ordered by increasing source rank
+    ///   and, per source, by increasing `PairId` of the *received partner block* `p^T` — that is
+    ///   the sort key, not the reported `q`.
+    /// * Across ranks, every rank folds the gathered per-rank maxima over `0..P` with that same
+    ///   strict `>`, so the lowest rank attaining the maximum wins.
+    ///
+    /// All ranks run the identical fold, hence the reported location is identical on every rank of
+    /// one run at a fixed rank count `P`. The tie-break, however, depends on the rank count: with
+    /// exactly tied residuals the location reported at `P = 1` can differ from the one at `P = 2`.
     ///
     /// # Errors
     ///
@@ -727,11 +737,14 @@ impl<T: BlockScalar> BlockMatrix<T> {
     ///
     /// Returns the [`HermiticityReport`] on success.
     ///
-    /// `tol` itself takes part in no reduction, but it must be identical on all ranks: it is
-    /// validated *before* entering the collective [`Self::hermiticity_report`], so a rank that
-    /// rejects `tol` returns [`BlocksError::InvalidTolerance`] while its peers enter the
-    /// `alltoallv`/`allgatherv` and block (a deadlock under MPI; only [`sphaira_comm::SimComm`]
-    /// would turn it into a panic). Derive `tol` from a value all ranks agree on.
+    /// `tol` takes part in no reduction, but it must be identical on all ranks, because the
+    /// validation is rank-local and precedes any communication: every rank checks `tol` first, and
+    /// the ranks that accept it then enter [`Self::hermiticity_report`], whose `alltoallv` and
+    /// `allgatherv` run only when `P > 1`. A rank that rejects `tol` returns
+    /// [`BlocksError::InvalidTolerance`] while its peers are still inside those collectives — a
+    /// deadlock under MPI, which [`sphaira_comm::SimComm`] reports as a panic instead of blocking.
+    /// At `P == 1` nothing is collective, so the failure stays local. Derive `tol` from a value all
+    /// ranks agree on.
     ///
     /// # Errors
     ///

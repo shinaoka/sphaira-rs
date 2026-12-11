@@ -288,8 +288,9 @@ fn hermiticity_check_real_and_complex_across_p1_to_5() {
         let worst = reports[0].worst;
         for rep in &reports {
             assert_eq!(rep.max_abs_error, 0.0);
-            // Every residual ties at exactly 0.0, so this pins the tie-break: the reported location
-            // must agree on every rank of one run at a fixed `P`.
+            // Every residual ties at exactly 0.0, so this asserts rank agreement of the reported
+            // location within one run; which tie the location belongs to is pinned separately by
+            // `hermiticity_tie_break_location_is_pinned_at_p1_to_5`.
             assert_eq!(
                 rep.worst, worst,
                 "P={p}: worst location differs across ranks"
@@ -317,6 +318,151 @@ fn hermiticity_check_real_and_complex_across_p1_to_5() {
                 "P={p}: worst location differs across ranks"
             );
         }
+    }
+}
+
+/// The location [`BlockMatrix::hermiticity_report`] documents for a total tie, derived here from the
+/// visiting order written on that method and not from its implementation: `Some` when `rank`
+/// measures anything, and then the first measurement in that order, at the block's first element
+/// (`spin 0`, `row_orb 0`, `col_orb 0`).
+fn first_tied_measurement(
+    m: &BlockMatrix<f64>,
+    graph: &PairGraph,
+    part: &AtomPartition,
+    rank: usize,
+    p_size: usize,
+) -> Option<HermiticityViolation> {
+    let located = |p: PairId| HermiticityViolation {
+        spin: Spin::new(0),
+        pair: p,
+        row_orb: 0,
+        col_orb: 0,
+    };
+    // Same-rank transpose pairs first, in increasing `PairId` (= increasing local index).
+    for &p in m.local_pairs() {
+        if part.owner(graph.pair_col(p)) == rank && p <= graph.pair_transpose(p) {
+            return Some(located(p));
+        }
+    }
+    // Then the received pairs: increasing source rank, and per source increasing `PairId` of the
+    // received partner block `p^T` (the sort key, not the measured `q`).
+    for src in 0..p_size {
+        if src == rank {
+            continue;
+        }
+        let mut received: Vec<(PairId, PairId)> = m
+            .local_pairs()
+            .iter()
+            .filter(|&&q| part.owner(graph.pair_col(q)) == src)
+            .map(|&q| (graph.pair_transpose(q), q))
+            .filter(|&(p, q)| q <= p)
+            .collect();
+        received.sort_unstable();
+        if let Some(&(_, q)) = received.first() {
+            return Some(located(q));
+        }
+    }
+    None
+}
+
+#[test]
+fn hermiticity_tie_break_location_is_pinned_at_p1_to_5() {
+    let (s, layout, graph) = periodic_test_system();
+
+    for p in 1..=5 {
+        let part = Arc::new(AtomPartition::new(&s, &layout, &graph, p).unwrap());
+        // A zero matrix ties every residual at exactly 0.0, so the reported location is the first
+        // measurement in the documented visiting order: same-rank pairs in increasing `PairId`,
+        // then per source rank the smallest received partner `p^T`, folded across ranks with a
+        // strict `>`, which keeps the lowest rank that measured anything.
+        let results = SimComm::run(p, |comm| {
+            let m = BlockMatrix::<f64>::zeros(
+                Arc::clone(&graph),
+                Arc::clone(&layout),
+                Arc::clone(&part),
+                comm.rank(),
+                1,
+            )
+            .unwrap();
+            let report = m.hermiticity_report(comm).unwrap();
+            let predicted = first_tied_measurement(&m, &graph, &part, comm.rank(), p);
+            (report, predicted)
+        });
+        let expected = results
+            .iter()
+            .filter_map(|(_, predicted)| *predicted)
+            .next()
+            .expect("the fixture has pairs to measure");
+        for (rep, _) in &results {
+            assert_eq!(rep.max_abs_error, 0.0);
+            assert_eq!(rep.worst, Some(expected), "P={p}: tie-break location");
+        }
+    }
+
+    // A tie is decided by the visiting order, not by the smaller `PairId`: within one source the
+    // cross-rank pairs are measured in increasing `PairId` of the *received partner block* `p^T`,
+    // which for this fixture runs against the reported `q`. Tie the first measurement of that order
+    // with a later one whose `q` is smaller and check that the first visited one still wins.
+    let part = Arc::new(AtomPartition::new(&s, &layout, &graph, 2).unwrap());
+    let rank0 = BlockMatrix::<f64>::zeros(
+        Arc::clone(&graph),
+        Arc::clone(&layout),
+        Arc::clone(&part),
+        0,
+        1,
+    )
+    .unwrap();
+    let mut order: Vec<(usize, PairId, PairId)> = rank0
+        .local_pairs()
+        .iter()
+        .copied()
+        .filter(|&q| part.owner(graph.pair_col(q)) != 0)
+        .map(|q| (part.owner(graph.pair_col(q)), graph.pair_transpose(q), q))
+        .filter(|&(_, p, q)| q <= p)
+        .collect();
+    order.sort_unstable();
+    let expected_pair = order
+        .first()
+        .map(|&(_, _, pair)| pair)
+        .expect("rank 0 measures cross-rank pairs at P = 2");
+    let other_pair = order
+        .iter()
+        .skip(1)
+        .map(|&(_, _, pair)| pair)
+        .filter(|&pair| pair < expected_pair)
+        .min()
+        .expect("the per-source order runs against the reported `PairId`");
+
+    let delta = 1.25e-5;
+    let results = SimComm::run(2, |comm| {
+        let mut m = BlockMatrix::<f64>::zeros(
+            Arc::clone(&graph),
+            Arc::clone(&layout),
+            Arc::clone(&part),
+            comm.rank(),
+            1,
+        )
+        .unwrap();
+        for pair in [expected_pair, other_pair] {
+            // Only rank 0 measures these two pairs; the other rank holds their transposes.
+            if let Some(blk) = m.block_mut(Spin::new(0), pair) {
+                blk[0] = delta;
+            }
+        }
+        m.hermiticity_report(comm).unwrap()
+    });
+    for rep in &results {
+        assert_eq!(rep.max_abs_error, delta);
+        assert_eq!(
+            rep.worst,
+            Some(HermiticityViolation {
+                spin: Spin::new(0),
+                pair: expected_pair,
+                row_orb: 0,
+                col_orb: 0,
+            }),
+            "the tie is broken by the received partner `PairId`, not by the reported pair"
+        );
     }
 }
 
