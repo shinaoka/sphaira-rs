@@ -233,3 +233,114 @@ fn vna_electrostatics_hermiticity_rotation_and_no_onsite_damping() {
             .all(|&v| v == 0.0)
     );
 }
+
+/// Offset (first orbital column) of each shell in the column-major orbital layout.
+fn shell_offsets(shells: &[ShellWaveTable]) -> Vec<usize> {
+    let mut offs = Vec::with_capacity(shells.len());
+    let mut off = 0usize;
+    for s in shells {
+        offs.push(off);
+        off += 2 * s.l + 1;
+    }
+    offs
+}
+
+#[test]
+fn parseval_consistency_of_projector_overlaps_on_two_radial_grids() {
+    // `neutral-atom.md` §3.1 (TN15 Eq. 16): a basis radial function inside the expansion space
+    // satisfies `Σ_ζ ⟨φ_a|β_ζ⟩ ⟨β_ζ|φ_b⟩ / c_ζ = ∫ r^2 R_a R_b V^{na} dr`.
+    // The left side is evaluated in wavenumber space from `R~_a` (built on `r_grid_pao`) and
+    // `b~_ζ = V^{na} R̄_ζ` (built on the VPS grid), the right side directly on `r_grid_pao`.
+    // The residual therefore measures the quadrature/Parseval consistency of the two radial rules
+    // that the `basis_shells_k` comment claims; it is zero only up to quadrature error. Both sides
+    // are Gauss-Legendre quadratures of the same smooth integrand on different radial grids
+    // (`120` points each) plus the GL wavenumber quadrature, and the measured residual below is
+    // `2.1e-10` relative; `1e-8` pins the invariant with ~50x quadrature slack (a 1DFFT/trapezoid
+    // or wrong-grid pairing would miss it by orders of magnitude).
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/DFT_DATA19");
+    let species = SpeciesData::from_files(
+        "C5.0-s1p1",
+        false,
+        &data.join("PAO"),
+        &data.join("VPS/C_PBE19.vps"),
+    )
+    .unwrap();
+    let bessel = BesselParams {
+        energy_cutoff_ry: 1600.0,
+        num_grid_k: 400,
+        num_grid_r: 400,
+    };
+    let vna_params = VnaParams {
+        buffer_l: 1,
+        n_rad: 8,
+        n_gl_radial: 120,
+        n_gl_k: 120,
+        c_threshold: 1e-15,
+    };
+    let k_grid_u =
+        QuadratureGrid::uniform_trapezoid(K_MIN_DEFAULT, bessel.k_max(), bessel.num_grid_r)
+            .unwrap();
+    let k_grid_gl =
+        QuadratureGrid::gauss_legendre(K_MIN_DEFAULT, bessel.k_max(), vna_params.n_gl_k).unwrap();
+    let basis_wave = SpeciesBasisWaveTables::build(&species, &bessel, &k_grid_u);
+    let l_max_vna = 1 + vna_params.buffer_l;
+    let electro = AtomicElectrostatics::build(&species).unwrap();
+    let table = VnaSpeciesTable::build(
+        &species,
+        &electro,
+        &basis_wave,
+        l_max_vna,
+        &vna_params,
+        &k_grid_gl,
+    )
+    .unwrap();
+    let gaunt = RealGauntTable::new(1, l_max_vna);
+
+    let r_c = table.cutoff_radius;
+    let a_k = vna_projector_overlap_block(
+        &table.basis_shells_k,
+        &table.projector_shells_k,
+        r_c + r_c,
+        [0.0; 3],
+        &k_grid_gl,
+        &gaunt,
+    );
+    let n_basis: usize = table.basis_shells_k.iter().map(|s| 2 * s.l + 1).sum();
+    assert_eq!(a_k.len(), n_basis * table.channel_inv_c.len());
+    let basis_off = shell_offsets(&table.basis_shells_k);
+    let proj_off = shell_offsets(&table.projector_shells_k);
+    let n = table.basis_shells_k.len();
+
+    // Per magnetic component `m`: `Σ_ζ ⟨φ_a|β_ζm⟩ ⟨β_ζm|φ_b⟩ / c_ζ = ∫ r^2 R_a R_b V^{na} dr`.
+    // Summing over `m` instead would multiply the `(2l+1)`-degenerate channel by its degeneracy.
+    let (mut worst_abs, mut worst_rel) = (0.0f64, 0.0f64);
+    for ia in 0..n {
+        let la = table.basis_shells_k[ia].l;
+        for ib in 0..n {
+            if table.basis_shells_k[ib].l != la {
+                continue;
+            }
+            let direct = table.same_atom_onsite[ia * n + ib];
+            for mu in 0..(2 * la + 1) {
+                let mut sum = 0.0;
+                for (j, proj) in table.projector_shells_k.iter().enumerate() {
+                    if proj.l != la {
+                        continue;
+                    }
+                    let col = proj_off[j] + mu;
+                    let pa = a_k[(basis_off[ia] + mu) + n_basis * col];
+                    let pb = a_k[(basis_off[ib] + mu) + n_basis * col];
+                    sum += pa * pb * table.channel_inv_c[col];
+                }
+                let abs = (sum - direct).abs();
+                let rel = abs / direct.abs();
+                worst_abs = worst_abs.max(abs);
+                worst_rel = worst_rel.max(rel);
+            }
+        }
+    }
+    assert!(
+        worst_rel < 1e-8,
+        "worst |Σ A A / c - ∫r^2 R_a R_b V| = {worst_abs:e} (rel {worst_rel:e})"
+    );
+}
