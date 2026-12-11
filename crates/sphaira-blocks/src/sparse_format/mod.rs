@@ -31,7 +31,9 @@ const FORMAT_VERSION: u32 = 1;
 ///
 /// Stores the per-atom orbital counts, the directed atom-pair list `(I, J, n)` with integer cell
 /// translations `n = (n_1, n_2, n_3)`, and the column-major block offsets in the flat value array.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// The pair list is closed under transpose — every `(I, J, n)` is accompanied by `(J, I, -n)` — as
+/// [`Self::new`] enforces and the format requires.
+#[derive(Clone, PartialEq, Eq)]
 pub struct SparseBlockStructure {
     atom_n_orbitals: Vec<usize>,
     pair_row: Vec<AtomId>,
@@ -40,13 +42,29 @@ pub struct SparseBlockStructure {
     block_offsets: Vec<usize>,
 }
 
+impl fmt::Debug for SparseBlockStructure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SparseBlockStructure")
+            .field("n_atoms", &self.n_atoms())
+            .field("n_pairs", &self.n_pairs())
+            .field("total_len", &self.total_len())
+            .finish()
+    }
+}
+
 impl SparseBlockStructure {
     /// Builds a [`SparseBlockStructure`] from per-atom orbital counts and an explicit pair list.
+    ///
+    /// The pair list must be closed under transpose: every `(I, J, n)` needs its `(J, I, -n)`
+    /// counterpart, because the format stores both orientations and a standalone structure (one not
+    /// checked against a [`PairGraph`] by [`BlockMatrix::import_sparse`]) would otherwise describe a
+    /// matrix that cannot be Hermitian.
     ///
     /// # Errors
     ///
     /// [`BlocksError::Format`] if any pair references an out-of-range atom, contains a duplicate
-    /// `(I, J, n)` entry, or overflows buffer length calculations.
+    /// `(I, J, n)` entry, is missing its `(J, I, -n)` transpose, has a cell translation whose
+    /// negation overflows `i32`, or overflows buffer length calculations.
     pub fn new(
         atom_n_orbitals: Vec<usize>,
         pairs: Vec<(AtomId, AtomId, Cell)>,
@@ -73,6 +91,13 @@ impl SparseBlockStructure {
                     detail: format!("duplicate pair ({row:?}, {col:?}, {cell:?}) at index {idx}"),
                 });
             }
+            if cell.get().iter().any(|&n| n.checked_neg().is_none()) {
+                return Err(BlocksError::Format {
+                    detail: format!(
+                        "cell translation {cell:?} at pair {idx} cannot be negated, so the format's (J, I, -n) transpose is unrepresentable"
+                    ),
+                });
+            }
             let ni = atom_n_orbitals[row.index()];
             let nj = atom_n_orbitals[col.index()];
             let blk_len = ni.checked_mul(nj).ok_or_else(|| BlocksError::Format {
@@ -87,6 +112,22 @@ impl SparseBlockStructure {
             pair_col.push(col);
             pair_cell.push(cell);
             block_offsets.push(total);
+        }
+
+        // The format stores both `(I, J, n)` and `(J, I, -n)`; require closure under transpose so a
+        // standalone structure is self-consistent (negation cannot overflow: checked above).
+        for (idx, ((&row, &col), &cell)) in
+            pair_row.iter().zip(&pair_col).zip(&pair_cell).enumerate()
+        {
+            let [n0, n1, n2] = cell.get();
+            let transpose = Cell::new([-n0, -n1, -n2]);
+            if !seen.contains(&(col, row, transpose)) {
+                return Err(BlocksError::Format {
+                    detail: format!(
+                        "pair {idx} ({row:?}, {col:?}, {cell:?}) has no transpose ({col:?}, {row:?}, {transpose:?}) in the pair list; the format stores both orientations"
+                    ),
+                });
+            }
         }
 
         Ok(Self {
@@ -342,6 +383,10 @@ impl<T: BlockScalar> SparseBlockData<T> {
 
     /// Reads and validates a [`SparseBlockData`] payload produced by [`Self::write_binary`].
     ///
+    /// Reads the reader to EOF and requires the payload to end exactly after the last value, so a
+    /// stream of concatenated records cannot be read one after another; frame the records
+    /// externally (e.g. with a length prefix) if that is needed.
+    ///
     /// # Errors
     ///
     /// * [`BlocksError::Io`] on underlying read error.
@@ -440,7 +485,13 @@ impl<T: BlockScalar> BlockMatrix<T> {
     ///
     /// # Errors
     ///
-    /// [`BlocksError::CommMismatch`] if `comm` does not match the matrix partition and rank.
+    /// * [`BlocksError::CommMismatch`] if `comm` does not match the matrix partition and rank.
+    /// * [`BlocksError::ObjectMismatch`] if `graph` and `layout` disagree on `n_atoms` (unreachable
+    ///   for a matrix built by [`BlockMatrix::zeros`], which validates the same triple).
+    ///
+    /// # Panics
+    ///
+    /// If the packed block layout overflows `usize` (see [`BlockMatrix::zeros`]).
     pub fn export_sparse<C: Comm>(&self, comm: &C) -> Result<SparseBlockData<T>, BlocksError> {
         self.check_comm(comm)?;
 
@@ -458,6 +509,7 @@ impl<T: BlockScalar> BlockMatrix<T> {
             .collect();
 
         let mut values = Vec::with_capacity(self.n_spin());
+        // INVARIANT: overwritten completely by `allgatherv` (`counts` sums to `total_len`).
         let mut gathered = vec![T::zero(); total_len];
 
         for s in 0..self.n_spin() {

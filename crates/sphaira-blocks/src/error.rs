@@ -80,6 +80,25 @@ pub enum BlocksError {
         /// Column orbital index inside the block.
         col_orb: usize,
     },
+    /// Matrix failed a Hermiticity check because its maximum residual is `NaN` (a `NaN` entry is
+    /// never within any tolerance, not even an infinite one).
+    #[error(
+        "BlockMatrix is not Hermitian: max |O(p) - O(p^T)†| is NaN, so it cannot be compared with tol {tol:.3e} (worst at spin {}, pair {}, orb ({row_orb}, {col_orb}))",
+        spin.index(),
+        pair.index()
+    )]
+    NonHermitianNaN {
+        /// Tolerance that was supplied.
+        tol: f64,
+        /// Spin channel of the `NaN` residual.
+        spin: Spin,
+        /// Pair of the `NaN` residual.
+        pair: PairId,
+        /// Row orbital index inside the block.
+        row_orb: usize,
+        /// Column orbital index inside the block.
+        col_orb: usize,
+    },
     /// Malformed or incompatible sparse block format payload.
     #[error("invalid sparse block format: {detail}")]
     Format {

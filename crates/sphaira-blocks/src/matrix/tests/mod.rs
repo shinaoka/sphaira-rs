@@ -51,6 +51,28 @@ fn fill_general_f64(mat: &mut BlockMatrix<f64>, seed: u64) {
     }
 }
 
+/// Bit-level view of a complex scalar (this `num_complex` version has no `to_bits`).
+fn c_bits(z: Complex<f64>) -> (u64, u64) {
+    (z.re.to_bits(), z.im.to_bits())
+}
+
+/// Fills a `BlockMatrix<Complex<f64>>` deterministically (general, non-Hermitian).
+fn fill_general_c64(mat: &mut BlockMatrix<Complex<f64>>, seed: u64) {
+    let n_spin = mat.n_spin();
+    for local_idx in 0..mat.n_local_pairs() {
+        let p = mat.local_pairs()[local_idx];
+        for s in 0..n_spin {
+            let blk = mat.local_block_mut(Spin::new(s), local_idx);
+            for (k, slot) in blk.iter_mut().enumerate() {
+                *slot = Complex::new(
+                    det_val(seed, s, p.index(), 2 * k),
+                    det_val(seed, s, p.index(), 2 * k + 1),
+                );
+            }
+        }
+    }
+}
+
 /// Fills a `BlockMatrix<f64>` deterministically so it is exactly Hermitian (`O(p) == O(p^T)^T`).
 fn fill_hermitian_f64(mat: &mut BlockMatrix<f64>, seed: u64) {
     let n_spin = mat.n_spin();
@@ -296,7 +318,17 @@ fn hermiticity_check_detects_cross_rank_and_same_rank_perturbations_and_nan() {
         .expect("atom 0 and atom 2 interact in periodic_test_system");
     let delta = 1.25e-5;
 
-    for p in [1, 2, 3, 5] {
+    // The check compares each transpose pair once, in the canonical orientation `pair <= pair^T`:
+    // if `target_pair` is canonical the perturbed entry (row 2, col 1) is reported as-is, otherwise
+    // the transpose orientation reports the mirrored entry (row 1, col 2).
+    let target_transpose = graph.pair_transpose(target_pair);
+    let (canonical_pair, expected_row, expected_col) = if target_pair < target_transpose {
+        (target_pair, 2, 1)
+    } else {
+        (target_transpose, 1, 2)
+    };
+
+    for p in 1..=5 {
         let part = Arc::new(AtomPartition::new(&s, &layout, &graph, p).unwrap());
 
         let results = SimComm::run(p, |comm| {
@@ -320,17 +352,23 @@ fn hermiticity_check_detects_cross_rank_and_same_rank_perturbations_and_nan() {
                 Err(BlocksError::NonHermitian {
                     max_abs_error,
                     spin,
+                    pair,
+                    row_orb,
+                    col_orb,
                     ..
                 }) => {
                     assert!((max_abs_error - delta).abs() < 1e-14);
                     assert_eq!(spin, Spin::new(1));
+                    assert_eq!(pair, canonical_pair, "P={p}");
+                    assert_eq!((row_orb, col_orb), (expected_row, expected_col), "P={p}");
                 }
                 other => panic!("expected NonHermitian for P={p}, got {other:?}"),
             }
         }
     }
 
-    // NaN must always fail `check_hermitian`.
+    // NaN must always fail `check_hermitian`, and reports itself as NaN rather than as a
+    // comparison against `tol`.
     let part = Arc::new(AtomPartition::new(&s, &layout, &graph, 3).unwrap());
     let nan_results = SimComm::run(3, |comm| {
         let mut m = BlockMatrix::<f64>::zeros(
@@ -349,7 +387,13 @@ fn hermiticity_check_detects_cross_rank_and_same_rank_perturbations_and_nan() {
         m.check_hermitian(comm, 1.0)
     });
     for res in nan_results {
-        assert!(matches!(res, Err(BlocksError::NonHermitian { .. })));
+        match res {
+            Err(BlocksError::NonHermitianNaN { tol, pair, .. }) => {
+                assert_eq!(tol, 1.0);
+                assert_eq!(pair, graph.self_pair(AtomId::new(0)));
+            }
+            other => panic!("expected NonHermitianNaN, got {other:?}"),
+        }
     }
 }
 
@@ -416,4 +460,378 @@ fn block_offset_and_shape_match_packed_layout() {
     assert_eq!(mat.block_offset(p11), Some(21));
     assert_eq!(mat.block_shape(p01), (3, 2));
     assert_eq!(mat.block_shape(p10), (2, 3));
+}
+
+#[test]
+fn local_pair_layout_is_strictly_increasing_and_offsets_are_prefix_sums() {
+    let (s, layout, graph) = periodic_test_system();
+    for p in 1..=5 {
+        let part = Arc::new(AtomPartition::new(&s, &layout, &graph, p).unwrap());
+        for rank in 0..p {
+            let m = BlockMatrix::<f64>::zeros(
+                Arc::clone(&graph),
+                Arc::clone(&layout),
+                Arc::clone(&part),
+                rank,
+                1,
+            )
+            .unwrap();
+
+            // The packed order must be strictly increasing in `PairId`: `local_pair_index` uses a
+            // binary search over it.
+            assert!(
+                m.local_pairs().windows(2).all(|w| w[0] < w[1]),
+                "local_pairs not strictly increasing on rank {rank} of P={p}"
+            );
+            for (idx, &pid) in m.local_pairs().iter().enumerate() {
+                assert_eq!(m.local_pair_index(pid), Some(idx));
+                assert_eq!(m.block_offset(pid), Some(m.local_block_offset(idx)));
+            }
+
+            // Offsets are the exclusive prefix sum of the block lengths, so the last offset is the
+            // buffer length and `local_idx == n_local_pairs()` is the exclusive end offset.
+            let mut prefix = 0usize;
+            assert_eq!(m.local_block_offset(0), 0);
+            for idx in 0..m.n_local_pairs() {
+                let (n_i, n_j) = m.block_shape(m.local_pairs()[idx]);
+                assert_eq!(m.local_block(Spin::new(0), idx).len(), n_i * n_j);
+                prefix += n_i * n_j;
+                assert_eq!(m.local_block_offset(idx + 1), prefix);
+            }
+            assert_eq!(prefix, m.local_len());
+            assert_eq!(m.local_block_offset(m.n_local_pairs()), m.local_len());
+            assert_eq!(m.spin_values(Spin::new(0)).len(), m.local_len());
+        }
+    }
+}
+
+#[test]
+fn intra_rank_accumulation_order_is_pinned_bitwise() {
+    // At P = 1 the whole sum is the rank-local accumulator, so the documented order (increasing
+    // `PairId`, then column-major within the block) can be pinned bit for bit against an
+    // independently reconstructed term sequence.
+    let (s, layout, graph) = periodic_test_system();
+    let part = Arc::new(AtomPartition::new(&s, &layout, &graph, 1).unwrap());
+    let mut a = BlockMatrix::<f64>::zeros(
+        Arc::clone(&graph),
+        Arc::clone(&layout),
+        Arc::clone(&part),
+        0,
+        2,
+    )
+    .unwrap();
+    let mut b = a.zeros_like();
+    fill_general_f64(&mut a, 7);
+    fill_general_f64(&mut b, 11);
+
+    for spin in [Spin::new(0), Spin::new(1)] {
+        let mut terms: Vec<(usize, usize, f64)> = Vec::new();
+        for local_idx in 0..a.n_local_pairs() {
+            let pid = a.local_pairs()[local_idx];
+            let (n_i, n_j) = a.block_shape(pid);
+            let lhs = a.local_block(spin, local_idx);
+            let rhs = b.local_block(spin, local_idx);
+            for col in 0..n_j {
+                for row in 0..n_i {
+                    let k = col_major_index(row, col, n_i);
+                    terms.push((pid.index(), k, lhs[k].conj().mul(rhs[k])));
+                }
+            }
+        }
+        terms.sort_by_key(|&(pid, k, _)| (pid, k));
+        let mut expected = 0.0f64;
+        for &(_, _, term) in &terms {
+            expected += term;
+        }
+        assert_eq!(
+            a.inner_product_spin(&b, spin, &SelfComm).unwrap().to_bits(),
+            expected.to_bits(),
+            "spin {} accumulation order drifted from the documented order",
+            spin.index()
+        );
+    }
+}
+
+#[test]
+fn complex_inner_product_matches_ordered_definition_across_ranks() {
+    let (s, layout, graph) = periodic_test_system();
+
+    // Serial reference and documented-order pin at P = 1.
+    let part1 = Arc::new(AtomPartition::new(&s, &layout, &graph, 1).unwrap());
+    let mut a1 = BlockMatrix::<Complex<f64>>::zeros(
+        Arc::clone(&graph),
+        Arc::clone(&layout),
+        Arc::clone(&part1),
+        0,
+        2,
+    )
+    .unwrap();
+    let mut b1 = a1.zeros_like();
+    fill_general_c64(&mut a1, 19);
+    fill_general_c64(&mut b1, 23);
+
+    for spin in [Spin::new(0), Spin::new(1)] {
+        let mut expected = Complex::new(0.0, 0.0);
+        for local_idx in 0..a1.n_local_pairs() {
+            let lhs = a1.local_block(spin, local_idx);
+            let rhs = b1.local_block(spin, local_idx);
+            for (&x, &y) in lhs.iter().zip(rhs) {
+                expected += x.conj() * y;
+            }
+        }
+        assert_eq!(
+            c_bits(a1.inner_product_spin(&b1, spin, &SelfComm).unwrap()),
+            c_bits(expected)
+        );
+    }
+    let ref_ip0 = a1.inner_product_spin(&b1, Spin::new(0), &SelfComm).unwrap();
+    let ref_ip1 = a1.inner_product_spin(&b1, Spin::new(1), &SelfComm).unwrap();
+    let ref_total = a1.inner_product(&b1, &SelfComm).unwrap();
+    assert_eq!(c_bits(ref_total), c_bits(ref_ip0 + ref_ip1));
+
+    for p in 2..=4 {
+        let part = Arc::new(AtomPartition::new(&s, &layout, &graph, p).unwrap());
+        let out = SimComm::run(p, |comm| {
+            let mut a = BlockMatrix::<Complex<f64>>::zeros(
+                Arc::clone(&graph),
+                Arc::clone(&layout),
+                Arc::clone(&part),
+                comm.rank(),
+                2,
+            )
+            .unwrap();
+            let mut b = a.zeros_like();
+            fill_general_c64(&mut a, 19);
+            fill_general_c64(&mut b, 23);
+            let ip0 = a.inner_product_spin(&b, Spin::new(0), comm).unwrap();
+            let ip1 = a.inner_product_spin(&b, Spin::new(1), comm).unwrap();
+            let total = a.inner_product(&b, comm).unwrap();
+            assert_eq!(c_bits(total), c_bits(ip0 + ip1));
+            (ip0, ip1, total)
+        });
+        for (ip0, ip1, total) in &out {
+            assert_eq!(c_bits(*ip0), c_bits(out[0].0));
+            assert_eq!(c_bits(*ip1), c_bits(out[0].1));
+            assert_eq!(c_bits(*total), c_bits(out[0].2));
+            assert!((*ip0 - ref_ip0).norm() < 1e-12);
+            assert!((*ip1 - ref_ip1).norm() < 1e-12);
+            assert!((*total - ref_total).norm() < 1e-12);
+        }
+    }
+}
+
+#[test]
+fn zero_mut_scale_mut_and_compatibility_classes() {
+    let (s, layout, graph) = periodic_test_system();
+    let part1 = Arc::new(AtomPartition::new(&s, &layout, &graph, 1).unwrap());
+    let mut a = BlockMatrix::<f64>::zeros(
+        Arc::clone(&graph),
+        Arc::clone(&layout),
+        Arc::clone(&part1),
+        0,
+        2,
+    )
+    .unwrap();
+    fill_general_f64(&mut a, 31);
+
+    // `scale_mut` multiplies in place; `scale` returns the same values without touching `a`.
+    let mut scaled = a.clone();
+    scaled.scale_mut(-3.0);
+    for spin in [Spin::new(0), Spin::new(1)] {
+        for (&x, &y) in a.spin_values(spin).iter().zip(scaled.spin_values(spin)) {
+            assert_eq!((-3.0 * x).to_bits(), y.to_bits());
+        }
+    }
+    assert_eq!(a.scale(-3.0), scaled);
+
+    // `zero_mut` clears every spin channel.
+    let mut zeroed = scaled.clone();
+    zeroed.zero_mut();
+    assert_eq!(zeroed, a.zeros_like());
+    assert!((0..2).all(|s| zeroed.spin_values(Spin::new(s)).iter().all(|&v| v == 0.0)));
+
+    // Compatibility: identical objects are compatible; each differing class is not, and reports
+    // its own diagnostic.
+    assert!(a.is_compatible(&a.clone()));
+
+    let other_rank = BlockMatrix::<f64>::zeros(
+        Arc::clone(&graph),
+        Arc::clone(&layout),
+        Arc::new(AtomPartition::new(&s, &layout, &graph, 2).unwrap()),
+        1,
+        2,
+    )
+    .unwrap();
+    assert!(!a.is_compatible(&other_rank));
+    assert!(matches!(
+        a.axpy(1.0, &other_rank),
+        Err(BlocksError::IncompatibleMatrix { detail }) if detail.contains("rank")
+    ));
+
+    let other_partition = BlockMatrix::<f64>::zeros(
+        Arc::clone(&graph),
+        Arc::clone(&layout),
+        Arc::new(AtomPartition::new(&s, &layout, &graph, 2).unwrap()),
+        0,
+        2,
+    )
+    .unwrap();
+    assert!(!a.is_compatible(&other_partition));
+    assert!(matches!(
+        a.axpy(1.0, &other_partition),
+        Err(BlocksError::IncompatibleMatrix { detail }) if detail.contains("AtomPartition")
+    ));
+
+    let other_layout = Arc::new(OrbitalLayout::from_counts(vec![4, 2, 3]));
+    let other_layout_mat =
+        BlockMatrix::<f64>::zeros(Arc::clone(&graph), other_layout, Arc::clone(&part1), 0, 2)
+            .unwrap();
+    assert!(!a.is_compatible(&other_layout_mat));
+    assert!(matches!(
+        a.axpy(1.0, &other_layout_mat),
+        Err(BlocksError::IncompatibleMatrix { detail }) if detail.contains("OrbitalLayout")
+    ));
+
+    let other_graph = Arc::new(PairGraph::from_atom_cutoffs(&s, &[2.5, 2.5, 2.5]).unwrap());
+    let other_graph_mat =
+        BlockMatrix::<f64>::zeros(other_graph, Arc::clone(&layout), Arc::clone(&part1), 0, 2)
+            .unwrap();
+    assert!(!a.is_compatible(&other_graph_mat));
+    assert!(matches!(
+        a.add_into(&other_graph_mat, &mut a.clone()),
+        Err(BlocksError::IncompatibleMatrix { detail }) if detail.contains("PairGraph")
+    ));
+
+    // `n_spin` mismatch, for both `axpy` and `add_into`.
+    let single_spin = BlockMatrix::<f64>::zeros(
+        Arc::clone(&graph),
+        Arc::clone(&layout),
+        Arc::clone(&part1),
+        0,
+        1,
+    )
+    .unwrap();
+    assert!(matches!(
+        a.axpy_mut(1.0, &single_spin),
+        Err(BlocksError::IncompatibleMatrix { detail }) if detail.contains("n_spin")
+    ));
+    assert!(matches!(
+        a.add_into(&single_spin, &mut a.clone()),
+        Err(BlocksError::IncompatibleMatrix { detail }) if detail.contains("n_spin")
+    ));
+}
+
+#[test]
+fn constructor_and_check_error_paths() {
+    let (s, layout, graph) = periodic_test_system();
+    let part1 = Arc::new(AtomPartition::new(&s, &layout, &graph, 1).unwrap());
+
+    // Invalid spin count.
+    assert!(matches!(
+        BlockMatrix::<f64>::zeros(
+            Arc::clone(&graph),
+            Arc::clone(&layout),
+            Arc::clone(&part1),
+            0,
+            3
+        ),
+        Err(BlocksError::InvalidSpinCount { n_spin: 3 })
+    ));
+    assert!(matches!(
+        BlockMatrix::<f64>::zeros(
+            Arc::clone(&graph),
+            Arc::clone(&layout),
+            Arc::clone(&part1),
+            0,
+            0
+        ),
+        Err(BlocksError::InvalidSpinCount { n_spin: 0 })
+    ));
+
+    // Rank out of range for the partition.
+    assert!(matches!(
+        BlockMatrix::<f64>::zeros(
+            Arc::clone(&graph),
+            Arc::clone(&layout),
+            Arc::clone(&part1),
+            1,
+            1
+        ),
+        Err(BlocksError::RankOutOfRange {
+            rank: 1,
+            n_ranks: 1
+        })
+    ));
+
+    // Structure objects that disagree on the atom count.
+    let mismatched_layout = Arc::new(OrbitalLayout::from_counts(vec![4, 1, 3, 2]));
+    assert!(matches!(
+        BlockMatrix::<f64>::zeros(
+            Arc::clone(&graph),
+            mismatched_layout,
+            Arc::clone(&part1),
+            0,
+            1
+        ),
+        Err(BlocksError::ObjectMismatch { .. })
+    ));
+
+    let m = BlockMatrix::<f64>::zeros(
+        Arc::clone(&graph),
+        Arc::clone(&layout),
+        Arc::clone(&part1),
+        0,
+        1,
+    )
+    .unwrap();
+
+    // Invalid tolerances.
+    for tol in [-1.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        assert!(matches!(
+            m.check_hermitian(&SelfComm, tol),
+            Err(BlocksError::InvalidTolerance { .. })
+        ));
+    }
+
+    // Spin index out of range on the ordering API.
+    assert!(matches!(
+        m.inner_product_spin(&m, Spin::new(1), &SelfComm),
+        Err(BlocksError::SpinOutOfRange { n_spin: 1, .. })
+    ));
+
+    // Communicator mismatches: a P = 1 matrix used with a two-rank communicator, and a matrix
+    // built for rank 1 driven by comm rank 0.
+    let part2 = Arc::new(AtomPartition::new(&s, &layout, &graph, 2).unwrap());
+    let out = SimComm::run(2, |comm| {
+        let serial = BlockMatrix::<f64>::zeros(
+            Arc::clone(&graph),
+            Arc::clone(&layout),
+            Arc::clone(&part1),
+            0,
+            1,
+        )
+        .unwrap();
+        let size_err = serial.inner_product(&serial, comm).unwrap_err();
+
+        let rank1 = BlockMatrix::<f64>::zeros(
+            Arc::clone(&graph),
+            Arc::clone(&layout),
+            Arc::clone(&part2),
+            1,
+            1,
+        )
+        .unwrap();
+        let rank_err = if comm.rank() == 1 {
+            None
+        } else {
+            Some(rank1.export_sparse(comm).unwrap_err())
+        };
+        (size_err, rank_err)
+    });
+    for (size_err, rank_err) in out {
+        assert!(matches!(size_err, BlocksError::CommMismatch { .. }));
+        if let Some(err) = rank_err {
+            assert!(matches!(err, BlocksError::CommMismatch { .. }));
+        }
+    }
 }

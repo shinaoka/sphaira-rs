@@ -20,12 +20,17 @@ pub const fn col_major_index(row: usize, col: usize, n_rows: usize) -> usize {
 }
 
 /// Location of the largest Hermiticity mismatch found by [`BlockMatrix::hermiticity_report`].
+///
+/// Each transpose pair `{p, p^T}` is compared exactly once, in the canonical orientation
+/// `p <= p^T`: `pair` is that canonical `p`, and `row_orb`/`col_orb` index into `O(p)`
+/// (`row_orb ∈ 0..n_I`, `col_orb ∈ 0..n_J` of `p = (I, J, n)`). The mismatch is therefore
+/// `|O(p)[row_orb, col_orb] - conj(O(p^T)[col_orb, row_orb])|`, and the same location is reported on
+/// every rank regardless of which rank owns which orientation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct HermiticityViolation {
     /// Spin channel of the mismatch.
     pub spin: Spin,
-    /// Global pair ID `p = (I, J, n)` where `|O(p)[row_orb, col_orb] - conj(O(p^T)[col_orb, row_orb])|`
-    /// attained the maximum.
+    /// Global pair ID of the canonical orientation (`p <= p^T`) whose block was measured.
     pub pair: PairId,
     /// Row orbital index `α ∈ 0..n_I`.
     pub row_orb: usize,
@@ -54,6 +59,14 @@ pub struct HermiticityReport {
 ///
 /// `block_offset` depends on the owning rank and lives here rather than in [`PairGraph`]
 /// (`data-structures.md` §4.1).
+///
+/// # Panics
+///
+/// The block accessors (`spin_values`, `block`, `local_block`, …) are infallible by design and panic
+/// on an out-of-range [`Spin`] or local index; the same misuse fed through an ordering API
+/// (`inner_product_spin`) instead returns [`BlocksError::SpinOutOfRange`]. The panic-based accessors
+/// keep the hot read/write paths free of `Result`, so they are only reachable with indices the
+/// caller already knows are valid.
 ///
 /// # Examples
 ///
@@ -125,6 +138,11 @@ impl<T: BlockScalar> BlockMatrix<T> {
     /// * [`BlocksError::InvalidSpinCount`] if `n_spin` is not `1` or `2`.
     /// * [`BlocksError::RankOutOfRange`] if `rank >= partition.n_ranks()`.
     /// * [`BlocksError::ObjectMismatch`] if `graph`, `layout` and `partition` disagree on `n_atoms`.
+    ///
+    /// # Panics
+    ///
+    /// If the packed local block layout overflows `usize` (an orbital count product or the summed
+    /// buffer length exceeds `usize::MAX`), which no feasible system reaches.
     pub fn zeros(
         graph: Arc<PairGraph>,
         layout: Arc<OrbitalLayout>,
@@ -249,9 +267,12 @@ impl<T: BlockScalar> BlockMatrix<T> {
 
     /// Start offset of local pair `local_idx` in `spin_values(spin)`.
     ///
+    /// `local_idx` may be `0..=n_local_pairs()`: the last value is the exclusive end offset (equal
+    /// to [`Self::local_len`]).
+    ///
     /// # Panics
     ///
-    /// If `local_idx >= self.n_local_pairs()`.
+    /// If `local_idx > self.n_local_pairs()`.
     pub fn local_block_offset(&self, local_idx: usize) -> usize {
         self.block_offsets[local_idx]
     }
@@ -395,7 +416,7 @@ impl<T: BlockScalar> BlockMatrix<T> {
         }
     }
 
-    /// Returns a scaled copy `alpha * self` (`data-structures.md` §6.1).
+    /// Returns a scaled copy `self * alpha` (`data-structures.md` §6.1).
     pub fn scale(&self, alpha: T) -> Self {
         let mut out = self.clone();
         out.scale_mut(alpha);
@@ -529,6 +550,10 @@ impl<T: BlockScalar> BlockMatrix<T> {
     /// cross-rank transpose blocks are exchanged with one [`Comm::alltoallv`], and per-rank maxima
     /// are gathered deterministically in rank order.
     ///
+    /// Every transpose pair `{p, p^T}` is compared exactly once, in the canonical orientation
+    /// `p <= p^T` (a self-transpose pair `p == p^T` once), so both the local work and the reported
+    /// [`HermiticityViolation::pair`] are independent of the rank count and of iteration order.
+    ///
     /// # Errors
     ///
     /// [`BlocksError::CommMismatch`] if `comm` does not match the matrix partition and rank.
@@ -545,6 +570,10 @@ impl<T: BlockScalar> BlockMatrix<T> {
                 continue;
             }
             let pt = self.graph.pair_transpose(p);
+            // Compare each transpose pair once, in the canonical orientation `p <= p^T`.
+            if p > pt {
+                continue;
+            }
             // INVARIANT: `pair_row(pt) == col`, which is owned by `self.rank`, so `pt` is local.
             let local_idx_t = self
                 .local_pair_index(pt)
@@ -608,7 +637,7 @@ impl<T: BlockScalar> BlockMatrix<T> {
 
             let mut cursor = 0usize;
             for entries in &recv_pairs_by_src {
-                for &(_p_from_src, local_idx_q) in entries {
+                for &(p_from_src, local_idx_q) in entries {
                     let q = self.local_pairs[local_idx_q];
                     let (n_row_q, n_col_q) = self.block_shape(q);
                     let blk_len = n_row_q * n_col_q;
@@ -617,6 +646,12 @@ impl<T: BlockScalar> BlockMatrix<T> {
                         let blk_q = self.local_block(spin, local_idx_q);
                         let blk_p = &recv_buf[cursor..cursor + blk_len];
                         cursor += blk_len;
+                        // The rank owning the canonical orientation `q < p_from_src` measures the
+                        // pair; the other side only ships its block. Both sides agree on the
+                        // canonical orientation, so the report is rank-independent.
+                        if q > p_from_src {
+                            continue;
+                        }
                         update_hermiticity_max(
                             blk_q,
                             blk_p,
@@ -687,7 +722,8 @@ impl<T: BlockScalar> BlockMatrix<T> {
     ///
     /// * [`BlocksError::InvalidTolerance`] if `tol` is negative or non-finite.
     /// * [`BlocksError::CommMismatch`] if `comm` does not match the matrix partition and rank.
-    /// * [`BlocksError::NonHermitian`] if `max_abs_error > tol` or `max_abs_error` is `NaN`.
+    /// * [`BlocksError::NonHermitian`] if `max_abs_error > tol`.
+    /// * [`BlocksError::NonHermitianNaN`] if `max_abs_error` is `NaN` (never within any `tol`).
     pub fn check_hermitian<C: Comm>(
         &self,
         comm: &C,
@@ -697,7 +733,22 @@ impl<T: BlockScalar> BlockMatrix<T> {
             return Err(BlocksError::InvalidTolerance { tol });
         }
         let report = self.hermiticity_report(comm)?;
-        if report.max_abs_error.is_nan() || report.max_abs_error > tol {
+        if report.max_abs_error.is_nan() {
+            let v = report.worst.unwrap_or(HermiticityViolation {
+                spin: Spin::new(0),
+                pair: PairId::new(0),
+                row_orb: 0,
+                col_orb: 0,
+            });
+            return Err(BlocksError::NonHermitianNaN {
+                tol,
+                spin: v.spin,
+                pair: v.pair,
+                row_orb: v.row_orb,
+                col_orb: v.col_orb,
+            });
+        }
+        if report.max_abs_error > tol {
             let v = report.worst.unwrap_or(HermiticityViolation {
                 spin: Spin::new(0),
                 pair: PairId::new(0),
@@ -723,6 +774,9 @@ pub(crate) fn build_local_block_layout(
     partition: &AtomPartition,
     rank: usize,
 ) -> (Vec<PairId>, Vec<usize>) {
+    // # Panics
+    //
+    // If a block element count or the summed buffer length overflows `usize`.
     let mut local_pairs = Vec::new();
     let mut block_offsets = Vec::new();
     block_offsets.push(0);

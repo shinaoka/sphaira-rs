@@ -201,6 +201,25 @@ fn sparse_format_validation_and_corrupt_binary_errors() {
         Err(BlocksError::Format { .. })
     ));
 
+    // Unsupported format version (the field exists precisely to reject it).
+    let mut bad_version = bytes.clone();
+    let bumped = FORMAT_VERSION + 1;
+    bad_version[8..12].copy_from_slice(&bumped.to_le_bytes());
+    match SparseBlockData::<f64>::read_binary(&mut bad_version.as_slice()) {
+        Err(BlocksError::Format { detail }) => {
+            assert!(detail.contains("unsupported format version"), "{detail}")
+        }
+        other => panic!("expected version error, got {other:?}"),
+    }
+
+    // Header with `n_spin = 3` (bytes 32..40) is rejected before any allocation.
+    let mut bad_spin_count = bytes.clone();
+    bad_spin_count[32..40].copy_from_slice(&3u64.to_le_bytes());
+    assert!(matches!(
+        SparseBlockData::<f64>::read_binary(&mut bad_spin_count.as_slice()),
+        Err(BlocksError::InvalidSpinCount { n_spin: 3 })
+    ));
+
     // Truncated payload.
     let truncated = &bytes[..bytes.len() - 4];
     assert!(matches!(
@@ -229,7 +248,92 @@ fn sparse_format_validation_and_corrupt_binary_errors() {
     // Mismatched orbital count rejected by `import_sparse`.
     let wrong_layout = Arc::new(OrbitalLayout::from_counts(vec![4, 2, 4]));
     assert!(matches!(
-        BlockMatrix::import_sparse(&exported, graph, wrong_layout, part1, 0),
+        BlockMatrix::import_sparse(
+            &exported,
+            Arc::clone(&graph),
+            wrong_layout,
+            Arc::clone(&part1),
+            0
+        ),
         Err(BlocksError::Format { .. })
     ));
+
+    let n_pairs = graph.n_pairs();
+    let graph_pairs: Vec<(AtomId, AtomId, Cell)> = (0..n_pairs)
+        .map(|i| {
+            let pid = PairId::new(i);
+            (
+                graph.pair_row(pid),
+                graph.pair_col(pid),
+                graph.pair_cell(pid),
+            )
+        })
+        .collect();
+
+    // Pair-count mismatch: a transpose-closed pair set with two extra (out-of-cutoff) pairs.
+    let mut extra_pairs = graph_pairs.clone();
+    extra_pairs.push((AtomId::new(0), AtomId::new(1), Cell::new([9, 9, 9])));
+    extra_pairs.push((AtomId::new(1), AtomId::new(0), Cell::new([-9, -9, -9])));
+    let extra_structure = SparseBlockStructure::new(layout.counts().to_vec(), extra_pairs).unwrap();
+    let extra_len = extra_structure.total_len();
+    let extra_data = SparseBlockData::new(extra_structure, vec![vec![0.0f64; extra_len]]).unwrap();
+    match BlockMatrix::import_sparse(
+        &extra_data,
+        Arc::clone(&graph),
+        Arc::clone(&layout),
+        Arc::clone(&part1),
+        0,
+    ) {
+        Err(BlocksError::Format { detail }) => assert!(detail.contains("pairs"), "{detail}"),
+        other => panic!("expected a pair-count error, got {other:?}"),
+    }
+
+    // Pair-membership mismatch: same pair count, but one pair (and its transpose) points at a cell
+    // translation the `PairGraph` does not contain.
+    let cross = graph
+        .row_pairs(AtomId::new(0))
+        .find(|&pid| graph.pair_col(pid) == AtomId::new(1))
+        .expect("atoms 0 and 1 interact in synthetic_system");
+    let cross_t = graph.pair_transpose(cross);
+    assert_ne!(cross, cross_t, "expected a cross-atom pair");
+    let moved_pairs: Vec<(AtomId, AtomId, Cell)> = graph_pairs
+        .iter()
+        .enumerate()
+        .map(|(i, &(row, col, cell))| {
+            let pid = PairId::new(i);
+            if pid == cross {
+                (row, col, Cell::new([7, 7, 7]))
+            } else if pid == cross_t {
+                (row, col, Cell::new([-7, -7, -7]))
+            } else {
+                (row, col, cell)
+            }
+        })
+        .collect();
+    assert_ne!(moved_pairs, graph_pairs);
+    let moved_structure = SparseBlockStructure::new(layout.counts().to_vec(), moved_pairs).unwrap();
+    let moved_len = moved_structure.total_len();
+    let moved_data = SparseBlockData::new(moved_structure, vec![vec![0.0f64; moved_len]]).unwrap();
+    match BlockMatrix::import_sparse(
+        &moved_data,
+        Arc::clone(&graph),
+        Arc::clone(&layout),
+        Arc::clone(&part1),
+        0,
+    ) {
+        Err(BlocksError::Format { detail }) => {
+            assert!(detail.contains("not present in PairGraph"), "{detail}")
+        }
+        other => panic!("expected a pair-membership error, got {other:?}"),
+    }
+
+    // A structure missing the transpose member of one pair is rejected by
+    // `SparseBlockStructure::new` itself, so a standalone (graph-less) payload is still consistent.
+    match SparseBlockStructure::new(
+        vec![2, 2],
+        vec![(AtomId::new(0), AtomId::new(1), Cell::new([0, 0, 0]))],
+    ) {
+        Err(BlocksError::Format { detail }) => assert!(detail.contains("transpose"), "{detail}"),
+        other => panic!("expected a transpose-closure error, got {other:?}"),
+    }
 }

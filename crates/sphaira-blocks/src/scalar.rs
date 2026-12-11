@@ -16,9 +16,6 @@ pub trait BlockScalar: Element + Debug + PartialEq {
     /// Additive identity `0`.
     fn zero() -> Self;
 
-    /// Multiplicative identity `1`.
-    fn one() -> Self;
-
     /// Complex conjugate (`self` for real scalars).
     fn conj(self) -> Self;
 
@@ -34,7 +31,9 @@ pub trait BlockScalar: Element + Debug + PartialEq {
     /// Encodes `self` as little-endian bytes (`8` bytes for `f64`, `16` bytes for `Complex<f64>`).
     fn write_le_bytes(self, out: &mut Vec<u8>);
 
-    /// Decodes a scalar from little-endian bytes starting at `bytes[..Self::BYTE_LEN]`.
+    /// Number of little-endian bytes per scalar in the wire format (`8` for `f64`, `16` for
+    /// `Complex<f64>`); the stride [`Self::write_le_bytes`] appends and [`Self::from_le_bytes`]
+    /// consumes.
     const BYTE_LEN: usize;
 
     /// Decodes a scalar from a little-endian byte slice of length [`Self::BYTE_LEN`].
@@ -48,11 +47,6 @@ impl BlockScalar for f64 {
     #[inline]
     fn zero() -> Self {
         0.0
-    }
-
-    #[inline]
-    fn one() -> Self {
-        1.0
     }
 
     #[inline]
@@ -96,11 +90,6 @@ impl BlockScalar for Complex<f64> {
     #[inline]
     fn zero() -> Self {
         Complex::new(0.0, 0.0)
-    }
-
-    #[inline]
-    fn one() -> Self {
-        Complex::new(1.0, 0.0)
     }
 
     #[inline]
