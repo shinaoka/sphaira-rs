@@ -11,10 +11,12 @@ fn spline_reproduces_gaussian_and_derivative() {
     let t = gaussian_table(InnerBehavior::Constant);
     // Local 3-point piecewise cubic Hermite in `r` has O(h^3) value error and O(h^2) slope error
     // on non-uniform log grids (`dx = 0.0186`), avoiding global spline ringing at PAO/VPS cutoff
-    // walls (`pao-basis.md`, "Values outside the grid"). The maxima are measured over the whole
-    // spline domain (`r_min < r <= 3`, 20k uniform radii) rather than at a sample: `6.28e-7` value
-    // at `r = 1.9531` and `1.83e-4` slope at `r = 1.8397`. The thresholds are those maxima rounded
-    // up (1.6x), and the convergence order itself is pinned by the refinement check below.
+    // walls (`pao-basis.md`, "Values outside the grid"). The maxima are measured over
+    // `r_min < r <= 3` (20k uniform radii); beyond `r = 3` the residuals have already dropped an
+    // order of magnitude and keep decaying, so these are the domain maxima: `6.28e-7` value
+    // (refined peak at `r = 1.9531`, nearest 20k lattice node `r = 1.9530`) and `1.83e-4` slope
+    // at `r = 1.8397`. The thresholds are those maxima rounded up (1.6x), and the convergence
+    // order itself is pinned by the refinement check below.
     let r_min = t.grid().r_min();
     let n_scan = 20_000;
     let (mut max_v, mut max_d, mut r_v, mut r_d) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
