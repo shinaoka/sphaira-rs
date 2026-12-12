@@ -555,8 +555,9 @@ impl<T: BlockScalar> BlockMatrix<T> {
     /// evaluate the same expression on the same two blocks, so neither the set of measurements nor
     /// the bit pattern of [`HermiticityReport::max_abs_error`] depends on the rank count.
     ///
-    /// [`HermiticityReport::worst`] is the *first* measurement that attains the maximum, so unlike
-    /// the maximum itself its location follows the visiting order below.
+    /// [`HermiticityReport::worst`] is the *first* measurement that attains the maximum (under the
+    /// fold in the third bullet), so unlike the maximum itself its location follows the visiting
+    /// order below.
     ///
     /// * A measurement replaces the current worst when it is strictly larger. In addition the
     ///   `is_worse` helper makes a `NaN` residual win over every non-`NaN` one and never be
@@ -566,8 +567,10 @@ impl<T: BlockScalar> BlockMatrix<T> {
     ///   `PairId`; the pairs it receives for comparison follow, ordered by increasing source rank
     ///   and, per source, by increasing `PairId` of the *received partner block* `p^T` — that is
     ///   the sort key, not the reported `q`.
-    /// * Across ranks, every rank folds the gathered per-rank maxima over `0..P` with that same
-    ///   strict `>`, so the lowest rank attaining the maximum wins.
+    /// * Across ranks, every rank folds the gathered per-rank maxima over `0..P` with the same
+    ///   `is_worse` rule, so the lowest rank attaining the maximum wins among non-`NaN` maxima;
+    ///   a `NaN` gathered from a higher rank therefore displaces a numeric maximum from a lower
+    ///   one.
     ///
     /// All ranks run the identical fold, hence the reported location is identical on every rank of
     /// one run at a fixed rank count `P`. The tie-break, however, depends on the rank count: with
@@ -743,8 +746,11 @@ impl<T: BlockScalar> BlockMatrix<T> {
     /// `allgatherv` run only when `P > 1`. A rank that rejects `tol` returns
     /// [`BlocksError::InvalidTolerance`] while its peers are still inside those collectives — a
     /// deadlock under MPI, which [`sphaira_comm::SimComm`] reports as a panic instead of blocking.
-    /// At `P == 1` nothing is collective, so the failure stays local. Derive `tol` from a value all
-    /// ranks agree on.
+    /// At `P == 1` nothing is collective, so the failure stays local. The same deadlock class
+    /// arises for [`BlocksError::CommMismatch`]: it is likewise rank-local, and `check_comm` raises
+    /// it inside [`Self::hermiticity_report`] before those collectives, so a rank whose `comm`
+    /// disagrees returns while its peers are inside them. Derive `tol` from a value all ranks
+    /// agree on.
     ///
     /// # Errors
     ///

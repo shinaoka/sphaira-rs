@@ -11,17 +11,31 @@ fn spline_reproduces_gaussian_and_derivative() {
     let t = gaussian_table(InnerBehavior::Constant);
     // Local 3-point piecewise cubic Hermite in `r` has O(h^3) value error and O(h^2) slope error
     // on non-uniform log grids (`dx = 0.0186`), avoiding global spline ringing at PAO/VPS cutoff
-    // walls (`pao-basis.md`, "Values outside the grid"). The radii include the worst points of
-    // this table (largest value error at `r = 1.9375`, largest slope error at `r = 1.875`), so the
-    // thresholds are the measured maxima of the scheme (`6.00e-7` value, `1.59e-4` slope) rather
-    // than a sample; the convergence order itself is pinned by the refinement check below.
-    for &r in &[0.01_f64, 0.3, 0.77, 1.5, 1.875, 1.9375, 2.5, 2.9] {
+    // walls (`pao-basis.md`, "Values outside the grid"). The maxima are measured over
+    // `r_min < r <= 3` (20k uniform radii); beyond `r = 3` the residuals have already dropped an
+    // order of magnitude and keep decaying, so these are the domain maxima: `6.28e-7` value
+    // (refined peak at `r = 1.9531`, nearest 20k lattice node `r = 1.9530`) and `1.83e-4` slope
+    // at `r = 1.8397`. The thresholds are those maxima rounded up (1.6x), and the convergence
+    // order itself is pinned by the refinement check below.
+    let r_min = t.grid().r_min();
+    let n_scan = 20_000;
+    let (mut max_v, mut max_d, mut r_v, mut r_d) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
+    for k in 1..=n_scan {
+        let r = r_min + (3.0 - r_min) * k as f64 / n_scan as f64;
         let (v, d) = t.eval_with_derivative(r);
         let ev = (-r * r).exp();
-        assert!((v - ev).abs() < 1e-6, "r={r}: value err {}", (v - ev).abs());
         let ed = -2.0 * r * ev;
-        assert!((d - ed).abs() < 3e-4, "r={r}: deriv err {}", (d - ed).abs());
+        if (v - ev).abs() > max_v {
+            max_v = (v - ev).abs();
+            r_v = r;
+        }
+        if (d - ed).abs() > max_d {
+            max_d = (d - ed).abs();
+            r_d = r;
+        }
     }
+    assert!(max_v < 1e-6, "value err {max_v:e} at r={r_v}");
+    assert!(max_d < 3e-4, "slope err {max_d:e} at r={r_d}");
     // Halving `dx` reduces max value error by ~8x (O(h^3)) and max derivative error by ~4x (O(h^2)).
     let g_fine = LogGrid::new(-7.5, 0.0093, 1000).unwrap();
     let vals_fine = (0..g_fine.len())
