@@ -33,6 +33,13 @@ yet). Local stand-ins carried until the upstream routine is available:
 
 - `sphaira_atomdata::spherical_bessel_j` (`crates/sphaira-atomdata/src/bessel/mod.rs`) — waiting on
   [tensor4all/tenferro-sci-rs#13](https://github.com/tensor4all/tenferro-sci-rs/issues/13) (`spherical_jn`).
+- `sphaira_grid::GridPartition` and `sphaira_grid::floor_partition_range` (`crates/sphaira-grid/src/partition/mod.rs`) —
+  rank-count-only pencil decomposition using `floor(N*c/P)..floor(N*(c+1)/P)` so `SelfComm` and `SimComm` work without
+  MPI, waiting on [tensor4all/pencil-rs#238](https://github.com/tensor4all/pencil-rs/issues/238) (0.1.0 release and an
+  MPI-free geometry/pencil API). Note: `SPEC_VERSION` (`9a63152`) specifies row-major `(i1, i2, i3)` grid fields with
+  spin as the leading axis, whereas `pencil-rs` currently enforces a column-major contract with trailing extra axes;
+  this layout divergence is escalated as a book item, and any conversion for `pencil-fft` will be an explicit named
+  buffer conversion when Poisson arrives.
 
 ## License
 
