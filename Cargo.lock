@@ -967,9 +967,11 @@ dependencies = [
 name = "sphaira-grid"
 version = "0.0.0"
 dependencies = [
+ "num-complex",
  "sphaira-atomdata",
  "sphaira-comm",
  "sphaira-structure",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
