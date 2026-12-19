@@ -92,6 +92,85 @@ fn orthonormality_up_to_l5() {
     assert!(worst < 1e-13, "max deviation {worst:e}");
 }
 
+/// Lebedev's 50-point rule on the unit sphere (V. I. Lebedev, Zh. Vychisl. Mat. Mat. Fiz. 16,
+/// 293 (1976)): exact for polynomials of degree <= 11, octahedral orbits with closed-form nodes
+/// and weights. Returns (unit vector, weight) with weights summing to 4 pi.
+fn lebedev_50() -> Vec<([f64; 3], f64)> {
+    let mut q = Vec::with_capacity(50);
+    let mut orbit = |base: [f64; 3], w: f64| {
+        // every permutation of the coordinates and every sign pattern, without duplicates
+        let perms = [
+            [0, 1, 2],
+            [0, 2, 1],
+            [1, 0, 2],
+            [1, 2, 0],
+            [2, 0, 1],
+            [2, 1, 0],
+        ];
+        let mut pts: Vec<[f64; 3]> = Vec::new();
+        for p in perms {
+            for s in 0..8 {
+                let mut v = [0.0; 3];
+                for (k, &pk) in p.iter().enumerate() {
+                    let sign = if s >> k & 1 == 1 { -1.0 } else { 1.0 };
+                    v[k] = sign * base[pk];
+                }
+                if !pts.contains(&v) {
+                    pts.push(v);
+                }
+            }
+        }
+        for v in pts {
+            q.push((v, 4.0 * PI * w));
+        }
+    };
+    let (h, t) = (1.0 / 2f64.sqrt(), 1.0 / 3f64.sqrt());
+    let (bl, bm) = (1.0 / 11f64.sqrt(), 3.0 / 11f64.sqrt());
+    orbit([1.0, 0.0, 0.0], 4.0 / 315.0);
+    orbit([0.0, h, h], 64.0 / 2835.0);
+    orbit([t, t, t], 27.0 / 1280.0);
+    orbit([bl, bl, bm], 14641.0 / 725760.0);
+    q
+}
+
+#[test]
+fn lebedev_50_is_a_unit_sphere_rule() {
+    let q = lebedev_50();
+    assert_eq!(q.len(), 50);
+    let total: f64 = q.iter().map(|(_, w)| w).sum();
+    assert!(
+        (total - 4.0 * PI).abs() < 1e-13,
+        "residual {:e}",
+        total - 4.0 * PI
+    );
+    for (u, _) in &q {
+        let r2 = u[0] * u[0] + u[1] * u[1] + u[2] * u[2];
+        assert!((r2 - 1.0).abs() < 1e-15);
+    }
+}
+
+/// Orthonormality on the Lebedev grid (issue #9): the 50-point rule is exact through degree 11,
+/// so every product `Y_a Y_b` with `l_a, l_b <= 5` (degree <= 10) is integrated exactly.
+#[test]
+fn orthonormality_on_lebedev_grid_up_to_l5() {
+    let q = lebedev_50();
+    let lmax = 5;
+    let vals: Vec<Vec<f64>> = q
+        .iter()
+        .map(|(u, _)| (0..=lmax).flat_map(|l| real_ylm(l, *u)).collect())
+        .collect();
+    let n = (lmax + 1) * (lmax + 1);
+    let mut worst: f64 = 0.0;
+    for a in 0..n {
+        for b in 0..=a {
+            let s: f64 = q.iter().zip(&vals).map(|((_, w), v)| w * v[a] * v[b]).sum();
+            let expect = if a == b { 1.0 } else { 0.0 };
+            worst = worst.max((s - expect).abs());
+        }
+    }
+    assert!(worst < 1e-13, "max deviation {worst:e}");
+}
+
 #[test]
 fn addition_theorem() {
     let pts = random_units(8);
