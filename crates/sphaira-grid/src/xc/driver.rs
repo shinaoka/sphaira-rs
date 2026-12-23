@@ -83,7 +83,8 @@ pub struct XcGridOutput {
 ///   (`grid-poisson-xc.md` §4.1 `[Convention]`), or if `functional.is_gga()` and `gga_ctx` is
 ///   `None`.
 /// * [`GridError::GridMismatch`] if `density`, `pcc_density`, or `halo_plan` disagree in grid
-///   layout, partition, rank, or spin count.
+///   layout, partition, rank, or spin count, or if the GGA fit's step vectors differ from
+///   the density grid's step vectors.
 /// * [`GridError::CommMismatch`] if `comm` disagrees with the fields' partition or rank.
 pub fn compute_xc_grid<C: Comm>(
     comm: &C,
@@ -118,6 +119,11 @@ pub fn compute_xc_grid<C: Comm>(
         if halo_plan.rank() != rank || halo_plan.grid_partition() != &partition {
             return Err(GridError::GridMismatch {
                 detail: "HaloPlan partition or rank does not match density RealField".to_string(),
+            });
+        }
+        if grad_fit.step_vectors() != spec.step_vectors() {
+            return Err(GridError::GridMismatch {
+                detail: "GradFit27 step vectors do not match density RealField".to_string(),
             });
         }
         eval_gga_pbe_distributed(

@@ -5,7 +5,7 @@
 //! §1, §5, `density-mixing.md` §4, §6, `energy-force.md` "Terms evaluated on the grid" and
 //! "Atomic-density correction to exchange-correlation", book commit `34c1c3c`).
 //!
-//! Layout contract (`SPEC_VERSION = 9a63152`, `REPOSITORY_RULES.md`):
+//! Layout contract (`SPEC_VERSION = 34c1c3c`, `REPOSITORY_RULES.md`):
 //! - Grid fields are stored in row-major `(i_1, i_2, i_3)` order with spin as the leading axis.
 //! - [`GridPartition`] is a local rank-count-only pencil decomposition stand-in using the floor
 //!   rule `floor(N * c / P)..floor(N * (c + 1) / P)` so `SelfComm` and `SimComm`

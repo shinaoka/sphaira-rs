@@ -623,16 +623,6 @@ impl GridSpec {
             dot(self.grid_reciprocal[2], v) * inv_tau,
         ]
     }
-
-    /// Builds the 27-point Cartesian polynomial gradient fit operator associated with this grid's
-    /// step vectors `h_1, h_2, h_3` (`grid-poisson-xc.md` §4.5, `data-structures.md` §6.2).
-    ///
-    /// # Errors
-    ///
-    /// [`GridError::InvalidParameter`] if the step vectors are degenerate.
-    pub fn grad_fit_27(&self) -> Result<crate::xc::GradFit27, GridError> {
-        crate::xc::GradFit27::from_grid_spec(self)
-    }
 }
 
 fn validate_energy_cutoff(cutoff_ry: f64) -> Result<(), GridError> {

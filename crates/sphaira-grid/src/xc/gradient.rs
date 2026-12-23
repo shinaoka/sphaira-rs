@@ -52,6 +52,7 @@ use crate::spec::{GridSpec, vec_norm};
 /// ```
 #[derive(Clone, Debug, PartialEq)]
 pub struct GradFit27 {
+    step_vectors: [[f64; 3]; 3],
     /// `weights[axis][m]` is the weight of stencil neighbor `m` for Cartesian derivative `∂_{axis}`.
     weights: [[f64; 27]; 3],
 }
@@ -166,7 +167,14 @@ impl GradFit27 {
         for axis in 0..3 {
             weights[axis].copy_from_slice(&sol_slice[axis * 27..(axis + 1) * 27]);
         }
-        Ok(Self { weights })
+        Ok(Self {
+            step_vectors: h,
+            weights,
+        })
+    }
+
+    pub(super) fn step_vectors(&self) -> &[[f64; 3]; 3] {
+        &self.step_vectors
     }
 
     /// Returns the `3 × 27` gradient weights `[w_x, w_y, w_z]` in row-major `(j, k, l)` stencil

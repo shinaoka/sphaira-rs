@@ -4,6 +4,7 @@ use std::sync::Arc;
 use sphaira_comm::{Comm, SelfComm, SimComm, SpeciesId, Spin};
 use sphaira_structure::Structure;
 
+use crate::error::GridError;
 use crate::field::RealField;
 use crate::partition::GridPartition;
 use crate::plans::HaloPlan;
@@ -147,6 +148,41 @@ fn grad_fit_27_matches_central_differences_on_orthogonal_grid_and_is_antisymmetr
             );
         }
     }
+}
+
+#[test]
+fn gga_same_partition_different_fit_step_vector_returns_grid_mismatch() {
+    let structure = Structure::new(
+        [[4.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 4.0]],
+        vec![[0.0; 3]],
+        vec![SpeciesId::new(0)],
+        vec![[0.5, 0.5]],
+    )
+    .unwrap();
+    let spec = Arc::new(GridSpec::from_divisions(&structure, [4; 3], None).unwrap());
+    let partition = Arc::new(GridPartition::new(spec.divisions(), 1).unwrap());
+    let halo = HaloPlan::build(&SelfComm, Arc::clone(&partition)).unwrap();
+    let pcc = RealField::zeros(Arc::clone(&spec), partition, 0, 1).unwrap();
+    let mut density = pcc.clone();
+    density.spin_slice_mut(Spin::new(0)).fill(0.1);
+    let matching_fit = GradFit27::from_grid_spec(&spec).unwrap();
+    let mut wrong_steps = *spec.step_vectors();
+    wrong_steps[0][0] *= 1.25;
+    let wrong_fit = GradFit27::from_step_vectors(wrong_steps).unwrap();
+    let evaluate = |fit| {
+        compute_xc_grid(
+            &SelfComm,
+            XcFunctional::GgaPbe,
+            &density,
+            &pcc,
+            Some((&halo, fit)),
+        )
+    };
+    assert!(evaluate(&matching_fit).is_ok());
+    assert!(matches!(
+        evaluate(&wrong_fit),
+        Err(GridError::GridMismatch { .. })
+    ));
 }
 
 /// Verifies the discrete variational derivative identity for the two-pass GGA-PBE potential:
