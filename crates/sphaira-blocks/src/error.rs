@@ -105,6 +105,13 @@ pub enum BlocksError {
         /// Description of the format or validation error.
         detail: String,
     },
+    /// The dense linear algebra backend (tenferro-rs) failed.
+    #[error("dense linear algebra failed: {source}")]
+    Backend {
+        /// Underlying backend error.
+        #[source]
+        source: Box<dyn std::error::Error + Send + Sync>,
+    },
     /// Underlying I/O error while reading or writing sparse block data.
     #[error("I/O error while reading/writing sparse block format: {source}")]
     Io {

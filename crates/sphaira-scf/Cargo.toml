@@ -18,3 +18,5 @@ sphaira-structure.workspace = true
 sphaira-blocks.workspace = true
 sphaira-twocenter.workspace = true
 sphaira-grid.workspace = true
+num-complex.workspace = true
+thiserror.workspace = true

@@ -1073,6 +1073,9 @@ dependencies = [
  "num-complex",
  "sphaira-comm",
  "sphaira-structure",
+ "tenferro-cpu",
+ "tenferro-linalg",
+ "tenferro-tensor",
  "thiserror 2.0.21",
 ]
 
@@ -1115,12 +1118,14 @@ dependencies = [
 name = "sphaira-scf"
 version = "0.0.0"
 dependencies = [
+ "num-complex",
  "sphaira-atomdata",
  "sphaira-blocks",
  "sphaira-comm",
  "sphaira-grid",
  "sphaira-structure",
  "sphaira-twocenter",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

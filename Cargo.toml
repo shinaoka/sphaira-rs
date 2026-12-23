@@ -20,9 +20,9 @@ thiserror = "2"
 pencil-array = { git = "https://github.com/tensor4all/pencil-rs", rev = "26c11b0275b19c76314bd4e845537907de28d997", default-features = false }
 pencil-fft = { git = "https://github.com/tensor4all/pencil-rs", rev = "26c11b0275b19c76314bd4e845537907de28d997", default-features = false }
 num-complex = { version = "0.4", features = ["bytemuck"] }
-tenferro-cpu = { version = "0.13.0", default-features = false, features = ["dtype-f64"] }
+tenferro-cpu = { version = "0.13.0", default-features = false, features = ["dtype-f64", "dtype-c64"] }
 tenferro-einsum = { version = "0.13.0", default-features = false, features = ["dtype-f64"] }
-tenferro-linalg = { version = "0.13.0", default-features = false, features = ["dtype-f64"] }
+tenferro-linalg = { version = "0.13.0", default-features = false, features = ["dtype-f64", "dtype-c64"] }
 tenferro-tensor = "0.13.0"
 tsci-specials = { git = "https://github.com/tensor4all/tenferro-sci-rs", rev = "e5c46e7ac0efd2cae517396bcb8f22a2664d01c2" }
 sphaira-comm = { path = "crates/sphaira-comm" }
