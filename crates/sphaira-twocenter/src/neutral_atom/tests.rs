@@ -2,7 +2,9 @@ use std::f64::consts::PI;
 use std::path::Path;
 use std::sync::Arc;
 
-use sphaira_atomdata::{BesselParams, InnerBehavior, LogGrid, RadialTable, SpeciesData};
+use sphaira_atomdata::{
+    BesselParams, InnerBehavior, Interpolation, LogGrid, RadialTable, SpeciesData,
+};
 use sphaira_comm::{AtomId, Cell, SelfComm, SpeciesId, Spin};
 use sphaira_structure::{AtomPartition, OrbitalLayout, PairGraph, Structure};
 
@@ -24,12 +26,14 @@ fn atomic_hartree_matches_analytic_gaussian_density() {
         })
         .collect();
     let density = RadialTable::new(grid, vals, InnerBehavior::Constant).unwrap();
-    let vh = atomic_hartree_on_log_grid(&density, z).unwrap();
+    let density = density.with_interpolation(Interpolation::CubicInLnR);
+    let radii = [0.05, 0.2, 0.7, 1.5, 3.0, 5.0];
+    let vh = atomic_hartree_at(&density, &radii).unwrap();
 
-    for r in [0.05, 0.2, 0.7, 1.5, 3.0, 5.0] {
-        let got = vh.eval(r);
+    for (r, got) in radii.into_iter().zip(vh) {
         let expected = z * tsci_specials::erf(alpha.sqrt() * r) / r;
         let rel = (got - expected).abs() / expected.abs();
+        eprintln!("r={r}: rel={rel:e}");
         assert!(
             rel < 1e-10,
             "r={r}: got={got}, expected={expected}, rel={rel}"
@@ -86,7 +90,7 @@ fn vna_electrostatics_hermiticity_rotation_and_no_onsite_damping() {
 
     // Check density renormalization and asymptotic correction s_I close to 1.
     for (s, e) in species.iter().zip(&electro) {
-        let q = integrate_4pi_r2_on_log_grid(e.renorm_density.as_ref().unwrap());
+        let q = plain_sum_4pi_r2(e.renorm_density.as_ref().unwrap());
         assert!(
             (q - s.valence_charge()).abs() < 1e-12,
             "renormalized density integral {q} != Z {}",
@@ -105,7 +109,7 @@ fn vna_electrostatics_hermiticity_rotation_and_no_onsite_damping() {
         .zip(&electro)
         .zip(&basis_tables)
         .map(|((s, e), b)| {
-            VnaSpeciesTable::build(s, e, b, l_max_vna, &vna_params, &k_grid_gl).unwrap()
+            VnaSpeciesTable::build(s, e, b, &bessel, l_max_vna, &vna_params, &k_grid_gl).unwrap()
         })
         .collect();
     let gaunt = RealGauntTable::new(1, l_max_vna);
@@ -247,16 +251,13 @@ fn shell_offsets(shells: &[ShellWaveTable]) -> Vec<usize> {
 
 #[test]
 fn parseval_consistency_of_projector_overlaps_on_two_radial_grids() {
-    // `neutral-atom.md` §3.1 (TN15 Eq. 16): a basis radial function inside the expansion space
-    // satisfies `Σ_ζ ⟨φ_a|β_ζ⟩ ⟨β_ζ|φ_b⟩ / c_ζ = ∫ r^2 R_a R_b V^{na} dr`.
-    // The left side is evaluated in wavenumber space from `R~_a` (built on `r_grid_pao`) and
-    // `b~_ζ = V^{na} R̄_ζ` (built on the VPS grid), the right side directly on `r_grid_pao`.
-    // The residual therefore measures the quadrature/Parseval consistency of the two radial rules
-    // that the `basis_shells_k` comment claims; it is zero only up to quadrature error. Both sides
-    // are Gauss-Legendre quadratures of the same smooth integrand on different radial grids
-    // (`120` points each) plus the GL wavenumber quadrature, and the measured residual below is
-    // `2.1e-10` relative; `1e-8` pins the invariant with ~50x quadrature slack (a 1DFFT/trapezoid
-    // or wrong-grid pairing would miss it by orders of magnitude).
+    // `neutral-atom.md` §3.1 (TN15 Eq. 16): a radial function inside the expansion space
+    // satisfies `Σ_ζ ⟨φ_a|β_ζ⟩ ⟨β_ζ|φ_b⟩ / c_ζ = ∫ r^2 R_a R_b V^{na} dr`, and the `a`-th
+    // projector of a given `l`, the Gram–Schmidt image of the `a`-th basis radial function,
+    // satisfies `⟨φ_a|β_a⟩ = c_a`. This checks the projector side. The book's convention
+    // interpolates the basis transforms from the equally spaced table (§1.5 (iv)), which breaks
+    // the identity at the interpolation-error level, so the basis transforms are replaced here by
+    // direct Gauss–Legendre transforms.
     let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/DFT_DATA19");
     let species = SpeciesData::from_files(
         "C5.0-s1p1",
@@ -285,15 +286,41 @@ fn parseval_consistency_of_projector_overlaps_on_two_radial_grids() {
     let basis_wave = SpeciesBasisWaveTables::build(&species, &bessel, &k_grid_u);
     let l_max_vna = 1 + vna_params.buffer_l;
     let electro = AtomicElectrostatics::build(&species).unwrap();
-    let table = VnaSpeciesTable::build(
+    let mut table = VnaSpeciesTable::build(
         &species,
         &electro,
         &basis_wave,
+        &bessel,
         l_max_vna,
         &vna_params,
         &k_grid_gl,
     )
     .unwrap();
+    let r_grid = QuadratureGrid::gauss_legendre(
+        species.vps().local_potential.grid().r_min(),
+        species.transform_radius(),
+        vna_params.n_gl_radial,
+    )
+    .unwrap();
+    let basis_r: Vec<Vec<f64>> = (0..table.basis_shells_k.len())
+        .map(|i| {
+            r_grid
+                .nodes
+                .iter()
+                .map(|&r| species.basis_radial(i).eval(r))
+                .collect()
+        })
+        .collect();
+    for (shell, radial) in table.basis_shells_k.iter_mut().zip(&basis_r) {
+        for (value, &k) in shell.values.iter_mut().zip(&k_grid_gl.nodes) {
+            *value = (0..r_grid.len())
+                .map(|p| {
+                    r_grid.w_k2[p] * radial[p] * spherical_bessel_j(shell.l, k * r_grid.nodes[p])
+                })
+                .sum();
+        }
+    }
+    let v_na = electro.v_na.as_ref().unwrap();
     let gaunt = RealGauntTable::new(1, l_max_vna);
 
     let r_c = table.cutoff_radius;
@@ -320,7 +347,11 @@ fn parseval_consistency_of_projector_overlaps_on_two_radial_grids() {
             if table.basis_shells_k[ib].l != la {
                 continue;
             }
-            let direct = table.same_atom_onsite[ia * n + ib];
+            let direct: f64 = (0..r_grid.len())
+                .map(|p| {
+                    r_grid.w_k2[p] * basis_r[ia][p] * basis_r[ib][p] * v_na.eval(r_grid.nodes[p])
+                })
+                .sum();
             for mu in 0..(2 * la + 1) {
                 let mut sum = 0.0;
                 for (j, proj) in table.projector_shells_k.iter().enumerate() {
@@ -339,22 +370,17 @@ fn parseval_consistency_of_projector_overlaps_on_two_radial_grids() {
             }
         }
     }
+    // Products with `V^{na}` are formed on the VPS grid points and then interpolated (§1.5 (v)),
+    // so the two sides agree to the interpolation error of those tables: measured 5.8e-6. A
+    // missing `V^{na}` factor or a wrong `c` is an error of order one.
     assert!(
-        worst_rel < 1e-8,
+        worst_rel < 1e-5,
         "worst |Σ A A / c - ∫r^2 R_a R_b V| = {worst_abs:e} (rel {worst_rel:e})"
     );
 
-    // Direct Parseval check `⟨φ_a|β_a⟩ = c_a` (the claim of the `basis_shells_k` comment): the
-    // `a`-th projector of a given `l` is the Gram–Schmidt image of the `a`-th basis radial
-    // function, so the k-space overlap of the two tables must reproduce `c_a = 1 / channel_inv_c`.
-    // The `zip` below assumes the first `|basis_of_l|` projectors of each `l` are the
-    // `ζ = 0..mul-1` basis seeds in order, with none dropped by the seed-norm guard or by
-    // `c_threshold`. Unlike the closure above, this does not cancel between the two radial grids:
-    // `R~_a` is built on the 120-point GL rule of `[r_min_pao, r_c]` and `b~_a` on the VPS rule,
-    // so the residual is their quadrature mismatch, measured at `2.4e-7` relative and independent
-    // of the k grid (a uniform-trapezoid `k` grid gives the same `2.4e-7`, so it is not an
-    // FFT-grid artifact). `1e-6` pins the claim with ~4x slack; a wrong-grid pairing or a missing
-    // `V^{na}` factor moves it far outside that.
+    // `⟨φ_a|β_a⟩ = c_a`. The `zip` below assumes the first `|basis_of_l|` projectors of each `l`
+    // are the `ζ = 0..mul-1` basis seeds in order, with none dropped by the seed-norm guard or by
+    // `c_threshold`. Measured 5.9e-6, the same interpolation error as above.
     let (mut worst_diag_abs, mut worst_diag_rel) = (0.0f64, 0.0f64);
     for l in 0..=l_max_vna {
         let basis_of_l: Vec<usize> = (0..n).filter(|&i| table.basis_shells_k[i].l == l).collect();
@@ -382,8 +408,9 @@ fn parseval_consistency_of_projector_overlaps_on_two_radial_grids() {
             }
         }
     }
+    eprintln!("diagonal: worst_diag_rel={worst_diag_rel:e}");
     assert!(
-        worst_diag_rel < 1e-6,
+        worst_diag_rel < 1e-5,
         "worst |⟨φ_a|β_a⟩ - c_a| = {worst_diag_abs:e} (rel {worst_diag_rel:e})"
     );
 }

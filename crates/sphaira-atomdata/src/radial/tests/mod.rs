@@ -1,4 +1,4 @@
-use crate::{InnerBehavior, LogGrid, RadialTable};
+use crate::{InnerBehavior, Interpolation, LogGrid, RadialTable};
 
 fn gaussian_table(inner: InnerBehavior) -> RadialTable {
     let g = LogGrid::new(-7.5, 0.0186, 500).unwrap();
@@ -116,4 +116,46 @@ fn trapezoid_integrals_and_combine() {
     )
     .unwrap();
     assert!(t.trapezoid_r2_product(&other).is_err());
+}
+
+#[test]
+fn cubic_in_r_reproduces_a_quadratic_including_the_first_interval() {
+    // `neutral-atom.md` §1.5 (iii): parabola slopes are exact for a quadratic, and so is the
+    // extrapolated second-interval cubic.
+    let g = LogGrid::new(-2.0, 0.2, 12).unwrap();
+    let f = |r: f64| 1.0 - 3.0 * r + 2.0 * r * r;
+    let vals = (0..g.len()).map(|i| f(g.r(i))).collect();
+    let t = RadialTable::new(g, vals, InnerBehavior::Constant).unwrap();
+    for i in 0..g.len() - 1 {
+        for frac in [0.0, 0.3, 0.7] {
+            let r = g.r(i) + frac * (g.r(i + 1) - g.r(i));
+            let (v, d) = t.eval_with_derivative(r);
+            assert!((v - f(r)).abs() < 1e-12, "r={r}: {v}");
+            assert!((d - (4.0 * r - 3.0)).abs() < 1e-11, "r={r}: {d}");
+        }
+    }
+}
+
+#[test]
+fn cubic_in_ln_r_uses_central_differences_in_x() {
+    // `neutral-atom.md` §1.5 (i): linear in `x = ln r` is exact everywhere (the one-sided end
+    // slopes included); a quadratic in `x` has exact central slopes, so it is exact inside.
+    let g = LogGrid::new(-2.0, 0.2, 12).unwrap();
+    let table = |f: fn(f64) -> f64| {
+        let vals = (0..g.len()).map(|i| f(g.x(i))).collect();
+        RadialTable::new(g, vals, InnerBehavior::Constant)
+            .unwrap()
+            .with_interpolation(Interpolation::CubicInLnR)
+    };
+    let linear = table(|x| 1.0 + 2.0 * x);
+    let quadratic = table(|x| x * x);
+    for i in 0..g.len() - 1 {
+        let x = g.x(i) + 0.3 * g.dx();
+        let (v, d) = linear.eval_with_derivative(x.exp());
+        assert!((v - (1.0 + 2.0 * x)).abs() < 1e-12);
+        assert!((d - 2.0 / x.exp()).abs() < 1e-11);
+        if i > 0 && i < g.len() - 2 {
+            assert!((quadratic.eval(x.exp()) - x * x).abs() < 1e-12);
+        }
+    }
 }
