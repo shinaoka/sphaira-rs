@@ -44,7 +44,8 @@ impl PairEnergy {
 ///
 /// Uses an odd-point uniform trapezoidal rule in `z ∈ [-r_{c,I}, r_{c,I}]` (target spacing
 /// `π / sqrt(9600) ≈ 0.032` bohr) and 150-point Gauss–Legendre in `ρ ∈ [0, r_{c,I}]`
-/// (`tsci_specials::roots_legendre`).
+/// (`tsci_specials::roots_legendre`). The whole cylinder is integrated: the density is not cut at
+/// `r_{c,I}` (`neutral-atom.md` §1.5 (ii)).
 ///
 /// # Errors
 ///
@@ -80,18 +81,10 @@ pub fn coulomb_pair_integral_j(
         let z2 = z * z;
         let zd = z - distance;
         let zd2 = zd * zd;
-        let rho_max_sq = r_cut_i * r_cut_i - z2;
-        if rho_max_sq <= 0.0 {
-            continue;
-        }
-
         let mut rho_sum = 0.0;
         for q in 0..rho_grid.len() {
             let rho = rho_grid.nodes[q];
             let rho2 = rho * rho;
-            if rho2 >= rho_max_sq {
-                continue;
-            }
             let r_i = (rho2 + z2).sqrt();
             let r_j = (rho2 + zd2).sqrt();
             rho_sum += rho_grid.weights[q] * rho * density_i(r_i) * hartree_j(r_j);
