@@ -25,6 +25,9 @@ pub mod spec;
 pub mod spheres;
 pub mod xc;
 
+#[cfg(test)]
+mod test_util;
+
 pub use constants::{
     ConstantFields, PccOpenCore, SpeciesGridTables, build_atomic_density, build_initial_density,
     build_pcc_density, build_v_na_grid,

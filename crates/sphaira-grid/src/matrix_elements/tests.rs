@@ -17,6 +17,7 @@ use crate::partition::GridPartition;
 use crate::plans::SpherePlan;
 use crate::spec::GridSpec;
 use crate::spheres::{AtomSpheres, OrbitalPrecision};
+use crate::test_util::max_finite_residual;
 
 fn dft_data_dir() -> std::path::PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/DFT_DATA19")
@@ -283,10 +284,13 @@ fn matrix_elements_rank_independence_bitwise_repeatability_and_add_into() {
         // exported blocks are identical across P.
         for spin_idx in 0..2 {
             let s_ch = Spin::new(spin_idx);
-            let mut max_err = 0.0f64;
-            for (&a, &b) in ref_p1.spin_values(s_ch).iter().zip(got.spin_values(s_ch)) {
-                max_err = max_err.max((a - b).abs());
-            }
+            let max_err = max_finite_residual(
+                ref_p1
+                    .spin_values(s_ch)
+                    .iter()
+                    .zip(got.spin_values(s_ch))
+                    .map(|(&a, &b)| (a - b).abs()),
+            );
             assert!(
                 max_err < 1e-14,
                 "P={p_ranks} spin={spin_idx}: max_err={max_err:.3e}"

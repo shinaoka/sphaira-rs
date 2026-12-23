@@ -16,6 +16,7 @@ use crate::partition::GridPartition;
 use crate::plans::SpherePlan;
 use crate::spec::GridSpec;
 use crate::spheres::{AtomSpheres, OrbitalPrecision};
+use crate::test_util::max_finite_residual;
 
 fn dft_data_dir() -> std::path::PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/DFT_DATA19")
@@ -233,10 +234,12 @@ fn density_rank_independence_and_bitwise_repeatability() {
             let got_repeat = run_with_p(p_ranks, precision);
             assert_eq!(got, got_repeat, "P={p_ranks} must be bitwise repeatable");
             for spin in 0..2 {
-                let mut max_err = 0.0f64;
-                for (&a, &b) in ref_p1[spin].iter().zip(&got[spin]) {
-                    max_err = max_err.max((a - b).abs());
-                }
+                let max_err = max_finite_residual(
+                    ref_p1[spin]
+                        .iter()
+                        .zip(&got[spin])
+                        .map(|(&a, &b)| (a - b).abs()),
+                );
                 assert!(
                     max_err < 1e-13,
                     "precision={precision:?} P={p_ranks} spin={spin}: max_err={max_err:.3e}"

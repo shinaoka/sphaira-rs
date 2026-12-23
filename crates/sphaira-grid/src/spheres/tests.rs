@@ -6,6 +6,7 @@ use sphaira_comm::{Cell, SpeciesId};
 use sphaira_structure::{AtomPartition, OrbitalLayout, PairGraph, Structure};
 
 use super::*;
+use crate::test_util::max_finite_residual;
 
 fn dft_data_dir() -> std::path::PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/DFT_DATA19")
@@ -135,12 +136,12 @@ fn cached_row_and_on_the_fly_column_orbitals_match_in_f64_and_f32_modes() {
         OrbitalPrecision::F32,
     )
     .unwrap();
-    let max_diff = s64
-        .atom_orbital_values(0)
-        .unwrap()
-        .iter()
-        .zip(s32.atom_orbital_values(0).unwrap())
-        .map(|(a, b)| (a - b).abs())
-        .fold(0.0f64, f64::max);
+    let max_diff = max_finite_residual(
+        s64.atom_orbital_values(0)
+            .unwrap()
+            .iter()
+            .zip(s32.atom_orbital_values(0).unwrap())
+            .map(|(a, b)| (a - b).abs()),
+    );
     assert!(max_diff > 1e-10 && max_diff < 1e-5, "max_diff={max_diff}");
 }

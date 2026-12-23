@@ -13,6 +13,7 @@ use crate::partition::GridPartition;
 use crate::plans::SpherePlan;
 use crate::spec::GridSpec;
 use crate::spheres::AtomSpheres;
+use crate::test_util::max_finite_residual;
 use crate::xc::{
     AtomicXcQuadrature, DEFAULT_LEBEDEV_POINTS, LebedevRule, SUPPORTED_LEBEDEV_ORDERS,
     XcFunctional, compute_atomic_xc_correction, compute_atomic_xc_grid_term,
@@ -77,8 +78,7 @@ fn lebedev_rules_are_exact_up_to_declared_algebraic_degree() {
         // Check all triples at maximum degree (2(a+b+c) == 2*half_deg) plus lower-degree axes/mixes.
         let deg = rule.algebraic_degree();
         let half_deg = deg / 2;
-        let mut worst = 0.0f64;
-        let check_triple = |a: usize, b: usize, c: usize, worst: &mut f64| {
+        let residual = |a: usize, b: usize, c: usize| {
             let exact = exact_sphere_even_monomial(a, b, c);
             let got: f64 = rule
                 .points()
@@ -90,18 +90,18 @@ fn lebedev_rules_are_exact_up_to_declared_algebraic_degree() {
                         * u[2].powi((2 * c) as i32)
                 })
                 .sum();
-            *worst = worst.max((got - exact).abs());
+            (got - exact).abs()
         };
-        for a in 0..=half_deg {
-            for b in 0..=(half_deg - a) {
+        let worst = max_finite_residual((0..=half_deg).flat_map(|a| {
+            (0..=(half_deg - a)).flat_map(move |b| {
                 let c = half_deg - a - b;
                 // Maximal-degree boundary 2(a+b+c) = L - 1 (even) and interior sample.
-                check_triple(a, b, c, &mut worst);
-                if c > 0 {
-                    check_triple(a, b, c / 2, &mut worst);
-                }
-            }
-        }
+                [Some(c), (c > 0).then_some(c / 2)]
+                    .into_iter()
+                    .flatten()
+                    .map(move |c| residual(a, b, c))
+            })
+        }));
         assert!(
             worst < 1e-13,
             "Lebedev N={n_pts} (deg={deg}) max monomial error {worst:.3e}"
@@ -117,19 +117,18 @@ fn lebedev_rules_are_exact_up_to_declared_algebraic_degree() {
         .map(|&u| (0..=lmax).flat_map(|l| real_ylm(l, u)).collect())
         .collect();
     let n_ylm = (lmax + 1) * (lmax + 1);
-    let mut worst_ortho = 0.0f64;
-    for a in 0..n_ylm {
-        for b in 0..=a {
-            let s: f64 = leb590
-                .weights()
-                .iter()
-                .zip(&ylms)
-                .map(|(&w, v)| w * v[a] * v[b])
-                .sum();
-            let expect = if a == b { 1.0 } else { 0.0 };
-            worst_ortho = worst_ortho.max((s - expect).abs());
-        }
-    }
+    let ortho_residual = |a: usize, b: usize| {
+        let s: f64 = leb590
+            .weights()
+            .iter()
+            .zip(&ylms)
+            .map(|(&w, v)| w * v[a] * v[b])
+            .sum();
+        let expect = if a == b { 1.0 } else { 0.0 };
+        (s - expect).abs()
+    };
+    let worst_ortho =
+        max_finite_residual((0..n_ylm).flat_map(|a| (0..=a).map(move |b| ortho_residual(a, b))));
     assert!(
         worst_ortho < 1e-13,
         "Lebedev-590 Y_lm orthonormality error {worst_ortho:.3e}"

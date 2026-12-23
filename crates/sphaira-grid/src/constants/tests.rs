@@ -9,6 +9,7 @@ use sphaira_structure::{AtomPartition, OrbitalLayout, PairGraph, Structure};
 use super::*;
 use crate::partition::GridPartition;
 use crate::spec::GridSpec;
+use crate::test_util::max_finite_residual;
 
 fn dft_data_dir() -> std::path::PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/DFT_DATA19")
@@ -147,18 +148,16 @@ fn analytic_gaussian_constant_fields_integrate_and_match_across_ranks() {
             );
             assert!((int_vna - 6.0).abs() < 1e-6, "P={p} int_vna={int_vna}");
 
-            let max_na_diff = na_full
-                .iter()
-                .zip(&ref_na_full)
-                .map(|(a, b)| (a - b).abs())
-                .fold(0.0f64, f64::max);
+            let max_na_diff =
+                max_finite_residual(na_full.iter().zip(&ref_na_full).map(|(a, b)| (a - b).abs()));
             assert!(max_na_diff < 1e-13, "P={p} max_na_diff={max_na_diff}");
 
-            let max_vna_diff = vna_full
-                .iter()
-                .zip(&ref_vna_full)
-                .map(|(a, b)| (a - b).abs())
-                .fold(0.0f64, f64::max);
+            let max_vna_diff = max_finite_residual(
+                vna_full
+                    .iter()
+                    .zip(&ref_vna_full)
+                    .map(|(a, b)| (a - b).abs()),
+            );
             assert!(max_vna_diff < 1e-13, "P={p} max_vna_diff={max_vna_diff}");
         }
     }
@@ -307,22 +306,22 @@ fn opencore_down_empty_atom_and_origin_translation_invariance() {
 
     // Translation invariance of default centroid origin (`grid-poisson-xc.md` §1.4, §7):
     // shifting all atoms shifts the grid origin by the same vector, leaving grid values identical.
-    let max_shift_diff = na0
-        .spin_slice(Spin::new(0))
-        .iter()
-        .zip(na1.spin_slice(Spin::new(0)))
-        .map(|(a, b)| (a - b).abs())
-        .fold(0.0f64, f64::max);
+    let max_shift_diff = max_finite_residual(
+        na0.spin_slice(Spin::new(0))
+            .iter()
+            .zip(na1.spin_slice(Spin::new(0)))
+            .map(|(a, b)| (a - b).abs()),
+    );
     assert!(
         max_shift_diff < 1e-13,
         "origin translation residual = {max_shift_diff}"
     );
-    let max_pcc_shift_diff = pcc0
-        .spin_slice(Spin::new(1))
-        .iter()
-        .zip(pcc1.spin_slice(Spin::new(1)))
-        .map(|(a, b)| (a - b).abs())
-        .fold(0.0f64, f64::max);
+    let max_pcc_shift_diff = max_finite_residual(
+        pcc0.spin_slice(Spin::new(1))
+            .iter()
+            .zip(pcc1.spin_slice(Spin::new(1)))
+            .map(|(a, b)| (a - b).abs()),
+    );
     assert!(
         max_pcc_shift_diff < 1e-13,
         "pcc origin translation residual = {max_pcc_shift_diff}"

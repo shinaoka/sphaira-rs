@@ -26,6 +26,10 @@ use sphaira_twocenter::overlap_kinetic::{
     K_MIN_DEFAULT, QuadratureGrid, SpeciesBasisWaveTables, compute_overlap_and_kinetic,
 };
 
+#[path = "../src/test_util.rs"]
+mod test_util;
+use test_util::max_finite_residual;
+
 fn data_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/DFT_DATA19")
 }
@@ -193,18 +197,18 @@ fn constant_potential_matches_scaled_overlap_and_converges() {
         .unwrap();
 
         let spin0 = Spin::new(0);
-        let max_err_64 = h_64
-            .spin_values(spin0)
-            .iter()
-            .zip(c_overlap.spin_values(spin0))
-            .map(|(a, b)| (a - b).abs())
-            .fold(0.0f64, f64::max);
-        let max_f32_diff = h_64
-            .spin_values(spin0)
-            .iter()
-            .zip(h_32.spin_values(spin0))
-            .map(|(a, b)| (a - b).abs())
-            .fold(0.0f64, f64::max);
+        let max_err_64 = max_finite_residual(
+            h_64.spin_values(spin0)
+                .iter()
+                .zip(c_overlap.spin_values(spin0))
+                .map(|(a, b)| (a - b).abs()),
+        );
+        let max_f32_diff = max_finite_residual(
+            h_64.spin_values(spin0)
+                .iter()
+                .zip(h_32.spin_values(spin0))
+                .map(|(a, b)| (a - b).abs()),
+        );
 
         eprintln!(
             "C-H constant potential c={c_val} at {cutoff_ry} Ry ({:?}): max|H_grid - c*S|={max_err_64:.3e}, max|F32-F64|={max_f32_diff:.3e}",
@@ -319,12 +323,12 @@ fn grid_origin_translation_invariance() {
 
     let n0 = build_electron_density(&SelfComm, &s0, &species, &spheres0, &plan0, &rho).unwrap();
     let n1 = build_electron_density(&SelfComm, &s1, &species, &spheres1, &plan1, &rho).unwrap();
-    let max_dn = n0
-        .spin_slice(Spin::new(0))
-        .iter()
-        .zip(n1.spin_slice(Spin::new(0)))
-        .map(|(a, b)| (a - b).abs())
-        .fold(0.0f64, f64::max);
+    let max_dn = max_finite_residual(
+        n0.spin_slice(Spin::new(0))
+            .iter()
+            .zip(n1.spin_slice(Spin::new(0)))
+            .map(|(a, b)| (a - b).abs()),
+    );
     assert!(
         max_dn < 1e-13,
         "translation invariance failed for density: max|dn|={max_dn:.3e}"
@@ -356,12 +360,12 @@ fn grid_origin_translation_invariance() {
         &v1,
     )
     .unwrap();
-    let max_dh = h0
-        .spin_values(Spin::new(0))
-        .iter()
-        .zip(h1.spin_values(Spin::new(0)))
-        .map(|(a, b)| (a - b).abs())
-        .fold(0.0f64, f64::max);
+    let max_dh = max_finite_residual(
+        h0.spin_values(Spin::new(0))
+            .iter()
+            .zip(h1.spin_values(Spin::new(0)))
+            .map(|(a, b)| (a - b).abs()),
+    );
     assert!(
         max_dh < 1e-13,
         "translation invariance failed for H_grid: max|dH|={max_dh:.3e}"
@@ -727,6 +731,29 @@ fn block_matrix_from_scfout_map(
 /// Fixture gate for `S(R)` (`shinaoka/sphaira-fixtures` `#2/README.md`, tolerance table).
 const OVERLAP_GATE: f64 = 1e-7;
 
+#[test]
+fn max_finite_residual_returns_the_largest_residual() {
+    assert_eq!(max_finite_residual([1e-9, 3e-8, 2e-8]), 3e-8);
+}
+
+#[test]
+#[should_panic(expected = "non-finite residual")]
+fn max_finite_residual_rejects_nan_among_finite_residuals() {
+    max_finite_residual([1e-9, f64::NAN, 2e-8]);
+}
+
+#[test]
+#[should_panic(expected = "non-finite residual")]
+fn max_finite_residual_rejects_all_nan_residuals() {
+    max_finite_residual([f64::NAN; 3]);
+}
+
+#[test]
+#[should_panic(expected = "non-finite residual")]
+fn max_finite_residual_rejects_infinity() {
+    max_finite_residual([f64::INFINITY]);
+}
+
 /// Refinement of the fixture grid, per axis, on which `H_grid[V=1]` is compared with `S`.
 ///
 /// On the fixture grid the quadrature error alone exceeds [`OVERLAP_GATE`] (1.5e-6 to 2.8e-5).
@@ -875,12 +902,13 @@ fn verify_fixture_system(
             &v_const,
         )
         .unwrap();
-        let max_s_grid_err = h_const
-            .spin_values(Spin::new(0))
-            .iter()
-            .zip(s_ref.spin_values(Spin::new(0)))
-            .map(|(a, b)| (a - c_val * b).abs())
-            .fold(0.0f64, f64::max);
+        let max_s_grid_err = max_finite_residual(
+            h_const
+                .spin_values(Spin::new(0))
+                .iter()
+                .zip(s_ref.spin_values(Spin::new(0)))
+                .map(|(a, b)| (a - c_val * b).abs()),
+        );
         let trace_c_s = 2.0 * dm.inner_product(&h_const, &SelfComm).unwrap();
 
         let fine_spheres = AtomSpheres::new(
@@ -905,12 +933,13 @@ fn verify_fixture_system(
             &fine_one,
         )
         .unwrap();
-        let fine_s_err = h_fine
-            .spin_values(Spin::new(0))
-            .iter()
-            .zip(s_ref.spin_values(Spin::new(0)))
-            .map(|(a, b)| (a - c_val * b).abs())
-            .fold(0.0f64, f64::max);
+        let fine_s_err = max_finite_residual(
+            h_fine
+                .spin_values(Spin::new(0))
+                .iter()
+                .zip(s_ref.spin_values(Spin::new(0)))
+                .map(|(a, b)| (a - c_val * b).abs()),
+        );
         eprintln!(
             "{name} [{precision:?}] const V=1, divs={:?}: max|H_grid - S_ref|={fine_s_err:.3e} (gate {OVERLAP_GATE:.0e})",
             fine_spec.divisions()
@@ -966,12 +995,13 @@ fn verify_fixture_system(
     }
 
     let f32_vs_f64_ne = (ne_by_prec[1] - ne_by_prec[0]).abs();
-    let f32_vs_f64_h = h_const_by_prec[0]
-        .spin_values(Spin::new(0))
-        .iter()
-        .zip(h_const_by_prec[1].spin_values(Spin::new(0)))
-        .map(|(a, b)| (a - b).abs())
-        .fold(0.0f64, f64::max);
+    let f32_vs_f64_h = max_finite_residual(
+        h_const_by_prec[0]
+            .spin_values(Spin::new(0))
+            .iter()
+            .zip(h_const_by_prec[1].spin_values(Spin::new(0)))
+            .map(|(a, b)| (a - b).abs()),
+    );
     eprintln!("{name} F32 vs F64: |dN_e|={f32_vs_f64_ne:.3e}, max|dH_const|={f32_vs_f64_h:.3e}");
 
     if run_simcomm {
@@ -1037,16 +1067,8 @@ fn verify_fixture_system(
                 h_p, h_p_rep,
                 "{name} P={p_ranks}: H_grid not bitwise repeatable"
             );
-            let max_dn = n_p1
-                .iter()
-                .zip(&n_p)
-                .map(|(a, b)| (a - b).abs())
-                .fold(0.0f64, f64::max);
-            let max_dh = h_p1
-                .iter()
-                .zip(&h_p)
-                .map(|(a, b)| (a - b).abs())
-                .fold(0.0f64, f64::max);
+            let max_dn = max_finite_residual(n_p1.iter().zip(&n_p).map(|(a, b)| (a - b).abs()));
+            let max_dh = max_finite_residual(h_p1.iter().zip(&h_p).map(|(a, b)| (a - b).abs()));
             eprintln!(
                 "{name} SimComm P={p_ranks} vs P=1: max|dn|={max_dn:.3e}, max|dH|={max_dh:.3e}"
             );
