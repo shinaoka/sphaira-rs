@@ -7,7 +7,7 @@
 //! `(n_spin, N_1, N_2, N_3)` with `i_3` fastest. `pencil-fft` is column-major with extra batch
 //! dimensions last, so the same contiguous buffer is element-for-element a column-major array of
 //! shape `(N_3, N_2, N_1, n_spin)` — no copy or transpose is needed. Spatial axes are handed to
-//! `pencil-fft` in reversed order in one place ([`col_major_shape`]).
+//! `pencil-fft` in reversed order in one place (inside [`LocalPoissonSolver`]).
 //!
 //! # Conventions (`grid-poisson-xc.md` §3.1–§3.3)
 //!
@@ -66,9 +66,7 @@ impl CoulombCutoff {
             Self::None => Ok(None),
             Self::SphericalAuto => {
                 let lat = spec.lattice();
-                let min_len = vec_norm(lat[0])
-                    .min(vec_norm(lat[1]))
-                    .min(vec_norm(lat[2]));
+                let min_len = vec_norm(lat[0]).min(vec_norm(lat[1])).min(vec_norm(lat[2]));
                 Ok(Some(0.5 * min_len))
             }
             Self::SphericalRadius(rc) => {
@@ -802,7 +800,10 @@ impl<C: Comm> PoissonSolver<C> for LocalPoissonSolver {
         let spin0 = Spin::new(0);
         if comm.size() == 1 {
             // Single-rank zero-copy path: pass local (= global) slices directly.
-            self.solve_global_into(delta_n.spin_slice(spin0), potential_out.spin_slice_mut(spin0))?;
+            self.solve_global_into(
+                delta_n.spin_slice(spin0),
+                potential_out.spin_slice_mut(spin0),
+            )?;
         } else {
             // Multi-rank local path (e.g. `SimComm`): gather full grid, solve locally, extract
             // this rank's local pencil into `potential_out`.

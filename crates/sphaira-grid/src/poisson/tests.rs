@@ -157,14 +157,16 @@ fn forward_and_inverse_fft_match_direct_sum_on_3x4x5_and_5x3x4() {
         let ref1_half = half_slice(&ref1);
 
         for spectrum in [SpectrumKind::HalfLastAxis, SpectrumKind::Full] {
-            let mut solver =
-                LocalPoissonSolver::with_spectrum(Arc::clone(&spec), PoissonConfig::default(), spectrum)
-                    .unwrap();
+            let mut solver = LocalPoissonSolver::with_spectrum(
+                Arc::clone(&spec),
+                PoissonConfig::default(),
+                spectrum,
+            )
+            .unwrap();
 
             // n_spin = 1
-            let f1 =
-                RealField::from_data(Arc::clone(&spec), Arc::clone(&part), 0, 1, s0.clone())
-                    .unwrap();
+            let f1 = RealField::from_data(Arc::clone(&spec), Arc::clone(&part), 0, 1, s0.clone())
+                .unwrap();
             let r1 = solver.forward_fft(&SelfComm, &f1).unwrap();
             let expected0 = match spectrum {
                 SpectrumKind::HalfLastAxis => &ref0_half,
@@ -238,9 +240,12 @@ fn half_and_full_spectra_agree_on_inner_products_and_poisson_for_odd_skewed_grid
                 cutoff,
                 g_convention,
             };
-            let mut half_solver =
-                LocalPoissonSolver::with_spectrum(Arc::clone(&spec), cfg, SpectrumKind::HalfLastAxis)
-                    .unwrap();
+            let mut half_solver = LocalPoissonSolver::with_spectrum(
+                Arc::clone(&spec),
+                cfg,
+                SpectrumKind::HalfLastAxis,
+            )
+            .unwrap();
             let mut full_solver =
                 LocalPoissonSolver::with_spectrum(Arc::clone(&spec), cfg, SpectrumKind::Full)
                     .unwrap();
@@ -323,8 +328,8 @@ fn periodic_poisson_cosine_plus_constant_on_distorted_cell() {
     assert!(max_err < 1e-12, "max|dV_H| = {max_err:.3e} >= 1e-12");
 
     // Unit-cell mean of delta_V_H must be 0 (G = 0 set to zero).
-    let mean_vh = sol.potential.sum_ordered(&SelfComm, Spin::new(0)).unwrap()
-        / (spec.n_points() as f64);
+    let mean_vh =
+        sol.potential.sum_ordered(&SelfComm, Spin::new(0)).unwrap() / (spec.n_points() as f64);
     assert!(mean_vh.abs() < 1e-13, "mean delta_V_H = {mean_vh:.3e}");
 
     // Analytic Hartree energy: (Omega / 2) * (1/2) * (4 pi / G_0^2) = pi Omega / G_0^2.
@@ -378,8 +383,8 @@ fn periodic_sum_of_gaussians_matches_analytic_potential_and_energy() {
         "periodic neutral Gaussian pair max|dV_H| = {max_err:.3e}"
     );
 
-    let expected_energy = (a1 / TAU).sqrt() + (a2 / TAU).sqrt()
-        - 2.0 * (a1 * a2 / (PI * (a1 + a2))).sqrt();
+    let expected_energy =
+        (a1 / TAU).sqrt() + (a2 / TAU).sqrt() - 2.0 * (a1 * a2 / (PI * (a1 + a2))).sqrt();
     let e_err = (sol.energy - expected_energy).abs();
     assert!(
         e_err < 1e-9,
@@ -454,7 +459,8 @@ fn spherical_coulomb_cutoff_isolated_gaussian_and_periodic_shift() {
     // Without cutoff (periodic, G=0 zeroed), exact Ewald energy for a unit-charge Gaussian
     // of width alpha in a cubic cell of side L is:
     //   sqrt(alpha / (2 pi)) - alpha_M / (2 L) + pi / (alpha L^3).
-    let mut solver_per = LocalPoissonSolver::new(Arc::clone(&spec), PoissonConfig::default()).unwrap();
+    let mut solver_per =
+        LocalPoissonSolver::new(Arc::clone(&spec), PoissonConfig::default()).unwrap();
     let sol_per = solver_per.solve(&SelfComm, &dn).unwrap();
     let expected_per =
         expected_self - 2.837_297_479_485_49 / (2.0 * edge) + PI / (alpha * edge * edge * edge);
@@ -556,13 +562,9 @@ fn sim_comm_multi_rank_and_empty_ranks_match_serial_and_repeat_bitwise() {
             SimComm::run(p, |comm| {
                 let r = comm.rank();
                 let part = Arc::new(GridPartition::new(divs, p).unwrap());
-                let f = RealField::scatter_from_full(
-                    Arc::clone(&spec),
-                    Arc::clone(&part),
-                    r,
-                    &[&dn0],
-                )
-                .unwrap();
+                let f =
+                    RealField::scatter_from_full(Arc::clone(&spec), Arc::clone(&part), r, &[&dn0])
+                        .unwrap();
                 let mut solver = LocalPoissonSolver::new(Arc::clone(&spec), cfg).unwrap();
                 let sol = solver.solve(comm, &f).unwrap();
                 let gathered_vh = sol.potential.gather_full(comm, Spin::new(0)).unwrap();
@@ -670,8 +672,7 @@ fn degenerate_1x1x1_grid_and_error_paths() {
 
     // Non-finite real input rejected.
     let f_nan =
-        RealField::from_data(Arc::clone(&spec1), Arc::clone(&part1), 0, 1, vec![f64::NAN])
-            .unwrap();
+        RealField::from_data(Arc::clone(&spec1), Arc::clone(&part1), 0, 1, vec![f64::NAN]).unwrap();
     assert!(matches!(
         s_per.solve(&SelfComm, &f_nan),
         Err(GridError::InvalidParameter { .. })
