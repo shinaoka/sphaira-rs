@@ -55,9 +55,10 @@ yet). Local stand-ins carried until the upstream routine is available:
   rank-count-only pencil decomposition using `floor(N*c/P)..floor(N*(c+1)/P)` so `SelfComm` and `SimComm` work without
   MPI, waiting on [tensor4all/pencil-rs#238](https://github.com/tensor4all/pencil-rs/issues/238) (`pencil-array` still
   requires MPI at `pencil-rs` rev `26c11b0`; its `partition_range` uses the identical floor formula). The layout
-  question is settled: `LocalPoissonSolver` hands the row-major `(n_spin, N_1, N_2, N_3)` field buffer directly to
-  `pencil-fft` in reversed column-major order `(N_3, N_2, N_1, n_spin)` (`data-structures.md` §3) with no buffer
-  conversion.
+  question is settled: `LocalPoissonSolver` reads the row-major `(n_spin, N_1, N_2, N_3)` field buffer as the reversed
+  column-major order `(N_3, N_2, N_1, n_spin)` of `pencil-fft` (`data-structures.md` §3), with no transpose or
+  reordering. This is not zero-copy end to end: the forward transform writes real values into separate complex storage,
+  and `inverse_fft` clones the reciprocal data as scratch.
 
 ## License
 

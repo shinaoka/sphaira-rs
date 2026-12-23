@@ -1,7 +1,7 @@
 //! Distributed real-space and reciprocal-space grid fields (`data-structures.md` §6.2,
 //! `grid-poisson-xc.md` §3.1, `density-mixing.md` §4).
 //!
-//! Layout contract (`SPEC_VERSION = 9a63152`, `REPOSITORY_RULES.md`):
+//! Layout contract (`SPEC_VERSION = 34c1c3c`, `REPOSITORY_RULES.md`):
 //! - Spatial storage is row-major `(i_1, i_2, i_3)` with `i_3` fastest.
 //! - Spin is the leading dimension: element `(spin, li_0, li_1, li_2)` sits at
 //!   `spin * local_len + (li_0 * l_1 + li_1) * l_2 + li_2`.

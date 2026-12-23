@@ -620,6 +620,42 @@ fn sim_comm_multi_rank_and_empty_ranks_match_serial_and_repeat_bitwise() {
 }
 
 #[test]
+fn hartree_parseval_matches_solve_on_singleton_axes() {
+    // grid-poisson-xc.md §3.2: on a length-one axis the OpenMx mapping sends FFT index 0 to
+    // k = -1, so DC must be identified by the FFT index, not by the mapped wavenumber.
+    for divs in [[1, 1, 1], [1, 4, 5], [4, 1, 5], [4, 5, 1]] {
+        let spec = cubic_spec(5.0, divs, None);
+        let part = Arc::new(GridPartition::new(divs, 1).unwrap());
+        let dn: Vec<f64> = (0..spec.n_points())
+            .map(|i| 2.5 + 0.4 * ((i as f64) * 0.7).sin())
+            .collect();
+        let f = RealField::from_data(Arc::clone(&spec), Arc::clone(&part), 0, 1, dn).unwrap();
+        for cutoff in [CoulombCutoff::None, CoulombCutoff::SphericalRadius(2.0)] {
+            for g_convention in [GIndexConvention::OpenMx, GIndexConvention::Symmetric] {
+                for spectrum in [SpectrumKind::HalfLastAxis, SpectrumKind::Full] {
+                    let cfg = PoissonConfig {
+                        cutoff,
+                        g_convention,
+                    };
+                    let mut solver =
+                        LocalPoissonSolver::with_spectrum(Arc::clone(&spec), cfg, spectrum)
+                            .unwrap();
+                    let e_real = solver.solve(&SelfComm, &f).unwrap().energy;
+                    let recip = solver.forward_fft(&SelfComm, &f).unwrap();
+                    let e_recip = hartree_energy_recip(&SelfComm, &recip, cutoff).unwrap();
+                    let residual = (e_recip - e_real).abs();
+                    assert!(
+                        residual <= 1e-12 * e_real.abs().max(1.0),
+                        "{divs:?} {cutoff:?} {g_convention:?} {spectrum:?}: \
+                         solve {e_real}, Parseval {e_recip}, |diff| {residual:.3e}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn degenerate_1x1x1_grid_and_error_paths() {
     let spec1 = cubic_spec(5.0, [1, 1, 1], None);
     let part1 = Arc::new(GridPartition::new([1, 1, 1], 1).unwrap());

@@ -219,6 +219,19 @@ pub trait PoissonSolver<C: Comm> {
     ) -> Result<f64, GridError>;
 }
 
+/// Whether `index` is the DC (constant) Fourier mode on a grid of `divisions`: every component is
+/// zero modulo its division number (`grid-poisson-xc.md` §3.1).
+///
+/// Accepts raw FFT indices `kappa` or mapped wavenumbers `k` of either [`GIndexConvention`], since
+/// the two are congruent modulo `N_i`. Testing `k == 0` is not equivalent: on a length-one axis
+/// [`GIndexConvention::OpenMx`] maps `kappa = 0` to `k = -1`.
+fn is_dc_mode(index: [isize; 3], divisions: [usize; 3]) -> bool {
+    index
+        .iter()
+        .zip(divisions)
+        .all(|(&i, n)| i.rem_euclid(n as isize) == 0)
+}
+
 /// Computes the Hartree energy `E_{δH}` directly in reciprocal space via Parseval's identity
 /// (`grid-poisson-xc.md` §3.2–§3.3, `data-structures.md` §6.2, §7.3):
 ///
@@ -243,9 +256,9 @@ pub fn hartree_energy_recip<C: Comm>(
         });
     }
     let cutoff_radius = cutoff.effective_radius(delta_n_recip.spec())?;
+    let divisions = delta_n_recip.spec().divisions();
     let weighted = delta_n_recip.weighted_inner_product(comm, delta_n_recip, |k, g| {
-        let is_zero = k == [0, 0, 0];
-        coulomb_kernel(g, is_zero, cutoff_radius)
+        coulomb_kernel(g, is_dc_mode(k, divisions), cutoff_radius)
     })?;
     Ok(0.5 * delta_n_recip.spec().volume() * weighted)
 }
@@ -880,8 +893,8 @@ fn apply_kernel_half(
                 cf0 * b0[2] + cf1 * b1[2],
             ];
             for kappa2 in 0..n2_half {
-                let is_zero = kappa0 == 0 && kappa1 == 0 && kappa2 == 0;
-                let k_val = if is_zero {
+                let kappa = [kappa0 as isize, kappa1 as isize, kappa2 as isize];
+                let k_val = if is_dc_mode(kappa, [n0, n1, n2]) {
                     coulomb_kernel([0.0, 0.0, 0.0], true, cutoff_radius)
                 } else {
                     let f2 = g_conv.map_index(kappa2, n2) as f64;
@@ -935,8 +948,8 @@ fn apply_kernel_full(
                 f0 * b0[2] + f1 * b1[2],
             ];
             for kappa2 in 0..n2 {
-                let is_zero = kappa0 == 0 && kappa1 == 0 && kappa2 == 0;
-                let k_val = if is_zero {
+                let kappa = [kappa0 as isize, kappa1 as isize, kappa2 as isize];
+                let k_val = if is_dc_mode(kappa, [n0, n1, n2]) {
                     coulomb_kernel([0.0, 0.0, 0.0], true, cutoff_radius)
                 } else {
                     let f2 = g_conv.map_index(kappa2, n2) as f64;
