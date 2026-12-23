@@ -16,16 +16,13 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --profile ci -- -D warnings
       # The fixture repository is private, so this needs a read token in the secret
-      # SPHAIRA_FIXTURES_TOKEN. Without it the fixture comparisons fail (they never skip in CI).
+      # SPHAIRA_FIXTURES_TOKEN. Without it the checkout fails rather than skipping fixtures.
       - id: fixtures
         uses: actions/checkout@v4
-        if: env.FIXTURES_TOKEN != ''
-        env:
-          FIXTURES_TOKEN: ${{ secrets.SPHAIRA_FIXTURES_TOKEN }}
         with:
           repository: shinaoka/sphaira-fixtures
           ref: cfca13fccb2e1a7d9494c468fe7fa9b623eba57b
-          token: ${{ env.FIXTURES_TOKEN }}
+          token: ${{ secrets.SPHAIRA_FIXTURES_TOKEN }}
           path: sphaira-fixtures
           persist-credentials: false
       - if: steps.fixtures.outcome == 'success'
