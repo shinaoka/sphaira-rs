@@ -16,3 +16,6 @@ sphaira-comm.workspace = true
 sphaira-structure.workspace = true
 num-complex.workspace = true
 thiserror.workspace = true
+tenferro-cpu.workspace = true
+tenferro-linalg.workspace = true
+tenferro-tensor.workspace = true
