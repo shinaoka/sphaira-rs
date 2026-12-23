@@ -18,6 +18,7 @@ pub mod partition;
 pub mod plans;
 pub mod spec;
 pub mod spheres;
+pub mod xc;
 
 pub use constants::{
     ConstantFields, PccOpenCore, SpeciesGridTables, build_atomic_density, build_initial_density,
