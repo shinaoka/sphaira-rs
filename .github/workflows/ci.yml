@@ -29,3 +29,14 @@ jobs:
       - run: mpirun --oversubscribe -n 3 target/ci/examples/mpi_check
       - run: mpirun --oversubscribe -n 2 target/ci/examples/pencil_topology
       - run: mpirun --oversubscribe -n 3 target/ci/examples/pencil_topology
+      # Distributed Poisson solver against the local one, 1e-12 relative (issue #28).
+      - run: cargo clippy -p sphaira-grid --features mpi --all-targets --profile ci -- -D warnings
+      - run: cargo test -p sphaira-grid --features mpi --doc --profile ci MpiPoissonSolver
+      - run: cargo build -p sphaira-grid --features mpi --example mpi_poisson_check --profile ci
+      - run: mpirun --timeout 120 --oversubscribe -n 2 target/ci/examples/mpi_poisson_check
+        timeout-minutes: 5
+      - run: mpirun --timeout 120 --oversubscribe -n 3 target/ci/examples/mpi_poisson_check
+        timeout-minutes: 5
+      # 4 ranks: the only one of these counts with both distributed axes split at once.
+      - run: mpirun --timeout 120 --oversubscribe -n 4 target/ci/examples/mpi_poisson_check
+        timeout-minutes: 5

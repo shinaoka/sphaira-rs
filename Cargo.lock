@@ -756,7 +756,9 @@ source = "git+https://github.com/tensor4all/pencil-rs?rev=26c11b0275b19c76314bd4
 dependencies = [
  "bytemuck",
  "num-complex",
+ "pencil-array",
  "realfft",
+ "rsmpi-rt",
  "rustfft",
  "thiserror 2.0.21",
 ]
@@ -1156,6 +1158,7 @@ dependencies = [
  "num-complex",
  "pencil-array",
  "pencil-fft",
+ "rsmpi-rt",
  "sphaira-atomdata",
  "sphaira-blocks",
  "sphaira-comm",

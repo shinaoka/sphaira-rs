@@ -12,6 +12,8 @@ publish.workspace = true
 workspace = true
 
 [features]
+# `MpiPoissonSolver`: the distributed FFT over `MpiComm` (needs system MPI and libclang).
+mpi = ["sphaira-comm/mpi", "dep:mpi", "dep:pencil-array", "pencil-array/system", "pencil-fft/system"]
 # The upstream partition comparison requires system MPI and libclang.
 mpi-partition-test = ["dep:pencil-array", "pencil-array/system"]
 
@@ -23,6 +25,7 @@ sphaira-blocks.workspace = true
 num-complex.workspace = true
 pencil-fft.workspace = true
 pencil-array = { workspace = true, optional = true }
+mpi = { workspace = true, optional = true }
 tenferro-cpu.workspace = true
 tenferro-einsum.workspace = true
 tenferro-linalg.workspace = true
@@ -32,6 +35,10 @@ thiserror.workspace = true
 
 [dev-dependencies]
 sphaira-twocenter.workspace = true
+
+[[example]]
+name = "mpi_poisson_check"
+required-features = ["mpi"]
 
 [[test]]
 name = "partition_pencil_array"

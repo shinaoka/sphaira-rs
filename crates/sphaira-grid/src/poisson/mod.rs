@@ -1,5 +1,6 @@
-//! Local 3D FFT and Poisson solver built on `pencil-fft` without MPI (`grid-poisson-xc.md`
-//! §3.1–§3.3, `data-structures.md` §3, §6.2, §7.1, §7.3).
+//! 3D FFT and Poisson solver built on `pencil-fft` (`grid-poisson-xc.md` §3.1–§3.3,
+//! `data-structures.md` §3, §6.2, §7.1, §7.3): [`LocalPoissonSolver`] without MPI and, with
+//! feature `mpi`, the distributed `MpiPoissonSolver`.
 //!
 //! # Layout at the `pencil-fft` boundary (`data-structures.md` §3)
 //!
@@ -25,6 +26,7 @@
 
 use std::f64::consts::PI;
 use std::fmt;
+use std::ops::Range;
 use std::sync::Arc;
 
 use num_complex::Complex;
@@ -36,8 +38,13 @@ use crate::field::{GIndexConvention, RealField, RecipField, SpectrumKind, check_
 use crate::partition::GridPartition;
 use crate::spec::{GridSpec, vec_norm};
 
+#[cfg(feature = "mpi")]
+mod distributed;
 #[cfg(test)]
 mod tests;
+
+#[cfg(feature = "mpi")]
+pub use distributed::MpiPoissonSolver;
 
 /// Coulomb kernel truncation mode (`grid-poisson-xc.md` §3.1, §3.3).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -143,8 +150,8 @@ pub struct PoissonSolution {
 /// `grid-poisson-xc.md` §3.1–§3.3).
 ///
 /// Separating the solver from [`Comm`] lets single-rank (`SelfComm`) and thread-simulated
-/// (`SimComm`) runs use [`LocalPoissonSolver`] without MPI, while an MPI-distributed
-/// implementation can plug into the same trait for `MpiComm`.
+/// (`SimComm`) runs use [`LocalPoissonSolver`] without MPI, while `MpiPoissonSolver` (feature
+/// `mpi`) implements the same trait, distributed, for `MpiComm`.
 pub trait PoissonSolver<C: Comm> {
     /// Grid specification this solver was constructed for.
     fn spec(&self) -> &Arc<GridSpec>;
@@ -593,7 +600,15 @@ impl LocalPoissonSolver {
                 // Combining `inv_ng` (forward normalization) with `N_1 * N_2` (undoing
                 // `LocalC2cNdPlan::inverse`'s normalization) leaves a single `1 / N_3` factor.
                 let combined_scale = inv_ng * ((n0 * n1) as f64);
-                apply_kernel_half(&spec, g_conv, cutoff_radius, combined_scale, recip_work);
+                let modes = [0..n0, 0..n1, 0..n2 / 2 + 1];
+                apply_kernel_half(
+                    &spec,
+                    g_conv,
+                    cutoff_radius,
+                    combined_scale,
+                    &modes,
+                    recip_work,
+                );
 
                 // 3. Inverse 2D C2C along (i_2, i_1) + raw backward 1D C2R along i_3.
                 c2c_1spin.inverse(recip_work)?;
@@ -625,7 +640,8 @@ impl LocalPoissonSolver {
                 // `LocalC2cNdPlan::inverse`'s `1 / N_g` factor when we multiply by `N_g` on
                 // inverse; wait: `forward` is unnormalized and `inverse` divides by `N_g`, so
                 // `inverse(K * forward(delta_n))` ALREADY has the exact `1 / N_g` factor!
-                apply_kernel_full(&spec, g_conv, cutoff_radius, 1.0, recip_work);
+                let modes = [0..n0, 0..n1, 0..n2];
+                apply_kernel_full(&spec, g_conv, cutoff_radius, 1.0, &modes, recip_work);
 
                 // 3. Inverse 3D C2C FFT and take the real part (`grid-poisson-xc.md` §3.1).
                 c2c_1spin.inverse(recip_work)?;
@@ -860,7 +876,8 @@ fn select_c2c_plan<'a>(
     }
 }
 
-/// Multiplies a half-spectrum `[N_1, N_2, N_3/2 + 1]` by `scale * K_sym(kappa)`, where
+/// Multiplies the box `ranges` of a half-spectrum `[N_1, N_2, N_3/2 + 1]` (row-major within the
+/// box, global mode indices) by `scale * K_sym(kappa)`, where
 /// `K_sym(kappa) = 0.5 * (K(kappa) + K(-kappa mod N))` matches taking the real part of the full
 /// 3D inverse transform (`grid-poisson-xc.md` §3.1).
 fn apply_kernel_half(
@@ -868,18 +885,19 @@ fn apply_kernel_half(
     g_conv: GIndexConvention,
     cutoff_radius: Option<f64>,
     scale: f64,
+    ranges: &[Range<usize>; 3],
     recip: &mut [Complex<f64>],
 ) {
     let [n0, n1, n2] = spec.divisions();
-    let n2_half = n2 / 2 + 1;
+    let [r0, r1, r2] = ranges;
     let [b0, b1, b2] = *spec.reciprocal_lattice();
 
     let mut idx = 0usize;
-    for kappa0 in 0..n0 {
+    for kappa0 in r0.clone() {
         let f0 = g_conv.map_index(kappa0, n0) as f64;
         let ck0 = if kappa0 == 0 { 0 } else { n0 - kappa0 };
         let cf0 = g_conv.map_index(ck0, n0) as f64;
-        for kappa1 in 0..n1 {
+        for kappa1 in r1.clone() {
             let f1 = g_conv.map_index(kappa1, n1) as f64;
             let g01 = [
                 f0 * b0[0] + f1 * b1[0],
@@ -893,7 +911,7 @@ fn apply_kernel_half(
                 cf0 * b0[1] + cf1 * b1[1],
                 cf0 * b0[2] + cf1 * b1[2],
             ];
-            for kappa2 in 0..n2_half {
+            for kappa2 in r2.clone() {
                 let kappa = [kappa0 as isize, kappa1 as isize, kappa2 as isize];
                 let k_val = if is_dc_mode(kappa, [n0, n1, n2]) {
                     coulomb_kernel([0.0, 0.0, 0.0], true, cutoff_radius)
@@ -926,29 +944,32 @@ fn apply_kernel_half(
     }
 }
 
-/// Multiplies a full spectrum `[N_1, N_2, N_3]` by `scale * K(kappa)` directly
+/// Multiplies the box `ranges` of a full spectrum `[N_1, N_2, N_3]` (row-major within the box,
+/// global mode indices) by `scale * K(kappa)` directly
 /// (`grid-poisson-xc.md` §3.1, §3.3).
 fn apply_kernel_full(
     spec: &GridSpec,
     g_conv: GIndexConvention,
     cutoff_radius: Option<f64>,
     scale: f64,
+    ranges: &[Range<usize>; 3],
     recip: &mut [Complex<f64>],
 ) {
     let [n0, n1, n2] = spec.divisions();
+    let [r0, r1, r2] = ranges;
     let [b0, b1, b2] = *spec.reciprocal_lattice();
 
     let mut idx = 0usize;
-    for kappa0 in 0..n0 {
+    for kappa0 in r0.clone() {
         let f0 = g_conv.map_index(kappa0, n0) as f64;
-        for kappa1 in 0..n1 {
+        for kappa1 in r1.clone() {
             let f1 = g_conv.map_index(kappa1, n1) as f64;
             let g01 = [
                 f0 * b0[0] + f1 * b1[0],
                 f0 * b0[1] + f1 * b1[1],
                 f0 * b0[2] + f1 * b1[2],
             ];
-            for kappa2 in 0..n2 {
+            for kappa2 in r2.clone() {
                 let kappa = [kappa0 as isize, kappa1 as isize, kappa2 as isize];
                 let k_val = if is_dc_mode(kappa, [n0, n1, n2]) {
                     coulomb_kernel([0.0, 0.0, 0.0], true, cutoff_radius)

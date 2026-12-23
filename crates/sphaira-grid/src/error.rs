@@ -148,6 +148,30 @@ pub enum GridError {
     /// Local multidimensional complex-to-complex FFT error from `pencil-fft`.
     #[error("local C2C FFT error: {0}")]
     LocalC2cFft(#[from] pencil_fft::LocalC2cNdError),
+    /// A collective operation was abandoned because it failed on another rank.
+    #[cfg(feature = "mpi")]
+    #[error("the operation failed on another MPI rank; see that rank's error")]
+    PeerRankFailed,
+    /// pencil-rs could not build the MPI process topology.
+    #[cfg(feature = "mpi")]
+    #[error("pencil topology error: {0}")]
+    PencilTopology(#[from] pencil_array::TopologyError),
+    /// pencil-rs rejected a pencil decomposition.
+    #[cfg(feature = "mpi")]
+    #[error("pencil error: {0}")]
+    Pencil(#[from] pencil_array::PencilError),
+    /// pencil-rs rejected the batch (spin) shape of a pencil array (size overflow).
+    #[cfg(feature = "mpi")]
+    #[error("pencil shape error: {0}")]
+    PencilShape(#[from] pencil_array::ShapeError),
+    /// Redistribution between two pencils failed in pencil-rs.
+    #[cfg(feature = "mpi")]
+    #[error("pencil redistribution error: {0}")]
+    PencilRemap(#[from] pencil_array::SpatialRemapError),
+    /// Distributed complex-to-complex FFT error from `pencil-fft`.
+    #[cfg(feature = "mpi")]
+    #[error("distributed FFT error: {0}")]
+    DistributedFft(#[from] pencil_fft::FftError),
     /// Underlying error from `sphaira-blocks`.
     #[error("blocks error: {0}")]
     Blocks(#[from] BlocksError),
