@@ -40,6 +40,9 @@ yet). Local stand-ins carried until the upstream routine is available:
   spin as the leading axis, whereas `pencil-rs` currently enforces a column-major contract with trailing extra axes;
   this layout divergence is escalated as a book item, and any conversion for `pencil-fft` will be an explicit named
   buffer conversion when Poisson arrives.
+- `sphaira_grid::LebedevRule` (`crates/sphaira-grid/src/xc/lebedev.rs`) — octahedral-orbit Lebedev angular quadrature
+  rules (`N = 50, 110, 194, 302, 434, 590`) for the atomic-density XC correction, waiting on upstream `lebedev_rule`
+  in `tenferro-sci-rs` ([tensor4all/tenferro-sci-rs#101](https://github.com/tensor4all/tenferro-sci-rs/issues/101)).
 
 ## License
 

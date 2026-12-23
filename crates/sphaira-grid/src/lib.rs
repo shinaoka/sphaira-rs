@@ -1,6 +1,9 @@
 //! Real-space grid specification, pencil partition, distributed fields, atom spheres,
-//! communication plans, and constant fields (`data-structures.md` §3–§8, `grid-poisson-xc.md` §1,
-//! §2.2–§2.3, §3.1, §4.5, §5.1–§5.2, `neutral-atom.md` §1, §5, `density-mixing.md` §4, §6).
+//! communication plans, constant fields, exchange-correlation (LDA CA-PZ, LSDA-CA, LSDA-PW,
+//! GGA-PBE), atomic-density XC correction, and grid energies (`data-structures.md` §3–§8,
+//! `grid-poisson-xc.md` §1, §2.2–§2.3, §3.1, §4.1–§4.5, §4.7, §5.1–§5.2, §7, `neutral-atom.md`
+//! §1, §5, `density-mixing.md` §4, §6, `energy-force.md` "Terms evaluated on the grid" and
+//! "Atomic-density correction to exchange-correlation", book commit `34c1c3c`).
 //!
 //! Layout contract (`SPEC_VERSION = 9a63152`, `REPOSITORY_RULES.md`):
 //! - Grid fields are stored in row-major `(i_1, i_2, i_3)` order with spin as the leading axis.
@@ -34,4 +37,12 @@ pub use spec::{
 };
 pub use spheres::{
     AtomSpheres, OrbitalPrecision, eval_species_orbitals_at, eval_species_orbitals_batch,
+};
+pub use xc::{
+    AtomicXcCorrection, AtomicXcQuadrature, DEFAULT_LEBEDEV_POINTS, DEFAULT_RADIAL_GL_POINTS,
+    GgaPoint, GradFit27, LDA_CA_DENSITY_THRESHOLD, LdaPoint, LebedevRule, PW_PBE_DENSITY_THRESHOLD,
+    SUPPORTED_LEBEDEV_ORDERS, XcEnergy, XcFunctional, XcGridOutput, compute_atomic_xc_correction,
+    compute_atomic_xc_grid_term, compute_atomic_xc_quadrature_term, compute_u_h1, compute_u_xc,
+    compute_xc_grid, eval_gga_pbe, eval_gga_pbe_unpolarized, eval_lda_ca_pz, eval_lsda_ca_pz,
+    eval_lsda_pw92,
 };

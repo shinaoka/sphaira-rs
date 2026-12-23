@@ -77,7 +77,6 @@ const PBE_GRAD_FLOOR: f64 = 1e-14;
 
 // Exact geometric/universal constants.
 const ONE_THIRD: f64 = 1.0 / 3.0;
-const TWO_THIRDS: f64 = 2.0 / 3.0;
 const FOUR_THIRDS: f64 = 4.0 / 3.0;
 
 /// `(3 / (4 π))^(1/3)` for Wigner–Seitz radius `r_s = C_RS * n^(-1/3)`.
@@ -174,8 +173,8 @@ fn pw92_corr_rs_zeta(rs: f64, zeta: f64) -> (f64, f64, f64) {
 
     let eps = ec0 + ac * f * inv_fpp0 * omz4 + (ec1 - ec0) * f * z4;
     let deps_drs = dec0 + dac * f * inv_fpp0 * omz4 + (dec1 - dec0) * f * z4;
-    let deps_dz = ac * inv_fpp0 * (df * omz4 - 4.0 * z3 * f)
-        + (ec1 - ec0) * (df * z4 + 4.0 * z3 * f);
+    let deps_dz =
+        ac * inv_fpp0 * (df * omz4 - 4.0 * z3 * f) + (ec1 - ec0) * (df * z4 + 4.0 * z3 * f);
     (eps, deps_drs, deps_dz)
 }
 
@@ -196,6 +195,16 @@ fn clamp_zeta_pw_pbe(zeta: f64) -> f64 {
 /// `n` (`n = n_↑ + n_↓ + n_pcc`) (`grid-poisson-xc.md` §4.2–§4.3, §4.7).
 ///
 /// Returns `0` for `n <= 1e-15` bohr⁻³ (`grid-poisson-xc.md` §4.3).
+///
+/// # Examples
+///
+/// ```
+/// use sphaira_grid::eval_lda_ca_pz;
+///
+/// let pt = eval_lda_ca_pz(1.0);
+/// assert!((pt.eps_xc - (-0.8091965677)).abs() < 1e-9);
+/// assert!((pt.v_xc[0] - (-1.0635669021)).abs() < 1e-9);
+/// ```
 pub fn eval_lda_ca_pz(n: f64) -> LdaPoint {
     if !n.is_finite() || n <= LDA_CA_DENSITY_THRESHOLD {
         return LdaPoint {
