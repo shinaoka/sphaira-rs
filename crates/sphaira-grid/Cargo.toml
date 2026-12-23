@@ -19,7 +19,9 @@ sphaira-blocks.workspace = true
 num-complex.workspace = true
 tenferro-cpu.workspace = true
 tenferro-einsum.workspace = true
+tenferro-linalg.workspace = true
 tenferro-tensor.workspace = true
+tsci-specials.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]

@@ -20,4 +20,4 @@ thiserror.workspace = true
 tenferro-cpu.workspace = true
 tenferro-einsum.workspace = true
 tenferro-tensor.workspace = true
-tsci-specials = { git = "https://github.com/tensor4all/tenferro-sci-rs", rev = "e5c46e7ac0efd2cae517396bcb8f22a2664d01c2" }
+tsci-specials.workspace = true
