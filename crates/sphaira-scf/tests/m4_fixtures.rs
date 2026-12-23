@@ -193,7 +193,8 @@ fn read_out(path: &Path) -> Reference {
 fn fixture_dir(test: &str, name: &str) -> Option<PathBuf> {
     if let Some(root) = std::env::var_os("SPHAIRA_FIXTURES_DIR") {
         let dir = PathBuf::from(root).join("#2").join(name);
-        if dir.join(format!("{name}.scfout")).is_file() && dir.join(format!("{name}.out")).is_file() {
+        if dir.join(format!("{name}.scfout")).is_file() && dir.join(format!("{name}.out")).is_file()
+        {
             return Some(dir);
         }
     }
@@ -368,8 +369,14 @@ fn compare<T: StageScalar>(name: &str, system: &System, mesh: KMesh) {
 
     assert!((out.occupations.n_electrons - n_e).abs() < 1e-12);
     assert!((trace_s - n_e).abs() < 1e-12, "{name}: Tr rho S");
-    assert!((trace_h - out.occupations.band_energy).abs() < 1e-10);
-    assert!((trace_es - out.occupations.band_energy).abs() < 1e-10);
+    assert!(
+        (trace_h - out.occupations.band_energy).abs() < 1e-12,
+        "{name}: Tr rho H"
+    );
+    assert!(
+        (trace_es - out.occupations.band_energy).abs() < 1e-12,
+        "{name}: Tr E S"
+    );
     assert!(d_eps <= TOLERANCE, "{name}: eigenvalues {d_eps:e}");
     assert!(d_mu <= TOLERANCE, "{name}: chemical potential {d_mu:e}");
     assert!(d_uele <= TOLERANCE, "{name}: band energy {d_uele:e}");

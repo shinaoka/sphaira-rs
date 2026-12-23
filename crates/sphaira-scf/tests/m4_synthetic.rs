@@ -17,11 +17,21 @@ type C64 = Complex<f64>;
 type Key = (usize, usize, usize);
 
 const N_ELECTRONS: f64 = 6.0;
+type Objects = (Arc<PairGraph>, Arc<OrbitalLayout>, Structure);
 
 /// Three atoms (2, 1, 2 orbitals) in a small cell, so that pairs reach several images.
-fn objects() -> (Arc<PairGraph>, Arc<OrbitalLayout>, Structure) {
+fn objects() -> Objects {
+    objects_in(5.0)
+}
+
+/// The same atoms in a cell so large that every atom pair occurs once and no image is reached.
+fn molecule() -> Objects {
+    objects_in(40.0)
+}
+
+fn objects_in(a: f64) -> Objects {
     let structure = Structure::new(
-        [[5.0, 0.0, 0.0], [1.0, 5.0, 0.0], [0.0, 0.5, 5.0]],
+        [[a, 0.0, 0.0], [1.0, a, 0.0], [0.0, 0.5, a]],
         vec![[0.0, 0.0, 0.0], [1.7, 0.3, 0.2], [2.9, 2.4, 2.1]],
         vec![SpeciesId::new(0); 3],
         vec![[1.0, 1.0]; 3],
@@ -34,12 +44,13 @@ fn objects() -> (Arc<PairGraph>, Arc<OrbitalLayout>, Structure) {
 
 /// A Hermitian real-space matrix: `value(p, a, b)` on the canonical pair `p <= p^T`, mirrored.
 fn matrix(
+    objects: Objects,
     rank: usize,
     n_ranks: usize,
     n_spin: usize,
     value: impl Fn(usize, PairId, usize, usize) -> f64,
 ) -> BlockMatrix<f64> {
-    let (graph, layout, structure) = objects();
+    let (graph, layout, structure) = objects;
     let part = Arc::new(AtomPartition::new(&structure, &layout, &graph, n_ranks).unwrap());
     let mut m =
         BlockMatrix::<f64>::zeros(Arc::clone(&graph), Arc::clone(&layout), part, rank, n_spin)
@@ -71,8 +82,12 @@ fn noise(seed: usize) -> f64 {
 }
 
 fn overlap(rank: usize, n_ranks: usize) -> BlockMatrix<f64> {
-    let (graph, ..) = objects();
-    matrix(rank, n_ranks, 1, move |_, p, a, b| {
+    overlap_on(objects(), rank, n_ranks)
+}
+
+fn overlap_on(objects: Objects, rank: usize, n_ranks: usize) -> BlockMatrix<f64> {
+    let graph = Arc::clone(&objects.0);
+    matrix(objects, rank, n_ranks, 1, move |_, p, a, b| {
         let onsite = graph.pair_row(p) == graph.pair_col(p) && graph.pair_cell(p).get() == [0; 3];
         if onsite && a == b {
             1.0
@@ -83,8 +98,17 @@ fn overlap(rank: usize, n_ranks: usize) -> BlockMatrix<f64> {
 }
 
 fn hamiltonian(rank: usize, n_ranks: usize, n_spin: usize) -> BlockMatrix<f64> {
-    let (graph, ..) = objects();
-    matrix(rank, n_ranks, n_spin, move |s, p, a, b| {
+    hamiltonian_on(objects(), rank, n_ranks, n_spin)
+}
+
+fn hamiltonian_on(
+    objects: Objects,
+    rank: usize,
+    n_ranks: usize,
+    n_spin: usize,
+) -> BlockMatrix<f64> {
+    let graph = Arc::clone(&objects.0);
+    matrix(objects, rank, n_ranks, n_spin, move |s, p, a, b| {
         let onsite = graph.pair_row(p) == graph.pair_col(p) && graph.pair_cell(p).get() == [0; 3];
         let base = 0.05 * noise(31 * p.index() + 7 * a + b + 101 * s);
         if onsite && a == b {
@@ -179,8 +203,8 @@ fn check_step<T: StageScalar>(mesh: KMesh, n_spin: usize, inner: impl Fn(&[T], &
         .sum();
     let band_e: f64 = spins.map(|i| g_s * trace(&out.energy_density, &s, i)).sum();
     assert!((n_e - N_ELECTRONS).abs() < 1e-12, "{n_e}");
-    assert!((band - occ.band_energy).abs() < 1e-11);
-    assert!((band_e - occ.band_energy).abs() < 1e-11);
+    assert!((band - occ.band_energy).abs() < 1e-12);
+    assert!((band_e - occ.band_energy).abs() < 1e-12);
     out.density.check_hermitian(&SelfComm, 1e-12).unwrap();
 }
 
@@ -222,6 +246,70 @@ fn complex_path_at_gamma_equals_real_path() {
             .iter()
             .all(|d| d.abs() < 1e-12)
     );
+}
+
+/// `ρ S ρ = ρ` for an insulator at low temperature (`density-mixing.md` §2, "Sum rules"). A
+/// molecule, so that the pair graph holds the whole of `ρ` and nothing is truncated.
+#[test]
+fn insulator_density_matrix_is_idempotent() {
+    let s = overlap_on(molecule(), 0, 1);
+    let h = hamiltonian_on(molecule(), 0, 1, 1);
+    let mut stage =
+        EigenStage::<f64>::new(&s, KMesh::gamma(), 1, Regularization::default(), &SelfComm)
+            .unwrap();
+    let params = StepParams {
+        n_electrons: 8.0,
+        temperature: 100.0,
+        n_states: 5,
+    };
+    let out = stage.step(&h, &params, &SelfComm).unwrap();
+    let occupied = &out.occupations.f[0][0];
+    assert!(
+        occupied
+            .iter()
+            .enumerate()
+            .all(|(i, &f)| (f - f64::from(u8::from(i < 4))).abs() < 1e-14),
+        "not an insulator: {occupied:?}"
+    );
+
+    let dense = |m: &BlockMatrix<f64>| {
+        GatheredBlocks::allgather(m, &SelfComm)
+            .unwrap()
+            .bloch_sum::<f64>(Spin::new(0), [0.0; 3])
+    };
+    let (rho, s) = (dense(&out.density), dense(&s));
+    let mut engine = CpuEngine::serial();
+    let rho_s = f64::contract(&mut engine, &rho, 1, &s, 0).unwrap();
+    let rho_s_rho = f64::contract(&mut engine, &rho_s, 1, &rho, 0).unwrap();
+    for (a, b) in rho_s_rho.data().iter().zip(rho.data()) {
+        assert!((a - b).abs() < 1e-10, "{a} vs {b}");
+    }
+}
+
+/// Merging `±k` into one point of weight 2 does not change the density matrices
+/// (`density-mixing.md`, "Tests").
+#[test]
+fn time_reversal_reduction_does_not_change_the_density_matrix() {
+    let s = overlap(0, 1);
+    let h = hamiltonian(0, 1, 1);
+    let step = |time_reversal| {
+        let mesh = KMesh::generate([3, 2, 2], KGridMethod::GCenter, time_reversal).unwrap();
+        let n_k = mesh.n_k();
+        let mut stage =
+            EigenStage::<C64>::new(&s, mesh, 1, Regularization::default(), &SelfComm).unwrap();
+        (n_k, stage.step(&h, &params(), &SelfComm).unwrap())
+    };
+    let ((n_reduced, reduced), (n_full, full)) = (step(true), step(false));
+    assert!(n_reduced < n_full);
+    for (a, b) in [
+        (&reduced.density, &full.density),
+        (&reduced.energy_density, &full.energy_density),
+    ] {
+        let diff = a.axpy(-1.0, b).unwrap();
+        for d in diff.spin_values(Spin::new(0)) {
+            assert!(d.abs() < 1e-12, "{d:e}");
+        }
+    }
 }
 
 /// Eigenvalues and `mu` (replicated) and every entry of the density and energy-weighted density
