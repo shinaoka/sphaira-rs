@@ -647,8 +647,8 @@ fn sim_comm_multi_rank_and_empty_ranks_match_serial_and_repeat_bitwise() {
 
 #[test]
 fn hartree_parseval_matches_solve_on_singleton_axes() {
-    // grid-poisson-xc.md §3.2: on a length-one axis the OpenMx mapping sends FFT index 0 to
-    // k = -1, so DC must be identified by the FFT index, not by the mapped wavenumber.
+    // Both conventions map the sole mode on a length-one axis to zero. Check that
+    // the solver and Parseval agree for both DC kernel values (§3.2).
     for divs in [[1, 1, 1], [1, 4, 5], [4, 1, 5], [4, 5, 1]] {
         let spec = cubic_spec(5.0, divs, None);
         let part = Arc::new(GridPartition::new(divs, 1).unwrap());

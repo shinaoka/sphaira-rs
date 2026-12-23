@@ -225,8 +225,7 @@ pub trait PoissonSolver<C: Comm> {
 /// zero modulo its division number (`grid-poisson-xc.md` §3.1).
 ///
 /// Accepts raw FFT indices `kappa` or mapped wavenumbers `k` of either [`GIndexConvention`], since
-/// the two are congruent modulo `N_i`. Testing `k == 0` is not equivalent: on a length-one axis
-/// [`GIndexConvention::OpenMx`] maps `kappa = 0` to `k = -1`.
+/// the two are congruent modulo `N_i`. Both conventions map a singleton axis to zero.
 fn is_dc_mode(index: [isize; 3], divisions: [usize; 3]) -> bool {
     index
         .iter()

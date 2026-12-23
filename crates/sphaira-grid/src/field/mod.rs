@@ -29,15 +29,15 @@ mod tests;
 
 /// Wavenumber integer mapping `kappa_i in 0..N_i -> k_i` (`grid-poisson-xc.md` §3.1).
 ///
-/// The default [`Self::OpenMx`] maps `kappa < N/2` to `+kappa` and `kappa >= N/2` to `kappa - N`
-/// (matching the reference implementation, where for odd `N`, `kappa = (N - 1)/2` maps to
-/// `-(N + 1)/2`). [`Self::Symmetric`] is the `[Design]` option mapping `k_i` symmetrically to
-/// `[-(N-1)/2, (N-1)/2]` for odd `N` and `[-N/2, N/2 - 1]` for even `N`. Both agree identically
-/// for every even `N` and map the sole index of a singleton axis to zero.
+/// Both conventions map the sole mode on a singleton axis to zero: it is constant along
+/// that axis. The book's OpenMx formula instead gives `-1` for `N = 1`.
+/// For `N > 1`, the default [`Self::OpenMx`] maps `kappa < N/2` to `kappa` and
+/// `kappa >= N/2` to `kappa - N` (integer division). [`Self::Symmetric`] is the
+/// `[Design]` option; it differs from `OpenMx` only for odd `N > 1`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum GIndexConvention {
-    /// Reference convention: `k = kappa` if `kappa < N/2`, else `kappa - N`
-    /// (`grid-poisson-xc.md` §3.1 `[Convention]`).
+    /// `k = 0` for `N = 1`; otherwise `k = kappa` if `kappa < N/2`, else `kappa - N`
+    /// (`grid-poisson-xc.md` §3.1 `[Convention]`, except for the singleton case).
     #[default]
     OpenMx,
     /// Symmetric convention: `k = kappa` if `kappa <= (N - 1)/2`, else `kappa - N`
