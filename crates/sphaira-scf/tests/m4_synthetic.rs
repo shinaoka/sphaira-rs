@@ -123,6 +123,7 @@ fn adjoint_error(m: &DenseMatrix<C64>) -> f64 {
     let n = m.n_rows();
     (0..n * n)
         .map(|i| (m.get(i % n, i / n) - m.get(i / n, i % n).conj()).norm())
+        .inspect(|d| assert!(d.is_finite(), "non-finite adjoint difference {d}"))
         .fold(0.0, f64::max)
 }
 
