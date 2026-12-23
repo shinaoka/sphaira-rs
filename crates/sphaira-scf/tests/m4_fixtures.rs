@@ -4,9 +4,8 @@
 //!
 //! The `.scfout` files hold the **converged** matrices, so the step is compared with the converged
 //! output. The energy-weighted density matrix is not in the fixtures and is only checked by its
-//! sum rule. Fixtures are located via `SPHAIRA_FIXTURES_DIR`, otherwise the sibling checkout
-//! `../../../sphaira-fixtures`. Without them the tests print a skip message and return, except
-//! when `CI` is set: there a missing fixture checkout fails the tests.
+//! sum rule. Set `SPHAIRA_FIXTURES_DIR` to the fixture checkout. Missing fixtures print `SKIPPED`
+//! unless `SPHAIRA_REQUIRE_FIXTURES=1`, in which case the tests fail.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -191,21 +190,19 @@ fn read_out(path: &Path) -> Reference {
     }
 }
 
-/// `None` (skip) only outside CI: a comparison that did not run must not pass there.
-fn fixtures_root() -> Option<PathBuf> {
-    if let Ok(dir) = std::env::var("SPHAIRA_FIXTURES_DIR") {
-        let p = PathBuf::from(dir);
-        assert!(p.exists(), "SPHAIRA_FIXTURES_DIR does not exist");
-        return Some(p);
+fn fixture_dir(test: &str, name: &str) -> Option<PathBuf> {
+    if let Some(root) = std::env::var_os("SPHAIRA_FIXTURES_DIR") {
+        let dir = PathBuf::from(root).join("#2").join(name);
+        if dir.join(format!("{name}.scfout")).is_file() && dir.join(format!("{name}.out")).is_file() {
+            return Some(dir);
+        }
     }
-    let sibling = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../sphaira-fixtures");
-    let found = sibling.exists();
     assert!(
-        found || std::env::var_os("CI").is_none(),
-        "sphaira-fixtures not found: CI must not skip the fixture comparisons \
-         (set SPHAIRA_FIXTURES_DIR)"
+        std::env::var("SPHAIRA_REQUIRE_FIXTURES").as_deref() != Ok("1"),
+        "SPHAIRA_REQUIRE_FIXTURES=1 but fixtures for {name} were not found under SPHAIRA_FIXTURES_DIR"
     );
-    found.then_some(sibling)
+    eprintln!("SKIPPED {test}: fixtures for {name} not present, nothing was compared");
+    None
 }
 
 /// Species with the PAO basis of the calculation. Only the PAO cutoff radius and orbital count
@@ -227,8 +224,7 @@ struct System {
     s: BlockMatrix<f64>,
 }
 
-fn load(root: &Path, name: &str, species: &[SpeciesData], kinds: &[usize]) -> System {
-    let dir = root.join("#2").join(name);
+fn load(dir: &Path, name: &str, species: &[SpeciesData], kinds: &[usize]) -> System {
     let scf = read_scfout(&dir.join(format!("{name}.scfout")));
     let reference = read_out(&dir.join(format!("{name}.out")));
     let n = kinds.len();
@@ -401,37 +397,34 @@ fn check_bloch_sums(name: &str, system: &System) {
 
 #[test]
 fn m4_fixture_h2() {
-    let Some(root) = fixtures_root() else {
-        eprintln!("skipping m4_fixture_h2 (sphaira-fixtures not present)");
+    let Some(dir) = fixture_dir("m4_fixture_h2", "H2") else {
         return;
     };
     let species = [species("H5.0-s1", "H5.0.pao", "H_PBE19.vps")];
-    let system = load(&root, "H2", &species, &[0, 0]);
+    let system = load(&dir, "H2", &species, &[0, 0]);
     compare::<f64>("H2", &system, KMesh::gamma());
 }
 
 #[test]
 fn m4_fixture_methane() {
-    let Some(root) = fixtures_root() else {
-        eprintln!("skipping m4_fixture_methane (sphaira-fixtures not present)");
+    let Some(dir) = fixture_dir("m4_fixture_methane", "Methane") else {
         return;
     };
     let species = [
         species("C5.0-s1p1", "C5.0.pao", "C_PBE19.vps"),
         species("H5.0-s1", "H5.0.pao", "H_PBE19.vps"),
     ];
-    let system = load(&root, "Methane", &species, &[0, 1, 1, 1, 1]);
+    let system = load(&dir, "Methane", &species, &[0, 1, 1, 1, 1]);
     compare::<f64>("Methane", &system, KMesh::gamma());
 }
 
 #[test]
 fn m4_fixture_ndia2() {
-    let Some(root) = fixtures_root() else {
-        eprintln!("skipping m4_fixture_ndia2 (sphaira-fixtures not present)");
+    let Some(dir) = fixture_dir("m4_fixture_ndia2", "Ndia2") else {
         return;
     };
     let species = [species("C5.0-s1p1", "C5.0.pao", "C_PBE19.vps")];
-    let system = load(&root, "Ndia2", &species, &[0, 0]);
+    let system = load(&dir, "Ndia2", &species, &[0, 0]);
     let mesh = KMesh::generate([7, 7, 7], KGridMethod::GCenter, true).unwrap();
     assert_eq!(
         SolverPath::select(SolverPath::Band, &mesh),

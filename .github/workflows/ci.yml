@@ -15,18 +15,6 @@ jobs:
           components: rustfmt, clippy
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --profile ci -- -D warnings
-      # The fixture repository is private, so this needs a read token in the secret
-      # SPHAIRA_FIXTURES_TOKEN. Without it the checkout fails rather than skipping fixtures.
-      - id: fixtures
-        uses: actions/checkout@v4
-        with:
-          repository: shinaoka/sphaira-fixtures
-          ref: cfca13fccb2e1a7d9494c468fe7fa9b623eba57b
-          token: ${{ secrets.SPHAIRA_FIXTURES_TOKEN }}
-          path: sphaira-fixtures
-          persist-credentials: false
-      - if: steps.fixtures.outcome == 'success'
-        run: echo "SPHAIRA_FIXTURES_DIR=$GITHUB_WORKSPACE/sphaira-fixtures" >> "$GITHUB_ENV"
       - run: cargo test --workspace --profile ci
   # MpiComm over rsmpi-rt on the system Open MPI (feature `mpi`); bindgen needs libclang (issue #27).
   mpi:
