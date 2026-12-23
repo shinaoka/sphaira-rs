@@ -28,6 +28,11 @@ SPHAIRA_REQUIRE_FIXTURES=1 cargo test -p sphaira-twocenter --test m0_fixtures --
 
 with `sphaira-fixtures` checked out next to this repository (or `SPHAIRA_FIXTURES_DIR` set).
 
+The grid energies of the same systems are compared by
+`cargo test -p sphaira-grid --test grid_energies -- --nocapture`. `UH1` of all three and `Uxc` of H2 agree at
+`1e-7` Ha; `Uxc` of methane and diamond does not yet, and those two tests are ignored
+([sphaira-rs#30](https://github.com/shinaoka/sphaira-rs/issues/30)).
+
 First goal: a self-consistent field (SCF) calculation (Cluster and Band, non-spin-polarized and collinear spin,
 LDA and GGA-PBE) whose total energy agrees with the reference implementation on small systems.
 

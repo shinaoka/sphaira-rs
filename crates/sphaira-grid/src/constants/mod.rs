@@ -16,7 +16,7 @@
 use std::f64::consts::PI;
 use std::sync::Arc;
 
-use sphaira_atomdata::{InnerBehavior, RadialTable, SpeciesData};
+use sphaira_atomdata::{InnerBehavior, Interpolation, OuterBehavior, RadialTable, SpeciesData};
 use sphaira_comm::{Comm, Spin};
 use sphaira_structure::Structure;
 
@@ -89,8 +89,9 @@ impl SpeciesGridTables {
     /// Builds per-species constant-field radial tables from [`SpeciesData`]
     /// (`neutral-atom.md` §1.1–§1.3, `grid-poisson-xc.md` §2.2–§2.3).
     ///
-    /// - Renormalizes `n^a(r)` so `4π ∫_0^{r_c} r^2 n^a(r) dr = Z_v` using 3-point Gauss–Legendre
-    ///   quadrature on the PAO logarithmic grid.
+    /// - Renormalizes `n^a(r)` so the plain sum `4π Δ Σ_i r_i^3 n^a(r_i)` over all table points
+    ///   equals `Z_v` (`neutral-atom.md` §1.2), interpolates it in `ln r` (§1.5 (i)), and
+    ///   evaluates to `0` for `r >= r_c` (`grid-poisson-xc.md` §2.2).
     /// - Computes `V^a_H(r)`, applies the asymptotic correction `s_I = -V_loc(r_*) / V^a_H(r_*)`
     ///   at the VPS point closest to `r_c`, and applies the smooth Fermi truncation
     ///   `(V_loc + s_I V^a_H) / (1 + exp(20 (r - r_c)))` with `0` outside `r_c`.
@@ -126,8 +127,17 @@ impl SpeciesGridTables {
             }
         };
 
-        // 1. Renormalize n^a(r) so 4π ∫_0^{r_c} r^2 n^a(r) dr = Z_v (`neutral-atom.md` §1.2).
-        let q_raw = integrate_4pi_r2_on_log_grid(&raw_density.clone().with_cutoff(r_c));
+        // 1. Renormalize n^a so that the plain sum 4π Δ Σ r_i^3 n(r_i) over all table points
+        // equals Z_v (`neutral-atom.md` §1.2). On the grid it is interpolated in ln r (§1.5 (i))
+        // and placed only inside r_c (`grid-poisson-xc.md` §2.2).
+        let grid = *raw_density.grid();
+        let plain_sum: f64 = raw_density
+            .values()
+            .iter()
+            .enumerate()
+            .map(|(i, &v)| grid.r(i).powi(3) * v)
+            .sum();
+        let q_raw = 4.0 * PI * grid.dx() * plain_sum;
         if !q_raw.is_finite() || q_raw <= 0.0 {
             return Err(GridError::InvalidParameter {
                 detail: format!("atomic valence density integral is non-positive ({q_raw})"),
@@ -136,7 +146,9 @@ impl SpeciesGridTables {
         let scale_n = z_v / q_raw;
         let renorm_vals: Vec<f64> = raw_density.values().iter().map(|&v| v * scale_n).collect();
         let renorm_atomic_density =
-            RadialTable::new(*raw_density.grid(), renorm_vals, InnerBehavior::Constant)?
+            RadialTable::new(grid, renorm_vals, InnerBehavior::EvenQuadratic)?
+                .with_outer(OuterBehavior::Constant)
+                .with_interpolation(Interpolation::CubicInLnR)
                 .with_cutoff(r_c);
 
         // 2. Compute V^a_H(r) on the PAO log grid and map onto the VPS grid (`neutral-atom.md` §1.1).
@@ -545,29 +557,6 @@ fn validate_constant_inputs(
         });
     }
     Ok(())
-}
-
-/// 3-point Gauss–Legendre integral `4π ∫_0^∞ r^2 f(r) dr` on the logarithmic grid of `table`.
-fn integrate_4pi_r2_on_log_grid(table: &RadialTable) -> f64 {
-    const GL3_X: [f64; 3] = [-0.774_596_669_241_483_4, 0.0, 0.774_596_669_241_483_4];
-    const GL3_W: [f64; 3] = [
-        0.555_555_555_555_555_6,
-        0.888_888_888_888_888_8,
-        0.555_555_555_555_555_6,
-    ];
-    let grid = *table.grid();
-    let n = grid.len();
-    let half_dx = 0.5 * grid.dx();
-    let r0 = grid.r(0);
-    let mut sum = r0.powi(3) * table.eval(r0) / 3.0;
-    for i in 0..(n - 1) {
-        let mid_x = grid.x(i) + half_dx;
-        for q in 0..3 {
-            let r = (mid_x + half_dx * GL3_X[q]).exp();
-            sum += half_dx * GL3_W[q] * r * r * r * table.eval(r);
-        }
-    }
-    4.0 * PI * sum
 }
 
 /// Computes `V^a_H(r) = (4π / r) ∫_0^r r'^2 n(r') dr' + 4π ∫_r^∞ r' n(r') dr'` on the log grid
