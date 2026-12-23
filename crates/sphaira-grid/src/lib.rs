@@ -6,7 +6,7 @@
 //! Layout contract (`SPEC_VERSION = 34c1c3c`, `REPOSITORY_RULES.md`):
 //! - Grid fields are stored in row-major `(i_1, i_2, i_3)` order with spin as the leading axis;
 //!   at the `pencil-fft` boundary they are passed in reversed column-major order
-//!   `(N_3, N_2, N_1, n_spin)` with zero buffer conversion (`data-structures.md` §3).
+//!   `(N_3, N_2, N_1, n_spin)` without reordering the field axes (`data-structures.md` §3).
 //! - [`GridPartition`] is a local rank-count-only pencil decomposition stand-in using the floor
 //!   rule `floor(N * c / P)..floor(N * (c + 1) / P)` so `SelfComm` and `SimComm`
 //!   work without MPI.

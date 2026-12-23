@@ -343,6 +343,32 @@ fn periodic_poisson_cosine_plus_constant_on_distorted_cell() {
 }
 
 #[test]
+fn singleton_axis_cosine_matches_analytic_potential() {
+    let divs = [4, 4, 1];
+    let spec = cubic_spec(4.0, divs, None);
+    let part = Arc::new(GridPartition::new(divs, 1).unwrap());
+    let density: Vec<_> = part
+        .local_indices(0)
+        .map(|idx| (TAU * spec.position_of(idx)[0] / 4.0).cos())
+        .collect();
+    let g_sq = (TAU / 4.0).powi(2);
+    let expected: Vec<_> = density.iter().map(|&d| 4.0 * PI / g_sq * d).collect();
+    let field = RealField::from_data(Arc::clone(&spec), part, 0, 1, density).unwrap();
+
+    for spectrum in [SpectrumKind::HalfLastAxis, SpectrumKind::Full] {
+        let mut solver = LocalPoissonSolver::with_spectrum(
+            Arc::clone(&spec),
+            PoissonConfig::default(),
+            spectrum,
+        )
+        .unwrap();
+        let solution = solver.solve(&SelfComm, &field).unwrap();
+        let error = max_abs_diff_f64(solution.potential.spin_slice(Spin::new(0)), &expected);
+        assert!(error < 1e-12, "{spectrum:?}: max potential error {error:e}");
+    }
+}
+
+#[test]
 fn periodic_sum_of_gaussians_matches_analytic_potential_and_energy() {
     // Issue #28 Done when: periodic sum of Gaussians against the analytic potential.
     // Neutral difference of two concentric Gaussians g_{a1}(r) - g_{a2}(r) has zero multipole
@@ -682,7 +708,7 @@ fn degenerate_1x1x1_grid_and_error_paths() {
     assert!((sol_cut.potential.spin_slice(Spin::new(0))[0] - expected_v).abs() < 1e-12);
 
     // Invalid spherical cutoff radius.
-    for bad in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+    for bad in [0.0, -1.0, f64::NAN, f64::INFINITY, f64::MAX] {
         let err = LocalPoissonSolver::new(
             Arc::clone(&spec1),
             PoissonConfig {

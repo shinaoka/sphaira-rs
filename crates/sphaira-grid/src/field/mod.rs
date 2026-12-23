@@ -33,7 +33,7 @@ mod tests;
 /// (matching the reference implementation, where for odd `N`, `kappa = (N - 1)/2` maps to
 /// `-(N + 1)/2`). [`Self::Symmetric`] is the `[Design]` option mapping `k_i` symmetrically to
 /// `[-(N-1)/2, (N-1)/2]` for odd `N` and `[-N/2, N/2 - 1]` for even `N`. Both agree identically
-/// for every even `N`.
+/// for every even `N` and map the sole index of a singleton axis to zero.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum GIndexConvention {
     /// Reference convention: `k = kappa` if `kappa < N/2`, else `kappa - N`
@@ -54,6 +54,9 @@ impl GIndexConvention {
     pub const fn map_index(self, kappa: usize, n: usize) -> isize {
         assert!(n > 0, "grid division n must be positive");
         assert!(kappa < n, "FFT index kappa out of range for n");
+        if n == 1 {
+            return 0;
+        }
         let is_positive = match self {
             Self::OpenMx => kappa < n / 2,
             Self::Symmetric => kappa <= (n - 1) / 2,

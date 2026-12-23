@@ -58,8 +58,8 @@ stand-ins carried until the upstream routine is available:
 decomposition using `floor(N*c/P)..floor(N*(c+1)/P)`, so `SelfComm` and `SimComm` work without MPI. `pencil-fft` and
 `pencil-array` are pinned git dependencies ([sphaira-rs#27](https://github.com/shinaoka/sphaira-rs/issues/27)), but
 `pencil-array`, which holds the pencil geometry, compiles only with a system MPI. Grid fields are row-major
-`(i1, i2, i3)` with spin leading; the spatial axes are handed to the column-major pencil-rs in reversed order
-(data-structures §3 at book commit `34c1c3c`).
+`(i1, i2, i3)` with spin leading. `LocalPoissonSolver` interprets that layout as column-major
+`(N_3, N_2, N_1, n_spin)` without reordering the field axes (`data-structures.md` §3).
 
 ## License
 

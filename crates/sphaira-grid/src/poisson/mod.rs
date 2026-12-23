@@ -50,7 +50,7 @@ pub enum CoulombCutoff {
     /// length of the shortest lattice vector of the unit cell.
     SphericalAuto,
     /// Spherical Coulomb cutoff (§3.3) with an explicit finite positive cutoff radius `R_c`
-    /// (bohr).
+    /// (bohr), at most `sqrt(f64::MAX / (4π))` so the DC kernel stays finite.
     SphericalRadius(f64),
 }
 
@@ -60,7 +60,8 @@ impl CoulombCutoff {
     ///
     /// # Errors
     ///
-    /// [`GridError::InvalidParameter`] if [`Self::SphericalRadius`] is non-finite or `<= 0.0`.
+    /// [`GridError::InvalidParameter`] if [`Self::SphericalRadius`] is non-finite, `<= 0.0`,
+    /// or above `sqrt(f64::MAX / (4π))`.
     pub fn effective_radius(self, spec: &GridSpec) -> Result<Option<f64>, GridError> {
         match self {
             Self::None => Ok(None),
@@ -70,10 +71,11 @@ impl CoulombCutoff {
                 Ok(Some(0.5 * min_len))
             }
             Self::SphericalRadius(rc) => {
-                if !rc.is_finite() || rc <= 0.0 {
+                let max_radius = (f64::MAX / (4.0 * PI)).sqrt();
+                if !rc.is_finite() || rc <= 0.0 || rc > max_radius {
                     return Err(GridError::InvalidParameter {
                         detail: format!(
-                            "spherical Coulomb cutoff radius {rc} bohr must be finite and positive"
+                            "spherical Coulomb cutoff radius {rc} bohr must be finite, positive, and at most {max_radius:e} bohr"
                         ),
                     });
                 }
@@ -280,9 +282,9 @@ const fn col_major_shape(spatial_row_major: [usize; 3], n_spin: usize) -> [usize
 /// Local (MPI-free) 3D FFT and Poisson solver backed by `pencil-fft`
 /// (`grid-poisson-xc.md` §3.1–§3.3, `data-structures.md` §3, §6.2, §7.1).
 ///
-/// Works directly on contiguous single-rank fields with `SelfComm` (zero layout conversion:
+/// Uses the same axis layout for contiguous single-rank fields with `SelfComm`:
 /// row-major `(n_spin, N_1, N_2, N_3)` is handed to `pencil-fft` as column-major
-/// `(N_3, N_2, N_1, n_spin)`), and supports multi-rank `SimComm` (or any [`Comm`]) by gathering
+/// `(N_3, N_2, N_1, n_spin)`. Supports multi-rank `SimComm` (or any [`Comm`]) by gathering
 /// the full grid, running the identical local transform, and extracting each rank's local slice.
 ///
 /// By default ([`Self::new`]) uses real-to-complex half-spectrum storage along axis 3

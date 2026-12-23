@@ -1151,7 +1151,6 @@ name = "sphaira-grid"
 version = "0.0.0"
 dependencies = [
  "num-complex",
- "pencil-array",
  "pencil-fft",
  "sphaira-atomdata",
  "sphaira-blocks",
