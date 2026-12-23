@@ -13,14 +13,21 @@ workspace = true
 
 [features]
 default = []
-# Real MPI communicator (`MpiComm`) over rsmpi-rt, runtime-loaded MPI (no headers needed).
-mpi = ["dep:mpi", "mpi/mpi-rt-sys-backend"]
+# Real MPI communicator (`MpiComm`) over rsmpi-rt on the system MPI (needs `mpicc`, the MPI
+# headers and libclang at build time). Same rsmpi-rt as pencil-rs, so communicators are shared.
+mpi = ["dep:mpi", "mpi/mpi-sys-backend", "dep:pencil-array", "pencil-array/system"]
 
 [dependencies]
 num-complex.workspace = true
 bytemuck = "1"
-mpi = { package = "rsmpi-rt", version = "0.8.2", default-features = false, optional = true }
+mpi = { package = "rsmpi-rt", version = "0.9.0", default-features = false, optional = true }
+# Only the `pencil_topology` example uses it; a dev-dependency cannot be optional.
+pencil-array = { workspace = true, optional = true }
 
 [[example]]
 name = "mpi_check"
+required-features = ["mpi"]
+
+[[example]]
+name = "pencil_topology"
 required-features = ["mpi"]
