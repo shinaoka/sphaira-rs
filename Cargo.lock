@@ -969,8 +969,13 @@ version = "0.0.0"
 dependencies = [
  "num-complex",
  "sphaira-atomdata",
+ "sphaira-blocks",
  "sphaira-comm",
  "sphaira-structure",
+ "sphaira-twocenter",
+ "tenferro-cpu",
+ "tenferro-einsum",
+ "tenferro-tensor",
  "thiserror 2.0.21",
 ]
 
