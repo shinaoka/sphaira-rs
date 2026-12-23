@@ -21,10 +21,17 @@ mpi-partition-test = ["dep:pencil-array"]
 sphaira-comm.workspace = true
 sphaira-atomdata.workspace = true
 sphaira-structure.workspace = true
+sphaira-blocks.workspace = true
 num-complex.workspace = true
 pencil-fft.workspace = true
 pencil-array = { workspace = true, optional = true }
+tenferro-cpu.workspace = true
+tenferro-einsum.workspace = true
+tenferro-tensor.workspace = true
 thiserror.workspace = true
+
+[dev-dependencies]
+sphaira-twocenter.workspace = true
 
 [[test]]
 name = "partition_pencil_array"

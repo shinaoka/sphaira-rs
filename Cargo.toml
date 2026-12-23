@@ -18,6 +18,9 @@ num-complex = { version = "0.4", features = ["bytemuck"] }
 pencil-fft = { git = "https://github.com/tensor4all/pencil-rs", rev = "26c11b0275b19c76314bd4e845537907de28d997", default-features = false }
 # Same rev as `pencil-fft`. Needs MPI; only behind `sphaira-grid/mpi-partition-test`.
 pencil-array = { git = "https://github.com/tensor4all/pencil-rs", rev = "26c11b0275b19c76314bd4e845537907de28d997", default-features = false, features = ["system"] }
+tenferro-cpu = { version = "0.13.0", default-features = false, features = ["dtype-f64"] }
+tenferro-einsum = { version = "0.13.0", default-features = false, features = ["dtype-f64"] }
+tenferro-tensor = "0.13.0"
 sphaira-comm = { path = "crates/sphaira-comm" }
 sphaira-atomdata = { path = "crates/sphaira-atomdata" }
 sphaira-structure = { path = "crates/sphaira-structure" }
