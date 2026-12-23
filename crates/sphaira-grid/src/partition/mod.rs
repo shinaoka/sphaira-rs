@@ -5,6 +5,9 @@
 //! `floor(N * c / P)..floor(N * (c + 1) / P)`, keeping the fastest row-major axis `i_3`
 //! contiguous within each rank. Every grid point has exactly one owning rank; ranks whose local
 //! range is empty are supported cleanly.
+//!
+//! This is a local stand-in for the pencil geometry of `pencil-array`, kept because `pencil-array`
+//! compiles only with a system MPI while `SelfComm` and `SimComm` must work without one.
 
 use std::ops::Range;
 
@@ -15,7 +18,6 @@ use crate::error::GridError;
 #[cfg(test)]
 mod tests;
 
-// upstream: tensor4all/pencil-rs#238
 /// Partitions `0..length` into `parts` contiguous half-open ranges using the floor rule
 /// `floor(length * coord / parts)..floor(length * (coord + 1) / parts)`.
 ///
@@ -44,7 +46,6 @@ pub fn floor_partition_range(length: usize, parts: usize, coord: usize) -> Range
     boundary(coord)..boundary(coord + 1)
 }
 
-// upstream: tensor4all/pencil-rs#238
 /// Exact O(1) inverse of [`floor_partition_range`]: returns the unique `coord in 0..parts` whose
 /// range contains `index`.
 fn floor_partition_owner(index: usize, length: usize, parts: usize) -> usize {
@@ -54,7 +55,6 @@ fn floor_partition_owner(index: usize, length: usize, parts: usize) -> usize {
     (num / (length as u128)) as usize
 }
 
-// upstream: tensor4all/pencil-rs#238
 /// Selects a balanced 2D process grid `[p0, p1]` with `p0 * p1 == n_ranks` and `p0 >= p1`.
 ///
 /// # Panics
@@ -71,7 +71,6 @@ pub fn balanced_process_grid(n_ranks: usize) -> [usize; 2] {
     [p0, p1]
 }
 
-// upstream: tensor4all/pencil-rs#238
 /// Pencil decomposition of a 3D grid `(N_1, N_2, N_3)` across `n_ranks` ranks
 /// (`data-structures.md` §5, §6.2).
 ///

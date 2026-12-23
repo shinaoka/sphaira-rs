@@ -51,14 +51,18 @@ stand-ins carried until the upstream routine is available:
 
 - `sphaira_atomdata::spherical_bessel_j` (`crates/sphaira-atomdata/src/bessel/mod.rs`) — waiting on
   [tensor4all/tenferro-sci-rs#13](https://github.com/tensor4all/tenferro-sci-rs/issues/13) (`spherical_jn`).
-- `sphaira_grid::GridPartition` and `sphaira_grid::floor_partition_range` (`crates/sphaira-grid/src/partition/mod.rs`) —
-  rank-count-only pencil decomposition using `floor(N*c/P)..floor(N*(c+1)/P)` so `SelfComm` and `SimComm` work without
-  MPI, waiting on [tensor4all/pencil-rs#238](https://github.com/tensor4all/pencil-rs/issues/238) (0.1.0 release and an
-  MPI-free geometry/pencil API). The book (`data-structures.md` §3) hands the row-major spatial axes to pencil-rs in
-  reversed order, so no buffer conversion will be needed when Poisson arrives.
 - `sphaira_grid::LebedevRule` (`crates/sphaira-grid/src/xc/lebedev.rs`) — octahedral-orbit Lebedev angular quadrature
   rules (`N = 50, 110, 194, 302, 434, 590`) for the atomic-density XC correction, waiting on upstream `lebedev_rule`
   in `tenferro-sci-rs` ([tensor4all/tenferro-sci-rs#101](https://github.com/tensor4all/tenferro-sci-rs/issues/101)).
+
+## Grid partition and pencil-rs
+
+`sphaira_grid::GridPartition` and `sphaira_grid::floor_partition_range` are a local rank-count-only pencil
+decomposition using `floor(N*c/P)..floor(N*(c+1)/P)`, so `SelfComm` and `SimComm` work without MPI. `pencil-fft` and
+`pencil-array` are pinned git dependencies ([sphaira-rs#27](https://github.com/shinaoka/sphaira-rs/issues/27)), but
+`pencil-array`, which holds the pencil geometry, compiles only with a system MPI. Grid fields are row-major
+`(i1, i2, i3)` with spin leading; the spatial axes are handed to the column-major pencil-rs in reversed order
+(data-structures §3 at book commit `34c1c3c`).
 
 ## License
 

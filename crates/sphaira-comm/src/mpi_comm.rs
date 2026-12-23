@@ -20,11 +20,11 @@ use crate::element::{Element, ordered_sum_words};
 /// detected; they behave as in MPI.
 ///
 /// Obtain the MPI environment with `mpi::initialize()` (keep the `Universe` alive) and wrap
-/// `universe.world()` with [`MpiComm::from_communicator`]. Feature `mpi` uses rsmpi-rt's
-/// runtime-loaded backend (no MPI headers needed; set `MPI_RT_LIB` to an MPIwrapper library).
-/// Check it with `cargo build -p sphaira-comm --features mpi --example mpi_check` and
-/// `MPI_RT_LIB=/path/to/libmpiwrapper.so mpirun -n 3 target/debug/examples/mpi_check`
-/// (see `examples/mpi_check.rs`).
+/// `universe.world()` with [`MpiComm::from_communicator`]. Feature `mpi` builds rsmpi-rt on the
+/// system MPI (`mpicc`, the MPI headers and libclang are needed at build time).
+/// Check it with `cargo build -p sphaira-comm --features mpi --examples` and
+/// `mpirun -n 3 target/debug/examples/mpi_check`. `examples/pencil_topology.rs` builds a
+/// pencil-rs topology on [`MpiComm::communicator`].
 pub struct MpiComm {
     comm: SimpleCommunicator,
 }

@@ -8,8 +8,8 @@
 //! Layout contract (`SPEC_VERSION = 9a63152`, `REPOSITORY_RULES.md`):
 //! - Grid fields are stored in row-major `(i_1, i_2, i_3)` order with spin as the leading axis.
 //! - [`GridPartition`] is a local rank-count-only pencil decomposition stand-in using the floor
-//!   rule `floor(N * c / P)..floor(N * (c + 1) / P)` (waiting on `tensor4all/pencil-rs#238`) so
-//!   `SelfComm` and `SimComm` work without MPI.
+//!   rule `floor(N * c / P)..floor(N * (c + 1) / P)` so `SelfComm` and `SimComm`
+//!   work without MPI.
 //!
 //! Units are Hartree atomic units (bohr for lengths, Hartree for potentials, Rydberg where
 //! explicitly noted for `scf.energycutoff`).
