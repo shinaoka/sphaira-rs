@@ -36,6 +36,8 @@ jobs:
           lib="$(find "$RUNNER_TEMP/mpiwrapper" -name 'libmpiwrapper.so' | head -n 1)"
           test -n "$lib"
           echo "MPI_RT_LIB=$lib" >> "$GITHUB_ENV"
+      # `floor_partition_range` against `pencil_array::partition_range` (system MPI headers).
+      - run: cargo test -p sphaira-grid --features mpi-partition-test --test partition_pencil_array --profile ci
       - run: cargo build -p sphaira-comm --features mpi --example mpi_check --profile ci
       - run: mpirun --oversubscribe -n 2 target/ci/examples/mpi_check
       - run: mpirun --oversubscribe -n 3 target/ci/examples/mpi_check

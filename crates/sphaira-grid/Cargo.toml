@@ -11,10 +11,21 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+default = []
+# Test-only: compare `floor_partition_range` with `pencil_array::partition_range`. Needs system MPI
+# (headers and `mpicc`) and libclang at build time.
+mpi-partition-test = ["dep:pencil-array"]
+
 [dependencies]
 sphaira-comm.workspace = true
 sphaira-atomdata.workspace = true
 sphaira-structure.workspace = true
 num-complex.workspace = true
 pencil-fft.workspace = true
+pencil-array = { workspace = true, optional = true }
 thiserror.workspace = true
+
+[[test]]
+name = "partition_pencil_array"
+required-features = ["mpi-partition-test"]
