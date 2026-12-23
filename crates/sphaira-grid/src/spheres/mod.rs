@@ -466,6 +466,11 @@ impl AtomSpheres {
         self.atom_n_orbitals[local_atom]
     }
 
+    /// Returns `true` if cached row-atom orbital values are present (built via [`Self::new`]).
+    pub fn has_orbital_cache(&self) -> bool {
+        self.orb_values.is_some()
+    }
+
     /// Cached row-atom orbital values for owned atom `local_atom` in point-major layout
     /// `[local_pt * n_orb + alpha]`, or `None` if built with [`Self::from_cutoffs`].
     ///

@@ -1,6 +1,7 @@
 //! Typed errors of `sphaira-grid`.
 
 use sphaira_atomdata::AtomDataError;
+use sphaira_blocks::BlocksError;
 use sphaira_comm::{AtomId, Spin};
 use sphaira_structure::StructureError;
 use thiserror::Error;
@@ -124,10 +125,24 @@ pub enum GridError {
         /// Description of the invalid parameter.
         detail: String,
     },
+    /// AtomSpheres was constructed geometry-only without cached row-atom orbital values.
+    #[error(
+        "AtomSpheres has no cached orbital values; construct it with AtomSpheres::new instead of AtomSpheres::from_cutoffs"
+    )]
+    MissingOrbitalCache,
+    /// Dense tensor contraction failed in `tenferro-einsum`.
+    #[error("tensor contraction failed in tenferro-einsum: {detail}")]
+    Contraction {
+        /// Underlying contraction error description.
+        detail: String,
+    },
     /// Underlying error from `sphaira-atomdata`.
     #[error("atomdata error: {0}")]
     AtomData(#[from] AtomDataError),
     /// Underlying error from `sphaira-structure`.
     #[error("structure error: {0}")]
     Structure(#[from] StructureError),
+    /// Underlying error from `sphaira-blocks`.
+    #[error("blocks error: {0}")]
+    Blocks(#[from] BlocksError),
 }
