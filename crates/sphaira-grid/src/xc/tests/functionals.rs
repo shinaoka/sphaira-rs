@@ -288,7 +288,10 @@ fn gga_pbe_partial_derivatives_match_finite_differences_and_symmetries() {
             + gd[2] * gd[2])
             .sqrt()
             .max(1e-3);
-        let hg = 1e-4 * g_scale;
+        // The energy is O(1) while some derivatives are O(1e-4), so a small step is limited by
+        // round-off (1e-4 gives rel 2e-8 at (1.8,0.2)) and a large one by O(h^4) truncation at
+        // low density (3e-3 gives 1e-8). At 1e-3 the worst case over all points is 3e-9.
+        let hg = 1e-3 * g_scale;
         for axis in 0..3 {
             let eval_gu = |delta: f64| {
                 let mut g = gu;
