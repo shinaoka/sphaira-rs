@@ -14,7 +14,14 @@
 //!    [`LocalPoissonSolver`](super::LocalPoissonSolver),
 //! 4. the two transforms backwards, which return to the input pencil.
 //!
-//! No rank holds the global grid. [`PoissonSolver::forward_fft`] and
+//! The solver neither gathers nor replicates the global grid: every rank allocates and
+//! transforms only its own local pencil. Because [`GridPartition`] uses the floor partition rule
+//! along `N_1` (across `p0`) and `N_2` (across `p1`), layouts where both distributed axes are
+//! undivided — `(p0 == 1 || N_1 == 1) && (p1 == 1 || N_2 == 1)`, such as single-rank runs,
+//! `[1, N_2, N_3]` on `[p0, 1]`, `[N_1, 1, N_3]` on `[1, p1]`, or `[1, 1, N_3]` on any
+//! `[p0, p1]` — give zero cells to the other ranks and leave rank `[p0 - 1, p1 - 1]` owning
+//! every cell of the input pencil (and similarly in a transposed pencil whenever both of its
+//! distributed axes have length `1` or process count `1`). [`PoissonSolver::forward_fft`] and
 //! [`PoissonSolver::inverse_fft`] additionally redistribute between the output pencil of the
 //! transform and the [`RecipField`] layout (the real-space process grid).
 
@@ -40,7 +47,10 @@ use crate::spec::GridSpec;
 /// `grid-poisson-xc.md` §3.1–§3.3). Feature `mpi`.
 ///
 /// Gives the same conventions and results as [`LocalPoissonSolver`](super::LocalPoissonSolver)
-/// (to rounding), but every rank only holds its own pencil of the grid.
+/// (to rounding), without gathering or replicating the global grid: each rank holds only its own
+/// pencil of the [`GridPartition`] (layouts with `(p0 == 1 || N_1 == 1) && (p1 == 1 || N_2 == 1)`,
+/// such as `[1, N_2, N_3]` on `[p0, 1]`, still leave one rank owning every cell under the floor
+/// partition).
 ///
 /// Construction and every transform are **collective**: all ranks of the communicator must call
 /// them in the same order with the same [`GridSpec`], partition, configuration, spectrum kind and
@@ -140,6 +150,27 @@ fn agree(comm: &MpiComm, local: Result<(), GridError>) -> Result<(), GridError> 
     local?;
     if failed[0] != 0 {
         return Err(GridError::PeerRankFailed);
+    }
+    Ok(())
+}
+
+/// Checks collectively that every rank passed the same `n_spin` before local preflight or
+/// collective FFT plans run.
+fn agree_spin_count(comm: &MpiComm, n_spin: usize, context: &str) -> Result<(), GridError> {
+    let counts = comm.allgather_count(n_spin);
+    if let Some((peer_rank, peer_n_spin)) = counts
+        .iter()
+        .copied()
+        .enumerate()
+        .find(|&(_, c)| c != n_spin)
+    {
+        return Err(GridError::GridMismatch {
+            detail: format!(
+                "{context}: spin count mismatch across MPI ranks \
+                 (rank {} has n_spin = {n_spin}, rank {peer_rank} has n_spin = {peer_n_spin})",
+                comm.rank()
+            ),
+        });
     }
     Ok(())
 }
@@ -332,7 +363,10 @@ impl MpiPoissonSolver {
         // axis 1 (`N_2`), topology axis 1 splits pencil axis 2 (`N_1`). So the topology is
         // `[p1, p0]`, and rank `c0 * p1 + c1` of `comm` needs coordinates `[c1, c0]`. The MPI
         // Cartesian topology numbers ranks row-major without reordering, so reorder the ranks
-        // by `c1 * p0 + c0` first.
+        // by `c1 * p0 + c0` first. Like `GridPartition`, `Pencil::new_default` uses the floor
+        // partition, so layouts with `(p0 == 1 || n1 == 1) && (p1 == 1 || n2 == 1)` (such as
+        // `[1, 4, 5]` on `[2, 1]`) are accepted as-is, leaving rank `[p0 - 1, p1 - 1]` with all
+        // cells and the remaining ranks with empty pencils.
         let [p0, p1] = partition.process_grid();
         let rank = comm.rank();
         let [c0, c1] = partition.rank_coords(rank);
@@ -426,12 +460,13 @@ impl PoissonSolver<MpiComm> for MpiPoissonSolver {
     }
 
     fn forward_fft(&mut self, comm: &MpiComm, input: &RealField) -> Result<RecipField, GridError> {
+        let n_spin = input.n_spin();
+        agree_spin_count(comm, n_spin, "MpiPoissonSolver::forward_fft")?;
         let local = self
             .check_real(comm, input, "MpiPoissonSolver::forward_fft")
             .and_then(|()| check_real_finite(input.raw_data()));
         agree(comm, local)?;
 
-        let n_spin = input.n_spin();
         let inv_ng = 1.0 / (self.spec.n_points() as f64);
         let (stage, line) = self.stage(n_spin)?;
         stage.forward(line, input.raw_data())?;
@@ -461,6 +496,8 @@ impl PoissonSolver<MpiComm> for MpiPoissonSolver {
         input: &RecipField,
         real_partition: Arc<GridPartition>,
     ) -> Result<RealField, GridError> {
+        let n_spin = input.n_spin();
+        agree_spin_count(comm, n_spin, "MpiPoissonSolver::inverse_fft")?;
         let local = if input.spec() != &self.spec
             || input.spectrum() != self.spectrum
             || input.partition() != &self.recip_partition
@@ -478,7 +515,6 @@ impl PoissonSolver<MpiComm> for MpiPoissonSolver {
         };
         agree(comm, local)?;
 
-        let n_spin = input.n_spin();
         let n3 = self.spec.divisions()[2];
         let mut output =
             RealField::zeros(Arc::clone(&self.spec), real_partition, self.rank, n_spin)?;

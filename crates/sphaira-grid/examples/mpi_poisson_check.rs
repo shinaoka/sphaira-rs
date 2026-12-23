@@ -41,12 +41,21 @@ fn spec(divisions: [usize; 3]) -> Arc<GridSpec> {
 
 fn relative<T: Copy>(got: &[T], want: &[T], scale: f64, norm: impl Fn(T, T) -> f64) -> f64 {
     assert_eq!(got.len(), want.len());
-    let max = got
-        .iter()
-        .zip(want)
-        .map(|(&a, &b)| norm(a, b))
-        // NaN must not be lost in the maximum.
-        .fold(0.0, |m: f64, d| if d <= m { m } else { d });
+    let mut max = 0.0f64;
+    for (&a, &b) in got.iter().zip(want) {
+        let d = norm(a, b);
+        // Any non-finite difference must fail the gate rather than being overwritten by a later
+        // finite element.
+        if !d.is_finite() {
+            return if d.is_nan() { f64::NAN } else { f64::INFINITY };
+        }
+        if d > max {
+            max = d;
+        }
+    }
+    if !scale.is_finite() || scale <= 0.0 {
+        return f64::NAN;
+    }
     max / scale
 }
 
@@ -59,7 +68,17 @@ fn abs_complex(a: Complex<f64>, b: Complex<f64>) -> f64 {
 }
 
 fn record(worst: &mut f64, value: f64) {
-    if value.is_nan() || value > *worst {
+    if worst.is_nan() {
+        return;
+    }
+    if value.is_nan() {
+        *worst = f64::NAN;
+        return;
+    }
+    if !worst.is_finite() {
+        return;
+    }
+    if !value.is_finite() || value > *worst {
         *worst = value;
     }
 }
@@ -238,6 +257,83 @@ fn check_one_rank_error(comm: &MpiComm) -> Result<(), GridError> {
     Ok(())
 }
 
+/// Non-finite differences must never be lost in `relative` or `record`.
+fn check_relative_non_finite() {
+    assert!(relative(&[f64::NAN, 0.0], &[0.0, 0.0], 1.0, abs_real).is_nan());
+    assert!(relative(&[0.0, f64::NAN, 0.0], &[0.0, 0.0, 0.0], 1.0, abs_real).is_nan());
+    assert!(!relative(&[f64::INFINITY, 0.0], &[0.0, 0.0], 1.0, abs_real).is_finite());
+    assert!(
+        relative(
+            &[Complex::new(f64::NAN, 0.0), Complex::new(0.0, 0.0)],
+            &[Complex::new(0.0, 0.0), Complex::new(0.0, 0.0)],
+            1.0,
+            abs_complex,
+        )
+        .is_nan()
+    );
+    let mut w = 0.0;
+    record(&mut w, f64::NAN);
+    record(&mut w, 0.0);
+    assert!(w.is_nan());
+    let mut w_inf = 0.0;
+    record(&mut w_inf, f64::INFINITY);
+    record(&mut w_inf, 0.0);
+    assert!(!w_inf.is_finite());
+}
+
+/// Disagreement on `n_spin` across ranks must fail collectively with a message naming both counts.
+fn check_spin_mismatch(comm: &MpiComm) -> Result<(), GridError> {
+    if comm.size() < 2 {
+        return Ok(());
+    }
+    let spec = spec([4, 6, 5]);
+    let part = Arc::new(GridPartition::new(spec.divisions(), comm.size())?);
+    let spectrum = SpectrumKind::HalfLastAxis;
+    let recip_part = Arc::new(part.with_axis2_len(spectrum.recip_divisions(spec.divisions())[2])?);
+    let n_spin = if comm.rank() == 0 { 1 } else { 2 };
+    let real_field = RealField::zeros(Arc::clone(&spec), Arc::clone(&part), comm.rank(), n_spin)?;
+    let recip_field = RecipField::zeros(
+        Arc::clone(&spec),
+        recip_part,
+        comm.rank(),
+        n_spin,
+        spectrum,
+        GIndexConvention::OpenMx,
+    )?;
+    let mut solver = MpiPoissonSolver::with_spectrum(
+        comm,
+        spec,
+        Arc::clone(&part),
+        PoissonConfig::default(),
+        spectrum,
+    )?;
+    for (op, result) in [
+        (
+            "forward_fft",
+            solver.forward_fft(comm, &real_field).map(|_| ()),
+        ),
+        (
+            "inverse_fft",
+            solver
+                .inverse_fft(comm, &recip_field, Arc::clone(&part))
+                .map(|_| ()),
+        ),
+    ] {
+        match result {
+            Err(err @ GridError::GridMismatch { .. }) => {
+                let msg = err.to_string();
+                assert!(
+                    msg.contains("n_spin = 1") && msg.contains("n_spin = 2"),
+                    "rank {}: {op} spin-mismatch message must name both counts, got: {msg}",
+                    comm.rank()
+                );
+            }
+            other => panic!("rank {}: {op} unexpected {other:?}", comm.rank()),
+        }
+    }
+    Ok(())
+}
+
 fn main() -> Result<(), GridError> {
     let universe = mpi::initialize().expect("MPI initialization failed");
     let comm = MpiComm::from_communicator(universe.world());
@@ -269,7 +365,9 @@ fn main() -> Result<(), GridError> {
             }
         }
     }
+    check_relative_non_finite();
     check_one_rank_error(&comm)?;
+    check_spin_mismatch(&comm)?;
 
     // Every rank sees every rank's maxima, so all ranks pass or fail together.
     let mut all = vec![0.0f64; QUANTITIES.len() * p];
@@ -286,7 +384,7 @@ fn main() -> Result<(), GridError> {
         }
     }
     assert!(
-        worst.iter().all(|&v| v <= TOLERANCE),
+        worst.iter().all(|&v| v.is_finite() && v <= TOLERANCE),
         "distributed and local results differ by more than {TOLERANCE:e}: {worst:?}"
     );
     Ok(())
