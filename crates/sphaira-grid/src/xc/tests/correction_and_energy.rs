@@ -7,6 +7,7 @@ use sphaira_comm::{Comm, SelfComm, SimComm, SpeciesId, Spin};
 use sphaira_structure::{AtomPartition, OrbitalLayout, PairGraph, Structure};
 
 use crate::constants::{ConstantFields, PccOpenCore, SpeciesGridTables};
+use crate::error::GridError;
 use crate::field::RealField;
 use crate::partition::GridPartition;
 use crate::plans::SpherePlan;
@@ -450,6 +451,42 @@ fn atomic_xc_correction_two_atoms_cancels_egg_box_and_is_rank_independent() {
             assert!((a[r].delta_e_xc0 - corr_0.delta_e_xc0).abs() < 1e-13);
         }
     }
+}
+
+#[test]
+fn same_partition_different_origin_returns_grid_mismatch() {
+    assert_xc_grid_mismatch(4.0, [0.5, 0.0, 0.0]);
+}
+
+#[test]
+fn same_partition_different_step_vector_returns_grid_mismatch() {
+    assert_xc_grid_mismatch(5.0, [0.0; 3]);
+}
+
+fn assert_xc_grid_mismatch(other_x: f64, other_origin: [f64; 3]) {
+    let divisions = [4, 4, 4];
+    let partition = Arc::new(GridPartition::new(divisions, 1).unwrap());
+    let field = |x, origin| {
+        let structure = Structure::new(
+            [[x, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 4.0]],
+            vec![[0.0; 3]],
+            vec![SpeciesId::new(0)],
+            vec![[0.5, 0.5]],
+        )
+        .unwrap();
+        let spec = Arc::new(GridSpec::from_divisions(&structure, divisions, Some(origin)).unwrap());
+        RealField::zeros(spec, Arc::clone(&partition), 0, 1).unwrap()
+    };
+    let density = field(4.0, [0.0; 3]);
+    let pcc = field(other_x, other_origin);
+    assert!(matches!(
+        compute_u_xc(&SelfComm, &density, &pcc, &density, None),
+        Err(GridError::GridMismatch { .. })
+    ));
+    assert!(matches!(
+        compute_atomic_xc_grid_term(&SelfComm, &density, &pcc),
+        Err(GridError::GridMismatch { .. })
+    ));
 }
 
 #[test]

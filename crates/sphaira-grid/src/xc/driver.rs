@@ -476,10 +476,7 @@ fn validate_matching_fields<C: Comm>(
             ),
         });
     }
-    if lhs.spec().divisions() != rhs.spec().divisions()
-        || lhs.partition() != rhs.partition()
-        || lhs.rank() != rhs.rank()
-    {
+    if lhs.spec() != rhs.spec() || lhs.partition() != rhs.partition() || lhs.rank() != rhs.rank() {
         return Err(GridError::GridMismatch {
             detail: "RealField operands have incompatible grid specs, partitions, or ranks"
                 .to_string(),

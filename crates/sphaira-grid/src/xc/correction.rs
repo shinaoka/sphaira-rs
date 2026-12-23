@@ -87,12 +87,14 @@ pub fn compute_atomic_xc_grid_term<C: Comm>(
             ),
         });
     }
-    if atomic_density.spec().divisions() != pcc_density.spec().divisions()
+    if atomic_density.spec() != pcc_density.spec()
         || atomic_density.partition() != pcc_density.partition()
         || atomic_density.rank() != pcc_density.rank()
     {
         return Err(GridError::GridMismatch {
-            detail: "atomic_density and pcc_density have incompatible grid layouts".to_string(),
+            detail:
+                "atomic_density and pcc_density have incompatible grid specs, partitions, or ranks"
+                    .to_string(),
         });
     }
     if comm.size() != atomic_density.partition().n_ranks() || comm.rank() != atomic_density.rank() {
