@@ -724,6 +724,21 @@ fn block_matrix_from_scfout_map(
     mat
 }
 
+/// Fixture gate for `S(R)` (`shinaoka/sphaira-fixtures` `#2/README.md`, tolerance table).
+const OVERLAP_GATE: f64 = 1e-7;
+
+/// Refinement of the fixture grid, per axis, on which `H_grid[V=1]` is compared with `S`.
+///
+/// On the fixture grid the quadrature error alone exceeds [`OVERLAP_GATE`] (1.5e-6 to 2.8e-5).
+/// Measured `max|H_grid[1] - S_ref|` at refinement 1, 2, 3, 4, 5:
+///
+/// * H2: 1.5e-6, 2.7e-8, 2.2e-8, 2.1e-8, 1.9e-8
+/// * Methane: 9.5e-6, 4.3e-7, 1.3e-7, 5.7e-8, 5.7e-8
+/// * Ndia2: 2.8e-5, 1.8e-6, 3.7e-7, 4.6e-8, 1.9e-8
+///
+/// 4 is the smallest of these factors at which all three systems meet the gate.
+const OVERLAP_REFINEMENT: usize = 4;
+
 #[allow(clippy::too_many_arguments)]
 fn verify_fixture_system(
     name: &str,
@@ -799,6 +814,20 @@ fn verify_fixture_system(
     let mut v_const = RealField::zeros(Arc::clone(&spec), Arc::clone(&gpart), 0, 1).unwrap();
     v_const.spin_slice_mut(Spin::new(0)).fill(c_val);
 
+    // Same origin and lattice as the fixture grid, `OVERLAP_REFINEMENT` times the divisions.
+    let fine_spec = Arc::new(
+        GridSpec::from_divisions(
+            &structure,
+            expected_divs.map(|n| n * OVERLAP_REFINEMENT),
+            Some(expected_origin),
+        )
+        .unwrap(),
+    );
+    let fine_gpart = Arc::new(GridPartition::new(fine_spec.divisions(), 1).unwrap());
+    let mut fine_one =
+        RealField::zeros(Arc::clone(&fine_spec), Arc::clone(&fine_gpart), 0, 1).unwrap();
+    fine_one.spin_slice_mut(Spin::new(0)).fill(c_val);
+
     let mut ne_by_prec = [0.0f64; 2];
     let mut h_const_by_prec = Vec::new();
     for (p_idx, precision) in [OrbitalPrecision::F64, OrbitalPrecision::F32]
@@ -854,6 +883,39 @@ fn verify_fixture_system(
             .fold(0.0f64, f64::max);
         let trace_c_s = 2.0 * dm.inner_product(&h_const, &SelfComm).unwrap();
 
+        let fine_spheres = AtomSpheres::new(
+            Arc::clone(&fine_spec),
+            &structure,
+            species,
+            Arc::clone(&atom_part),
+            0,
+            precision,
+        )
+        .unwrap();
+        let fine_plan =
+            SpherePlan::build(&SelfComm, Arc::clone(&fine_gpart), &fine_spheres).unwrap();
+        let h_fine = build_grid_matrix_elements(
+            &SelfComm,
+            &structure,
+            species,
+            Arc::clone(&graph),
+            Arc::clone(&layout),
+            &fine_spheres,
+            &fine_plan,
+            &fine_one,
+        )
+        .unwrap();
+        let fine_s_err = h_fine
+            .spin_values(Spin::new(0))
+            .iter()
+            .zip(s_ref.spin_values(Spin::new(0)))
+            .map(|(a, b)| (a - c_val * b).abs())
+            .fold(0.0f64, f64::max);
+        eprintln!(
+            "{name} [{precision:?}] const V=1, divs={:?}: max|H_grid - S_ref|={fine_s_err:.3e} (gate {OVERLAP_GATE:.0e})",
+            fine_spec.divisions()
+        );
+
         let h_rand = build_grid_matrix_elements(
             &SelfComm,
             &structure,
@@ -888,8 +950,8 @@ fn verify_fixture_system(
             ne_err.abs()
         );
         assert!(
-            max_s_grid_err < 5e-3,
-            "{name} [{precision:?}]: max|H_grid(1) - S_ref| = {max_s_grid_err:.3e}"
+            fine_s_err < OVERLAP_GATE,
+            "{name} [{precision:?}]: max|H_grid(1) - S_ref| = {fine_s_err:.3e} on the refined grid"
         );
         assert!(
             herm.max_abs_error < 1e-13,
