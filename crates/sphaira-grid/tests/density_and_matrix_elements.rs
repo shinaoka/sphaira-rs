@@ -727,6 +727,43 @@ fn block_matrix_from_scfout_map(
 /// Fixture gate for `S(R)` (`shinaoka/sphaira-fixtures` `#2/README.md`, tolerance table).
 const OVERLAP_GATE: f64 = 1e-7;
 
+/// Largest of the absolute residuals `residuals`, or `0.0` if there are none.
+///
+/// `f64::max` ignores a `NaN` operand, so a plain fold would let a `NaN` residual pass a gate.
+///
+/// # Panics
+///
+/// If any residual is `NaN` or infinite.
+fn max_finite_residual(residuals: impl IntoIterator<Item = f64>) -> f64 {
+    residuals.into_iter().fold(0.0f64, |max, r| {
+        assert!(r.is_finite(), "non-finite residual: {r}");
+        max.max(r)
+    })
+}
+
+#[test]
+fn max_finite_residual_returns_the_largest_residual() {
+    assert_eq!(max_finite_residual([1e-9, 3e-8, 2e-8]), 3e-8);
+}
+
+#[test]
+#[should_panic(expected = "non-finite residual")]
+fn max_finite_residual_rejects_nan_among_finite_residuals() {
+    max_finite_residual([1e-9, f64::NAN, 2e-8]);
+}
+
+#[test]
+#[should_panic(expected = "non-finite residual")]
+fn max_finite_residual_rejects_all_nan_residuals() {
+    max_finite_residual([f64::NAN; 3]);
+}
+
+#[test]
+#[should_panic(expected = "non-finite residual")]
+fn max_finite_residual_rejects_infinity() {
+    max_finite_residual([f64::INFINITY]);
+}
+
 /// Refinement of the fixture grid, per axis, on which `H_grid[V=1]` is compared with `S`.
 ///
 /// On the fixture grid the quadrature error alone exceeds [`OVERLAP_GATE`] (1.5e-6 to 2.8e-5).
@@ -875,12 +912,13 @@ fn verify_fixture_system(
             &v_const,
         )
         .unwrap();
-        let max_s_grid_err = h_const
-            .spin_values(Spin::new(0))
-            .iter()
-            .zip(s_ref.spin_values(Spin::new(0)))
-            .map(|(a, b)| (a - c_val * b).abs())
-            .fold(0.0f64, f64::max);
+        let max_s_grid_err = max_finite_residual(
+            h_const
+                .spin_values(Spin::new(0))
+                .iter()
+                .zip(s_ref.spin_values(Spin::new(0)))
+                .map(|(a, b)| (a - c_val * b).abs()),
+        );
         let trace_c_s = 2.0 * dm.inner_product(&h_const, &SelfComm).unwrap();
 
         let fine_spheres = AtomSpheres::new(
@@ -905,12 +943,13 @@ fn verify_fixture_system(
             &fine_one,
         )
         .unwrap();
-        let fine_s_err = h_fine
-            .spin_values(Spin::new(0))
-            .iter()
-            .zip(s_ref.spin_values(Spin::new(0)))
-            .map(|(a, b)| (a - c_val * b).abs())
-            .fold(0.0f64, f64::max);
+        let fine_s_err = max_finite_residual(
+            h_fine
+                .spin_values(Spin::new(0))
+                .iter()
+                .zip(s_ref.spin_values(Spin::new(0)))
+                .map(|(a, b)| (a - c_val * b).abs()),
+        );
         eprintln!(
             "{name} [{precision:?}] const V=1, divs={:?}: max|H_grid - S_ref|={fine_s_err:.3e} (gate {OVERLAP_GATE:.0e})",
             fine_spec.divisions()
