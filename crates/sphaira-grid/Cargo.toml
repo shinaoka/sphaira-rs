@@ -15,5 +15,12 @@ workspace = true
 sphaira-comm.workspace = true
 sphaira-atomdata.workspace = true
 sphaira-structure.workspace = true
+sphaira-blocks.workspace = true
 num-complex.workspace = true
+tenferro-cpu.workspace = true
+tenferro-einsum.workspace = true
+tenferro-tensor.workspace = true
 thiserror.workspace = true
+
+[dev-dependencies]
+sphaira-twocenter.workspace = true
