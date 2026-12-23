@@ -178,7 +178,7 @@ fn check_step<T: StageScalar>(mesh: KMesh, n_spin: usize, inner: impl Fn(&[T], &
         .map(|i| g_s * trace(&out.density, &h, i))
         .sum();
     let band_e: f64 = spins.map(|i| g_s * trace(&out.energy_density, &s, i)).sum();
-    assert!((n_e - N_ELECTRONS).abs() < 1e-11, "{n_e}");
+    assert!((n_e - N_ELECTRONS).abs() < 1e-12, "{n_e}");
     assert!((band - occ.band_energy).abs() < 1e-11);
     assert!((band_e - occ.band_energy).abs() < 1e-11);
     out.density.check_hermitian(&SelfComm, 1e-12).unwrap();

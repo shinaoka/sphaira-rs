@@ -5,7 +5,8 @@
 //! The `.scfout` files hold the **converged** matrices, so the step is compared with the converged
 //! output. The energy-weighted density matrix is not in the fixtures and is only checked by its
 //! sum rule. Fixtures are located via `SPHAIRA_FIXTURES_DIR`, otherwise the sibling checkout
-//! `../../../sphaira-fixtures`; without them the tests print a skip message.
+//! `../../../sphaira-fixtures`. Without them the tests print a skip message and return, except
+//! when `CI` is set: there a missing fixture checkout fails the tests.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -190,6 +191,7 @@ fn read_out(path: &Path) -> Reference {
     }
 }
 
+/// `None` (skip) only outside CI: a comparison that did not run must not pass there.
 fn fixtures_root() -> Option<PathBuf> {
     if let Ok(dir) = std::env::var("SPHAIRA_FIXTURES_DIR") {
         let p = PathBuf::from(dir);
@@ -197,7 +199,13 @@ fn fixtures_root() -> Option<PathBuf> {
         return Some(p);
     }
     let sibling = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../sphaira-fixtures");
-    sibling.exists().then_some(sibling)
+    let found = sibling.exists();
+    assert!(
+        found || std::env::var_os("CI").is_none(),
+        "sphaira-fixtures not found: CI must not skip the fixture comparisons \
+         (set SPHAIRA_FIXTURES_DIR)"
+    );
+    found.then_some(sibling)
 }
 
 /// Species with the PAO basis of the calculation. Only the PAO cutoff radius and orbital count
@@ -320,7 +328,12 @@ fn compare<T: StageScalar>(name: &str, system: &System, mesh: KMesh) {
             .unwrap_or_else(|| panic!("{name}: no reference k point {:?}", point.fractional));
         assert_eq!(eigenvalues[k][0].len(), values.len(), "{name}: n_st");
         for (a, b) in eigenvalues[k][0].iter().zip(values) {
-            d_eps = d_eps.max((a - b).abs());
+            let d = (a - b).abs();
+            assert!(
+                d.is_finite(),
+                "{name}: eigenvalue difference {d} ({a} vs {b})"
+            );
+            d_eps = d_eps.max(d);
         }
     }
 
@@ -330,7 +343,9 @@ fn compare<T: StageScalar>(name: &str, system: &System, mesh: KMesh) {
         let p = PairId::new(p);
         let block = out.density.block(Spin::new(0), p).unwrap();
         for (a, b) in block.iter().zip(&system.scf.density[&key(graph, p)]) {
-            d_rho = d_rho.max((a - b).abs());
+            let d = (a - b).abs();
+            assert!(d.is_finite(), "{name}: density difference {d} ({a} vs {b})");
+            d_rho = d_rho.max(d);
         }
     }
 
@@ -356,7 +371,7 @@ fn compare<T: StageScalar>(name: &str, system: &System, mesh: KMesh) {
     );
 
     assert!((out.occupations.n_electrons - n_e).abs() < 1e-12);
-    assert!((trace_s - n_e).abs() < 1e-10, "{name}: Tr rho S");
+    assert!((trace_s - n_e).abs() < 1e-12, "{name}: Tr rho S");
     assert!((trace_h - out.occupations.band_energy).abs() < 1e-10);
     assert!((trace_es - out.occupations.band_energy).abs() < 1e-10);
     assert!(d_eps <= TOLERANCE, "{name}: eigenvalues {d_eps:e}");
