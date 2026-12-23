@@ -130,4 +130,10 @@ pub enum GridError {
     /// Underlying error from `sphaira-structure`.
     #[error("structure error: {0}")]
     Structure(#[from] StructureError),
+    /// Local 1D real-to-complex FFT error from `pencil-fft`.
+    #[error("local R2C FFT error: {0}")]
+    LocalR2cFft(#[from] pencil_fft::LocalR2cError),
+    /// Local multidimensional complex-to-complex FFT error from `pencil-fft`.
+    #[error("local C2C FFT error: {0}")]
+    LocalC2cFft(#[from] pencil_fft::LocalC2cNdError),
 }

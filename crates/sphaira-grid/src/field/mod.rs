@@ -730,6 +730,93 @@ impl RecipField {
         &mut self.data[start..start + len]
     }
 
+    /// Full backing buffer in spin-major, row-major order.
+    pub fn raw_data(&self) -> &[Complex<f64>] {
+        &self.data
+    }
+
+    /// Mutable backing buffer in spin-major, row-major order.
+    pub fn raw_data_mut(&mut self) -> &mut [Complex<f64>] {
+        &mut self.data
+    }
+
+    /// Extracts `rank`'s local slice from replicated global row-major reciprocal arrays (one
+    /// slice of length `partition.n_points()` per spin channel).
+    ///
+    /// # Errors
+    ///
+    /// Same as [`Self::zeros`], plus [`GridError::BufferLengthMismatch`] if `full_per_spin.len()
+    /// != n_spin` or any spin slice does not have length `partition.n_points()`.
+    pub fn scatter_from_full(
+        spec: Arc<GridSpec>,
+        partition: Arc<GridPartition>,
+        rank: usize,
+        spectrum: SpectrumKind,
+        g_convention: GIndexConvention,
+        full_per_spin: &[&[Complex<f64>]],
+    ) -> Result<Self, GridError> {
+        let n_spin = full_per_spin.len();
+        validate_recip_layout(&spec, &partition, rank, n_spin, spectrum)?;
+        let n_points = partition.n_points();
+        for slice in full_per_spin {
+            if slice.len() != n_points {
+                return Err(GridError::BufferLengthMismatch {
+                    context: "RecipField::scatter_from_full",
+                    expected: n_points,
+                    actual: slice.len(),
+                });
+            }
+        }
+        let local_len = partition.local_len(rank);
+        let mut data = Vec::with_capacity(n_spin * local_len);
+        for slice in full_per_spin {
+            for g in partition.local_indices(rank) {
+                data.push(slice[g.index()]);
+            }
+        }
+        Ok(Self {
+            spec,
+            partition,
+            rank,
+            n_spin,
+            spectrum,
+            g_convention,
+            data,
+        })
+    }
+
+    /// Gathers a full row-major global reciprocal array of length `partition.n_points()` for
+    /// `spin` onto every rank.
+    ///
+    /// # Errors
+    ///
+    /// * [`GridError::SpinOutOfRange`] if `spin.index() >= self.n_spin()`.
+    /// * [`GridError::CommMismatch`] if `comm` does not match this field's rank or rank count.
+    pub fn gather_full<C: Comm>(
+        &self,
+        comm: &C,
+        spin: Spin,
+    ) -> Result<Vec<Complex<f64>>, GridError> {
+        check_spin(spin, self.n_spin)?;
+        check_comm(comm, self.rank, self.partition.n_ranks())?;
+        let p = self.partition.n_ranks();
+        let counts: Vec<usize> = (0..p).map(|r| self.partition.local_len(r)).collect();
+        let n_recip = self.partition.n_points();
+        let mut packed = vec![Complex::new(0.0, 0.0); n_recip];
+        comm.allgatherv(self.spin_slice(spin), &counts, &mut packed);
+
+        let mut full = vec![Complex::new(0.0, 0.0); n_recip];
+        let mut offset = 0usize;
+        for r in 0..p {
+            let block = &packed[offset..offset + counts[r]];
+            for (g, &val) in self.partition.local_indices(r).zip(block) {
+                full[g.index()] = val;
+            }
+            offset += counts[r];
+        }
+        Ok(full)
+    }
+
     /// Signed integer wavenumber triple `[k_1, k_2, k_3]` of local mode `local_idx`.
     ///
     /// # Panics

@@ -16,4 +16,5 @@ sphaira-comm.workspace = true
 sphaira-atomdata.workspace = true
 sphaira-structure.workspace = true
 num-complex.workspace = true
+pencil-fft.workspace = true
 thiserror.workspace = true

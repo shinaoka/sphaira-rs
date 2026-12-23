@@ -16,7 +16,8 @@ Early development; no self-consistent calculation runs yet. The plan is tracked 
 - `sphaira-structure`, `sphaira-blocks`: structure, pair graph, k-point mesh, partitions, distributed block matrices.
 - `sphaira-twocenter`: `S`, `T`, `V_NL`, `V_NA` (projector expansion), `H0` and the screened pair energies
   `Ucore`, `UH0`.
-- `sphaira-grid`: grid specification, partition, fields, atom spheres, communication plans and constant fields.
+- `sphaira-grid`: grid specification, partition, fields, atom spheres, communication plans, constant fields, and
+  local Poisson solver (`pencil-fft` without MPI).
 - `sphaira-scf`, `sphaira-cli`: placeholders.
 
 The fixture tests of `sphaira-twocenter` compare H2, methane and diamond (Ndia2) with the reference output at `1e-7`
@@ -52,9 +53,11 @@ yet). Local stand-ins carried until the upstream routine is available:
   [tensor4all/tenferro-sci-rs#13](https://github.com/tensor4all/tenferro-sci-rs/issues/13) (`spherical_jn`).
 - `sphaira_grid::GridPartition` and `sphaira_grid::floor_partition_range` (`crates/sphaira-grid/src/partition/mod.rs`) —
   rank-count-only pencil decomposition using `floor(N*c/P)..floor(N*(c+1)/P)` so `SelfComm` and `SimComm` work without
-  MPI, waiting on [tensor4all/pencil-rs#238](https://github.com/tensor4all/pencil-rs/issues/238) (0.1.0 release and an
-  MPI-free geometry/pencil API). The book (`data-structures.md` §3) hands the row-major spatial axes to pencil-rs in
-  reversed order, so no buffer conversion will be needed when Poisson arrives.
+  MPI, waiting on [tensor4all/pencil-rs#238](https://github.com/tensor4all/pencil-rs/issues/238) (`pencil-array` still
+  requires MPI at `pencil-rs` rev `26c11b0`; its `partition_range` uses the identical floor formula). The layout
+  question is settled: `LocalPoissonSolver` hands the row-major `(n_spin, N_1, N_2, N_3)` field buffer directly to
+  `pencil-fft` in reversed column-major order `(N_3, N_2, N_1, n_spin)` (`data-structures.md` §3) with no buffer
+  conversion.
 
 ## License
 
