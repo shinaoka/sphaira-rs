@@ -20,7 +20,9 @@ num-complex.workspace = true
 pencil-fft.workspace = true
 tenferro-cpu.workspace = true
 tenferro-einsum.workspace = true
+tenferro-linalg.workspace = true
 tenferro-tensor.workspace = true
+tsci-specials.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
