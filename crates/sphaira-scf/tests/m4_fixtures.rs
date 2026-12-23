@@ -4,8 +4,9 @@
 //!
 //! The `.scfout` files hold the **converged** matrices, so the step is compared with the converged
 //! output. The energy-weighted density matrix is not in the fixtures and is only checked by its
-//! sum rule. Set `SPHAIRA_FIXTURES_DIR` to the fixture checkout. Missing fixtures print `SKIPPED`
-//! unless `SPHAIRA_REQUIRE_FIXTURES=1`, in which case the tests fail.
+//! sum rule. These tests are ignored by default. Set `SPHAIRA_FIXTURES_DIR` to the fixture checkout
+//! and run `cargo test -p sphaira-scf --test m4_fixtures -- --ignored --nocapture`.
+//! Missing fixtures print `SKIPPED` unless `SPHAIRA_REQUIRE_FIXTURES=1`, in which case the tests fail.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -193,7 +194,8 @@ fn read_out(path: &Path) -> Reference {
 fn fixture_dir(test: &str, name: &str) -> Option<PathBuf> {
     if let Some(root) = std::env::var_os("SPHAIRA_FIXTURES_DIR") {
         let dir = PathBuf::from(root).join("#2").join(name);
-        if dir.join(format!("{name}.scfout")).is_file() && dir.join(format!("{name}.out")).is_file() {
+        if dir.join(format!("{name}.scfout")).is_file() && dir.join(format!("{name}.out")).is_file()
+        {
             return Some(dir);
         }
     }
@@ -396,6 +398,7 @@ fn check_bloch_sums(name: &str, system: &System) {
 }
 
 #[test]
+#[ignore = "requires private sphaira-fixtures"]
 fn m4_fixture_h2() {
     let Some(dir) = fixture_dir("m4_fixture_h2", "H2") else {
         return;
@@ -406,6 +409,7 @@ fn m4_fixture_h2() {
 }
 
 #[test]
+#[ignore = "requires private sphaira-fixtures"]
 fn m4_fixture_methane() {
     let Some(dir) = fixture_dir("m4_fixture_methane", "Methane") else {
         return;
@@ -419,6 +423,7 @@ fn m4_fixture_methane() {
 }
 
 #[test]
+#[ignore = "requires private sphaira-fixtures"]
 fn m4_fixture_ndia2() {
     let Some(dir) = fixture_dir("m4_fixture_ndia2", "Ndia2") else {
         return;
