@@ -18,6 +18,37 @@ fn test_spec(divs: [usize; 3]) -> Arc<GridSpec> {
     Arc::new(GridSpec::from_divisions(&s, divs, None).unwrap())
 }
 
+#[test]
+fn reciprocal_gather_preserves_global_order() {
+    for divs in [[5, 7, 5], [2, 1, 5]] {
+        let spec = test_spec(divs);
+        for spectrum in [SpectrumKind::Full, SpectrumKind::HalfLastAxis] {
+            let partition = Arc::new(
+                GridPartition::with_process_grid(spectrum.recip_divisions(divs), [3, 2]).unwrap(),
+            );
+            let full = [0.0, 1000.0].map(|base| {
+                (0..partition.n_points())
+                    .map(|i| Complex::new(base + i as f64, -(i as f64)))
+                    .collect::<Vec<_>>()
+            });
+            SimComm::run(6, |comm| {
+                let field = RecipField::scatter_from_full(
+                    Arc::clone(&spec),
+                    Arc::clone(&partition),
+                    comm.rank(),
+                    spectrum,
+                    GIndexConvention::OpenMx,
+                    &[&full[0], &full[1]],
+                )
+                .unwrap();
+                for (s, expected) in full.iter().enumerate() {
+                    assert_eq!(&field.gather_full(comm, Spin::new(s)).unwrap(), expected);
+                }
+            });
+        }
+    }
+}
+
 /// Direct O(N^2) 3D forward normalized DFT for tiny test grids to check Parseval and conjugate weights.
 fn naive_dft_normalized(divs: [usize; 3], real: &[f64]) -> Vec<Complex<f64>> {
     let [n0, n1, n2] = divs;

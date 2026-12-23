@@ -805,17 +805,37 @@ impl RecipField {
         let p = self.partition.n_ranks();
         let counts: Vec<usize> = (0..p).map(|r| self.partition.local_len(r)).collect();
         let n_recip = self.partition.n_points();
+        // Comm::allgatherv requires an initialized receive slice.
         let mut packed = vec![Complex::new(0.0, 0.0); n_recip];
         comm.allgatherv(self.spin_slice(spin), &counts, &mut packed);
 
-        let mut full = vec![Complex::new(0.0, 0.0); n_recip];
-        let mut offset = 0usize;
-        for r in 0..p {
-            let block = &packed[offset..offset + counts[r]];
-            for (g, &val) in self.partition.local_indices(r).zip(block) {
-                full[g.index()] = val;
+        let offsets: Vec<usize> = counts
+            .iter()
+            .scan(0, |offset, &count| {
+                let start = *offset;
+                *offset += count;
+                Some(start)
+            })
+            .collect();
+        let [p0, p1] = self.partition.process_grid();
+        let row_runs: Vec<_> = (0..p1)
+            .filter_map(|c1| {
+                let [_, n1, n2] = self.partition.local_shape(self.partition.rank_at([0, c1]));
+                (n1 != 0).then_some((c1, n1 * n2))
+            })
+            .collect();
+        let mut full = Vec::with_capacity(n_recip);
+        // INVARIANT: each axis-0 slab has the same axis-1 split. Append each slab's
+        // rows in order, taking one contiguous axis-1/2 run from each pencil per row.
+        for c0 in 0..p0 {
+            let first_rank = self.partition.rank_at([c0, 0]);
+            let [rows, _, _] = self.partition.local_shape(first_rank);
+            for row in 0..rows {
+                for &(c1, width) in &row_runs {
+                    let start = offsets[first_rank + c1] + row * width;
+                    full.extend_from_slice(&packed[start..start + width]);
+                }
             }
-            offset += counts[r];
         }
         Ok(full)
     }
