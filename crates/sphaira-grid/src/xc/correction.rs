@@ -74,6 +74,26 @@ pub struct AtomicXcCorrection {
 /// * [`GridError::GridMismatch`] if `atomic_density` and `pcc_density` disagree on grid spec,
 ///   partition, or rank.
 /// * [`GridError::CommMismatch`] if `comm` disagrees with the fields' partition or rank.
+///
+/// # Examples
+///
+/// ```
+/// # use std::sync::Arc;
+/// # use sphaira_comm::SpeciesId;
+/// # use sphaira_grid::{GridPartition, GridSpec, RealField};
+/// # use sphaira_structure::Structure;
+/// # let cell = [[4.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 4.0]];
+/// # let structure = Structure::new(cell, vec![[0.0; 3]], vec![SpeciesId::new(0)], vec![[0.5; 2]])?;
+/// # let spec = Arc::new(GridSpec::from_divisions(&structure, [4; 3], None)?);
+/// # let pcc = RealField::zeros(spec.clone(), Arc::new(GridPartition::new(spec.divisions(), 1)?), 0, 1)?;
+/// use sphaira_comm::{SelfComm, Spin};
+/// use sphaira_grid::compute_atomic_xc_grid_term;
+///
+/// let mut atomic_density = pcc.clone();
+/// atomic_density.spin_slice_mut(Spin::new(0)).fill(0.25);
+/// assert!(compute_atomic_xc_grid_term(&SelfComm, &atomic_density, &pcc)? < 0.0);
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
 pub fn compute_atomic_xc_grid_term<C: Comm>(
     comm: &C,
     atomic_density: &RealField,
@@ -151,6 +171,27 @@ pub fn compute_atomic_xc_grid_term<C: Comm>(
 ///   unsupported, or `roots_legendre` fails.
 /// * [`GridError::CommMismatch`] / [`GridError::GridMismatch`] if `comm`, `structure`, `graph`,
 ///   `atom_partition`, and `tables` are inconsistent.
+///
+/// # Examples
+///
+/// ```
+/// # use sphaira_comm::SpeciesId;
+/// # use sphaira_structure::{AtomPartition, OrbitalLayout, PairGraph, Structure};
+/// # let cell = [[4.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 4.0]];
+/// # let structure = Structure::new(cell, vec![[0.0; 3]], vec![SpeciesId::new(0)], vec![[0.0; 2]])?;
+/// # let graph = PairGraph::from_atom_cutoffs(&structure, &[1.0])?;
+/// # let atoms = AtomPartition::new(&structure, &OrbitalLayout::from_counts(vec![1]), &graph, 1)?;
+/// use sphaira_comm::SelfComm;
+/// use sphaira_grid::{compute_atomic_xc_quadrature_term, AtomicXcQuadrature, SpeciesGridTables};
+///
+/// // An empty atom contributes no XC energy.
+/// let tables = [SpeciesGridTables::from_tables(0.0, 1.0, None, None, None)?];
+/// let energy = compute_atomic_xc_quadrature_term(
+///     &SelfComm, &structure, &graph, &atoms, &tables, AtomicXcQuadrature::default(),
+/// )?;
+/// assert_eq!(energy, 0.0);
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
 pub fn compute_atomic_xc_quadrature_term<C: Comm>(
     comm: &C,
     structure: &Structure,
@@ -279,6 +320,32 @@ pub fn compute_atomic_xc_quadrature_term<C: Comm>(
 /// # Errors
 ///
 /// Any error from [`compute_atomic_xc_grid_term`] or [`compute_atomic_xc_quadrature_term`].
+///
+/// # Examples
+///
+/// ```
+/// # use std::sync::Arc;
+/// # use sphaira_comm::SpeciesId;
+/// # use sphaira_grid::{GridPartition, GridSpec, RealField, SpeciesGridTables};
+/// # use sphaira_structure::{AtomPartition, OrbitalLayout, PairGraph, Structure};
+/// # let cell = [[4.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 4.0]];
+/// # let structure = Structure::new(cell, vec![[0.0; 3]], vec![SpeciesId::new(0)], vec![[0.0; 2]])?;
+/// # let graph = PairGraph::from_atom_cutoffs(&structure, &[1.0])?;
+/// # let atoms = AtomPartition::new(&structure, &OrbitalLayout::from_counts(vec![1]), &graph, 1)?;
+/// # let spec = Arc::new(GridSpec::from_divisions(&structure, [4; 3], None)?);
+/// # let atomic_density = RealField::zeros(spec.clone(), Arc::new(GridPartition::new(spec.divisions(), 1)?), 0, 1)?;
+/// # let pcc = atomic_density.clone();
+/// # let tables = [SpeciesGridTables::from_tables(0.0, 1.0, None, None, None)?];
+/// use sphaira_comm::SelfComm;
+/// use sphaira_grid::{compute_atomic_xc_correction, AtomicXcQuadrature};
+///
+/// let correction = compute_atomic_xc_correction(
+///     &SelfComm, &structure, &graph, &atoms, &tables, &atomic_density, &pcc,
+///     AtomicXcQuadrature::default(),
+/// )?;
+/// assert_eq!(correction.delta_e_xc0, 0.0);
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
 #[allow(clippy::too_many_arguments)]
 // INVARIANT: thin driver taking explicit replicated inputs and distributed constant fields per `data-structures.md` §8.1.
 pub fn compute_atomic_xc_correction<C: Comm>(

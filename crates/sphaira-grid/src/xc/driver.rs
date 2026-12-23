@@ -86,6 +86,28 @@ pub struct XcGridOutput {
 ///   layout, partition, rank, or spin count, or if the GGA fit's step vectors differ from
 ///   the density grid's step vectors.
 /// * [`GridError::CommMismatch`] if `comm` disagrees with the fields' partition or rank.
+///
+/// # Examples
+///
+/// ```
+/// use std::sync::Arc;
+/// use sphaira_comm::{SelfComm, SpeciesId, Spin};
+/// use sphaira_grid::{compute_xc_grid, GradFit27, GridPartition, GridSpec, HaloPlan, RealField, XcFunctional};
+/// use sphaira_structure::Structure;
+///
+/// let cell = [[4.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 4.0]];
+/// let structure = Structure::new(cell, vec![[0.0; 3]], vec![SpeciesId::new(0)], vec![[0.5; 2]])?;
+/// let spec = Arc::new(GridSpec::from_divisions(&structure, [4; 3], None)?);
+/// let partition = Arc::new(GridPartition::new(spec.divisions(), 1)?);
+/// let halo = HaloPlan::build(&SelfComm, partition.clone())?;
+/// let fit = GradFit27::from_grid_spec(&spec)?;
+/// let pcc = RealField::zeros(spec, partition, 0, 1)?;
+/// let mut density = pcc.clone();
+/// density.spin_slice_mut(Spin::new(0)).fill(0.1);
+/// let xc = compute_xc_grid(&SelfComm, XcFunctional::GgaPbe, &density, &pcc, Some((&halo, &fit)))?;
+/// assert!(xc.grid_energy.total < 0.0);
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
 pub fn compute_xc_grid<C: Comm>(
     comm: &C,
     functional: XcFunctional,
@@ -353,6 +375,29 @@ fn eval_gga_pbe_distributed<C: Comm>(
 /// * [`GridError::InvalidParameter`] if `atomic_density.n_spin() != 1` or `delta_v_h.n_spin() != 1`.
 /// * [`GridError::GridMismatch`] if operands disagree on grid spec, partition, or rank.
 /// * [`GridError::CommMismatch`] if `comm` disagrees with the fields' partition or rank.
+///
+/// # Examples
+///
+/// ```
+/// # use std::sync::Arc;
+/// # use sphaira_comm::SpeciesId;
+/// # use sphaira_grid::{GridPartition, GridSpec, RealField};
+/// # use sphaira_structure::Structure;
+/// # let cell = [[4.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 4.0]];
+/// # let structure = Structure::new(cell, vec![[0.0; 3]], vec![SpeciesId::new(0)], vec![[0.5; 2]])?;
+/// # let spec = Arc::new(GridSpec::from_divisions(&structure, [4; 3], None)?);
+/// # let partition = Arc::new(GridPartition::new(spec.divisions(), 1)?);
+/// use sphaira_comm::{SelfComm, Spin};
+/// use sphaira_grid::compute_u_h1;
+///
+/// let atomic_density = RealField::zeros(spec, partition, 0, 1)?;
+/// let mut density = atomic_density.clone();
+/// density.spin_slice_mut(Spin::new(0)).fill(0.125);
+/// let mut delta_v_h = atomic_density.clone();
+/// delta_v_h.spin_slice_mut(Spin::new(0)).fill(0.5);
+/// assert_eq!(compute_u_h1(&SelfComm, &density, &atomic_density, &delta_v_h)?, 4.0);
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
 pub fn compute_u_h1<C: Comm>(
     comm: &C,
     density: &RealField,
@@ -413,6 +458,28 @@ pub fn compute_u_h1<C: Comm>(
 /// * [`GridError::GridMismatch`] if `density`, `pcc_density`, and `eps_xc` disagree on grid
 ///   layout, partition, rank, or (for `density` and `pcc_density`) spin count.
 /// * [`GridError::CommMismatch`] if `comm` disagrees with the fields' partition or rank.
+///
+/// # Examples
+///
+/// ```
+/// # use std::sync::Arc;
+/// # use sphaira_comm::SpeciesId;
+/// # use sphaira_grid::{GridPartition, GridSpec, RealField};
+/// # use sphaira_structure::Structure;
+/// # let cell = [[4.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 4.0]];
+/// # let structure = Structure::new(cell, vec![[0.0; 3]], vec![SpeciesId::new(0)], vec![[0.5; 2]])?;
+/// # let spec = Arc::new(GridSpec::from_divisions(&structure, [4; 3], None)?);
+/// # let pcc = RealField::zeros(spec.clone(), Arc::new(GridPartition::new(spec.divisions(), 1)?), 0, 1)?;
+/// use sphaira_comm::{SelfComm, Spin};
+/// use sphaira_grid::{compute_u_xc, compute_xc_grid, XcFunctional};
+///
+/// let mut density = pcc.clone();
+/// density.spin_slice_mut(Spin::new(0)).fill(0.125);
+/// let xc = compute_xc_grid(&SelfComm, XcFunctional::LdaCaPz, &density, &pcc, None)?;
+/// let energy = compute_u_xc(&SelfComm, &density, &pcc, &xc.eps_xc, None)?;
+/// assert_eq!(energy, xc.grid_energy);
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
 pub fn compute_u_xc<C: Comm>(
     comm: &C,
     density: &RealField,
