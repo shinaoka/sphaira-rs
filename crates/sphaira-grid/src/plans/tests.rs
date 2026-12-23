@@ -5,6 +5,7 @@ use sphaira_structure::{AtomPartition, OrbitalLayout, PairGraph, Structure};
 
 use super::*;
 use crate::spec::GridSpec;
+use crate::test_util::max_finite_residual;
 
 fn det_val(seed: u64, i: usize, j: usize) -> f64 {
     let mut x = seed
@@ -135,11 +136,8 @@ fn sphere_gather_and_scatter_add_are_exact_adjoint_pair_and_p_independent() {
                 (lhs - lhs_1).abs() < 1e-12,
                 "P={p} differs from P=1: {lhs} vs {lhs_1}"
             );
-            let max_sy_diff = sy_full
-                .iter()
-                .zip(&sy_full_1)
-                .map(|(a, b)| (a - b).abs())
-                .fold(0.0f64, f64::max);
+            let max_sy_diff =
+                max_finite_residual(sy_full.iter().zip(&sy_full_1).map(|(a, b)| (a - b).abs()));
             assert!(
                 max_sy_diff < 1e-12,
                 "P={p} scattered field differs from P=1: max_diff={max_sy_diff}"

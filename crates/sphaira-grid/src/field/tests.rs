@@ -6,6 +6,7 @@ use sphaira_comm::{Comm, SelfComm, SimComm, SpeciesId, Spin};
 use sphaira_structure::Structure;
 
 use super::*;
+use crate::test_util::max_finite_residual;
 
 fn test_spec(divs: [usize; 3]) -> Arc<GridSpec> {
     let s = Structure::new(
@@ -174,12 +175,12 @@ fn half_spectrum_conjugate_weights_match_full_spectrum_and_parseval() {
                     let mb = hb.to_mixing_unnormalized();
                     let mix_wip = ma.weighted_inner_product(comm, &mb, metric).unwrap();
                     let back = RecipField::from_mixing_unnormalized(&ma);
-                    let max_rt = back
-                        .spin_slice(Spin::new(0))
-                        .iter()
-                        .zip(ha.spin_slice(Spin::new(0)))
-                        .map(|(x, y)| (*x - *y).norm())
-                        .fold(0.0f64, f64::max);
+                    let max_rt = max_finite_residual(
+                        back.spin_slice(Spin::new(0))
+                            .iter()
+                            .zip(ha.spin_slice(Spin::new(0)))
+                            .map(|(x, y)| (*x - *y).norm()),
+                    );
                     (ip, wip, mix_wip, max_rt)
                 });
 
