@@ -148,11 +148,10 @@ fn check_step<T: StageScalar>(mesh: KMesh, n_spin: usize, inner: impl Fn(&[T], &
             let sc = T::contract(&mut engine, &sk, 1, c, 0).unwrap();
             let hc = T::contract(&mut engine, &hk, 1, c, 0).unwrap();
             for i in 0..c.n_cols() {
-                for j in 0..c.n_cols() {
+                for (j, &value) in local.values[spin][..c.n_cols()].iter().enumerate() {
                     let expected = if i == j { 1.0 } else { 0.0 };
                     assert!((inner(c.column(i), sc.column(j)) - expected).norm() < 1e-12);
-                    let residual =
-                        inner(c.column(i), hc.column(j)) - expected * local.values[spin][j];
+                    let residual = inner(c.column(i), hc.column(j)) - expected * value;
                     assert!(residual.norm() < 1e-12);
                 }
             }
