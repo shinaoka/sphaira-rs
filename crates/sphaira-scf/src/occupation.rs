@@ -60,9 +60,9 @@ pub struct Occupations {
 ///
 /// # Errors
 ///
-/// * [`ScfError::Input`] for a non-positive temperature, an empty or mismatched k list.
+/// * [`ScfError::Input`] for a non-positive temperature, an empty or mismatched k list, or zero total weight.
 /// * [`ScfError::ElectronCount`] if the states cannot hold `N_e` electrons.
-/// * [`ScfError::ChemicalPotential`] if the tolerance is not reached in 1000 steps.
+/// * [`ScfError::ChemicalPotential`] for a non-finite residual or failure to converge in 1000 steps.
 pub fn chemical_potential(
     eigenvalues: &[Vec<Vec<f64>>],
     weights: &[usize],
@@ -82,7 +82,12 @@ pub fn chemical_potential(
     }
     let kt = thermal_energy(params.temperature);
     let g_s = if n_spin == 1 { 2.0 } else { 1.0 };
-    let total_weight = weights.iter().sum::<usize>() as f64;
+    let total_weight: f64 = weights.iter().map(|&w| w as f64).sum();
+    if total_weight == 0.0 {
+        return Err(ScfError::Input {
+            detail: "total k-point weight must be positive".to_string(),
+        });
+    }
     let n_e = params.n_electrons;
 
     // Weighted sum over k and spin in fixed order; the weights are normalized at the end.
@@ -112,12 +117,16 @@ pub fn chemical_potential(
     let bisect = |kt: f64, trial: Option<f64>| -> Result<(f64, f64), ScfError> {
         let [mut lo, mut hi] = params.interval;
         let mut mu = trial.unwrap_or(0.5 * (lo + hi));
-        let mut count = sum(&|e| fermi(e, mu, kt));
         let mut iterations = 1;
-        while (count - n_e).abs() >= TOLERANCE {
-            if iterations == MAX_ITERATIONS {
+        loop {
+            let count = sum(&|e| fermi(e, mu, kt));
+            let residual = (count - n_e).abs();
+            if residual.is_finite() && residual < TOLERANCE {
+                return Ok((mu, count));
+            }
+            if !residual.is_finite() || iterations == MAX_ITERATIONS {
                 return Err(ScfError::ChemicalPotential {
-                    residual: (count - n_e).abs(),
+                    residual,
                     iterations,
                 });
             }
@@ -127,10 +136,8 @@ pub fn chemical_potential(
                 hi = mu;
             }
             mu = 0.5 * (lo + hi);
-            count = sum(&|e| fermi(e, mu, kt));
             iterations += 1;
         }
-        Ok((mu, count))
     };
     // `density-mixing.md` §1: the reference first solves at 1200 K and takes that `μ` as the
     // first trial point. In a gap `N(μ)` is flat, so this decides which `μ` is returned.

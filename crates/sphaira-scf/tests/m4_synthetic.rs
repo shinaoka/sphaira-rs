@@ -482,6 +482,23 @@ fn chemical_potential_warns_and_rejects_impossible_counts() {
 }
 
 #[test]
+fn chemical_potential_rejects_zero_weight_and_nonfinite_residual() {
+    let p = OccupationParams {
+        n_electrons: 1.0,
+        temperature: 300.0,
+        interval: SolverPath::Cluster.mu_interval(),
+    };
+    assert!(matches!(
+        chemical_potential(&[vec![vec![0.0]]], &[0], &p),
+        Err(ScfError::Input { .. })
+    ));
+    assert!(matches!(
+        chemical_potential(&[vec![vec![f64::NAN]]], &[1], &p),
+        Err(ScfError::ChemicalPotential { residual, .. }) if !residual.is_finite()
+    ));
+}
+
+#[test]
 fn number_of_states_and_path_selection_follow_the_chapter() {
     assert_eq!(SolverPath::Cluster.number_of_states(8.0, 1000, true), 1000);
     assert_eq!(SolverPath::Cluster.number_of_states(8.0, 1000, false), 404);
