@@ -1,10 +1,9 @@
 //! Radial grids equally spaced in `ln r` and interpolated radial tables.
 //!
 //! Implements the radial-table rules of `pao-basis.md` ("Table of radial functions", "Values outside
-//! the grid") and `nonlocal-pseudopotential.md` §2.7. The book leaves the interpolation scheme free
-//! ((Design), naming cubic spline or piecewise cubic Hermite); this crate uses local C1 piecewise
-//! cubic Hermite interpolation in `r` (see [`RadialTable`]), which avoids global spline ringing
-//! near the confinement cutoff radius `r_c`.
+//! the grid") and `nonlocal-pseudopotential.md` §2.7. Both interpolation schemes are the local C1
+//! piecewise cubic Hermite interpolants of `neutral-atom.md` §1.5 (i) and (iii) (see
+//! [`Interpolation`]), which are needed to reproduce the reference energies at `1e-7` Ha.
 
 use crate::error::AtomDataError;
 
@@ -169,12 +168,25 @@ impl InnerBehavior {
     }
 }
 
+/// Interpolation variable and slopes of a [`RadialTable`] (`neutral-atom.md` §1.5).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Interpolation {
+    /// §1.5 (iii): cubic Hermite in `r`, the slope at a point being that of the parabola through
+    /// it and its two neighbours (at the last point, through the last three points). In the first
+    /// interval the cubic of the second interval is extrapolated. Used for PAOs, projectors and
+    /// `V^{na}`.
+    #[default]
+    CubicInR,
+    /// §1.5 (i): cubic Hermite in `x = ln r` with central-difference slopes; at the two ends the
+    /// missing neighbour is the linear extrapolation of the two nearest values. Used for the
+    /// atomic density and the atomic Hartree potential.
+    CubicInLnR,
+}
+
 /// A function of `r` tabulated on a [`LogGrid`], with interpolation and out-of-grid rules.
 ///
-/// **Interpolation.** Local C1 piecewise cubic Hermite interpolation in `r` with 3-point
-/// Lagrange slopes at interior knots (and one-sided quadratic slopes at the endpoints). Being
-/// local and C1 in `r`, it reproduces smooth radial behavior accurately without global spline
-/// ringing near the confinement cutoff (`pao-basis.md`, "Values outside the grid", (Design)).
+/// **Interpolation.** [`Interpolation::CubicInR`] unless changed with
+/// [`RadialTable::with_interpolation`].
 ///
 /// **Out-of-grid values.** `r > r_last` gives 0; `r < r_min` follows the [`InnerBehavior`]; if a
 /// cutoff radius is set (see [`RadialTable::with_cutoff`]) every `r >= r_c` gives exactly 0
@@ -194,9 +206,10 @@ impl InnerBehavior {
 pub struct RadialTable {
     grid: LogGrid,
     values: Vec<f64>,
-    /// Precomputed `df/dr` slopes at each grid point for local C1 piecewise cubic Hermite
-    /// interpolation in `r`.
+    /// Precomputed slopes at each grid point: `df/dr` for [`Interpolation::CubicInR`], `df/dx`
+    /// for [`Interpolation::CubicInLnR`].
     slopes: Vec<f64>,
+    interpolation: Interpolation,
     inner: InnerBehavior,
     outer: OuterBehavior,
     cutoff: Option<f64>,
@@ -223,6 +236,7 @@ impl RadialTable {
             grid,
             values,
             slopes,
+            interpolation: Interpolation::CubicInR,
             inner,
             outer: OuterBehavior::Zero,
             cutoff: None,
@@ -256,6 +270,21 @@ impl RadialTable {
             }
         }
         Self::new(grid, values, inner)
+    }
+
+    /// Returns the table with the given interpolation scheme (`neutral-atom.md` §1.5).
+    pub fn with_interpolation(mut self, interpolation: Interpolation) -> Self {
+        self.slopes = match interpolation {
+            Interpolation::CubicInR => hermite_radial_slopes(&self.grid, &self.values),
+            Interpolation::CubicInLnR => central_log_slopes(&self.grid, &self.values),
+        };
+        self.interpolation = interpolation;
+        self
+    }
+
+    /// The interpolation scheme.
+    pub fn interpolation(&self) -> Interpolation {
+        self.interpolation
     }
 
     /// Returns the table with the given rule beyond the last grid point.
@@ -334,26 +363,32 @@ impl RadialTable {
     /// Piecewise cubic Hermite value and `df/dr` at `r` with `r_min <= r <= r_last`.
     fn spline(&self, r: f64) -> (f64, f64) {
         let n = self.grid.len();
-        let s = (r.ln() - self.grid.x_min()) / self.grid.dx();
-        // INVARIANT: negative `s` saturates to 0 in the cast; `i <= n - 2` keeps `i + 1` in range.
-        let i = (s.floor() as usize).min(n - 2);
-        let r0 = self.grid.r(i);
-        let r1 = self.grid.r(i + 1);
-        let h = r1 - r0;
-        let t = ((r - r0) / h).clamp(0.0, 1.0);
-        let (y0, y1) = (self.values[i], self.values[i + 1]);
-        let (m0, m1) = (self.slopes[i] * h, self.slopes[i + 1] * h);
-        let t2 = t * t;
-        let t3 = t2 * t;
-        let val = (2.0 * t3 - 3.0 * t2 + 1.0) * y0
-            + (t3 - 2.0 * t2 + t) * m0
-            + (-2.0 * t3 + 3.0 * t2) * y1
-            + (t3 - t2) * m1;
-        let dval_dt = (6.0 * t2 - 6.0 * t) * y0
-            + (3.0 * t2 - 4.0 * t + 1.0) * m0
-            + (-6.0 * t2 + 6.0 * t) * y1
-            + (3.0 * t2 - 2.0 * t) * m1;
-        (val, dval_dt / h)
+        let pos = (r.ln() - self.grid.x_min()) / self.grid.dx();
+        // INVARIANT: negative `pos` saturates to 0 in the cast; `i <= n - 2` keeps `i + 1` in range.
+        let i = (pos.floor() as usize).min(n - 2);
+        match self.interpolation {
+            Interpolation::CubicInR => {
+                // First interval: the cubic of the second interval, extrapolated (`t < 0`).
+                let i = i.max(1);
+                let r0 = self.grid.r(i);
+                let h = self.grid.r(i + 1) - r0;
+                let (val, dval_dt) = hermite(
+                    (r - r0) / h,
+                    [self.values[i], self.values[i + 1]],
+                    [self.slopes[i] * h, self.slopes[i + 1] * h],
+                );
+                (val, dval_dt / h)
+            }
+            Interpolation::CubicInLnR => {
+                let dx = self.grid.dx();
+                let (val, dval_dt) = hermite(
+                    (pos - i as f64).clamp(0.0, 1.0),
+                    [self.values[i], self.values[i + 1]],
+                    [self.slopes[i] * dx, self.slopes[i + 1] * dx],
+                );
+                (val, dval_dt / (dx * r))
+            }
+        }
     }
 
     /// `integral r^2 f(r) g(r) dr` by the trapezoidal rule on the table points (as in the book's
@@ -407,8 +442,39 @@ impl RadialTable {
             .collect();
         let mut t = Self::new(a.grid, values, a.inner)?;
         t.cutoff = a.cutoff;
+        t = t.with_interpolation(a.interpolation);
         Ok(t)
     }
+}
+
+/// Cubic Hermite value and `d/dt` at `t` for end values `y` and end slopes `m` (per unit `t`).
+fn hermite(t: f64, y: [f64; 2], m: [f64; 2]) -> (f64, f64) {
+    let t2 = t * t;
+    let t3 = t2 * t;
+    let val = (2.0 * t3 - 3.0 * t2 + 1.0) * y[0]
+        + (t3 - 2.0 * t2 + t) * m[0]
+        + (-2.0 * t3 + 3.0 * t2) * y[1]
+        + (t3 - t2) * m[1];
+    let dval_dt = (6.0 * t2 - 6.0 * t) * y[0]
+        + (3.0 * t2 - 4.0 * t + 1.0) * m[0]
+        + (-6.0 * t2 + 6.0 * t) * y[1]
+        + (3.0 * t2 - 2.0 * t) * m[1];
+    (val, dval_dt)
+}
+
+/// `df/dx` at each knot by central differences; at the two ends the missing neighbour is the
+/// linear extrapolation of the two nearest values, which gives the one-sided difference.
+fn central_log_slopes(grid: &LogGrid, y: &[f64]) -> Vec<f64> {
+    let n = y.len();
+    let dx = grid.dx();
+    // INVARIANT: `LogGrid` guarantees n >= 4.
+    (0..n)
+        .map(|k| match k {
+            0 => (y[1] - y[0]) / dx,
+            k if k == n - 1 => (y[n - 1] - y[n - 2]) / dx,
+            _ => (y[k + 1] - y[k - 1]) / (2.0 * dx),
+        })
+        .collect()
 }
 
 /// Precomputed `df/dr` slopes at each knot of `grid` via local 3-point Lagrange differentiation

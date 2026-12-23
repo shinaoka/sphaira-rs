@@ -102,7 +102,9 @@ impl TwoCenterTables {
             .iter()
             .zip(electrostatics.iter())
             .zip(species_basis.iter())
-            .map(|((s, e), b)| VnaSpeciesTable::build(s, e, b, vna_l_max, &vna_params, &k_grid_gl))
+            .map(|((s, e), b)| {
+                VnaSpeciesTable::build(s, e, b, &bessel_params, vna_l_max, &vna_params, &k_grid_gl)
+            })
             .collect::<Result<Vec<_>, _>>()?;
 
         let l2_max = l_max_basis.max(l_max_nl).max(vna_l_max);

@@ -9,7 +9,24 @@ sphaira-rs is **not** OpenMX and not an official successor of OpenMX. It is impl
 
 ## Status
 
-Planning. No code yet. The plan is tracked in the issues.
+Early development; no self-consistent calculation runs yet. The plan is tracked in the issues (`#1`). What exists:
+
+- `sphaira-comm`: the `Comm` trait with `SelfComm`, `SimComm` (ranks as threads) and `MpiComm` (feature `mpi`).
+- `sphaira-atomdata`: PAO and VPS readers, radial tables, spherical Bessel transforms, real spherical harmonics.
+- `sphaira-structure`, `sphaira-blocks`: structure, pair graph, k-point mesh, partitions, distributed block matrices.
+- `sphaira-twocenter`: `S`, `T`, `V_NL`, `V_NA` (projector expansion), `H0` and the screened pair energies
+  `Ucore`, `UH0`.
+- `sphaira-grid`: grid specification, partition, fields, atom spheres, communication plans and constant fields.
+- `sphaira-scf`, `sphaira-cli`: placeholders.
+
+The fixture tests of `sphaira-twocenter` compare H2, methane and diamond (Ndia2) with the reference output at `1e-7`
+Ha (`UH0` of diamond at `5e-7` Ha). The fixtures repository is private, so public CI skips them; run them with
+
+```
+SPHAIRA_REQUIRE_FIXTURES=1 cargo test -p sphaira-twocenter --test m0_fixtures -- --nocapture
+```
+
+with `sphaira-fixtures` checked out next to this repository (or `SPHAIRA_FIXTURES_DIR` set).
 
 First goal: a self-consistent field (SCF) calculation (Cluster and Band, non-spin-polarized and collinear spin,
 LDA and GGA-PBE) whose total energy agrees with the reference implementation on small systems.
@@ -26,20 +43,23 @@ Key design chapters:
 
 ## Upstream
 
-Generic numerical routines will come from [tenferro-rs](https://github.com/tensor4all/tenferro-rs) and
+Generic numerical routines come from [tenferro-rs](https://github.com/tensor4all/tenferro-rs) and
 [tenferro-sci-rs](https://github.com/tensor4all/tenferro-sci-rs) (tracked in
-[shinaoka/sphaira-rs#13](https://github.com/shinaoka/sphaira-rs/issues/13); neither is in `[workspace.dependencies]`
-yet). Local stand-ins carried until the upstream routine is available:
+[shinaoka/sphaira-rs#13](https://github.com/shinaoka/sphaira-rs/issues/13); `tenferro-cpu`,
+`tenferro-einsum`, and `tenferro-tensor` are declared in `[workspace.dependencies]`). Local
+stand-ins carried until the upstream routine is available:
 
 - `sphaira_atomdata::spherical_bessel_j` (`crates/sphaira-atomdata/src/bessel/mod.rs`) — waiting on
   [tensor4all/tenferro-sci-rs#13](https://github.com/tensor4all/tenferro-sci-rs/issues/13) (`spherical_jn`).
-- `sphaira_grid::GridPartition` and `sphaira_grid::floor_partition_range` (`crates/sphaira-grid/src/partition/mod.rs`) —
-  rank-count-only pencil decomposition using `floor(N*c/P)..floor(N*(c+1)/P)` so `SelfComm` and `SimComm` work without
-  MPI, waiting on [tensor4all/pencil-rs#238](https://github.com/tensor4all/pencil-rs/issues/238) (0.1.0 release and an
-  MPI-free geometry/pencil API). Note: `SPEC_VERSION` (`9a63152`) specifies row-major `(i1, i2, i3)` grid fields with
-  spin as the leading axis, whereas `pencil-rs` currently enforces a column-major contract with trailing extra axes;
-  this layout divergence is escalated as a book item, and any conversion for `pencil-fft` will be an explicit named
-  buffer conversion when Poisson arrives.
+
+## Grid partition and pencil-rs
+
+`sphaira_grid::GridPartition` and `sphaira_grid::floor_partition_range` are a local rank-count-only pencil
+decomposition using `floor(N*c/P)..floor(N*(c+1)/P)`, so `SelfComm` and `SimComm` work without MPI. `pencil-fft` and
+`pencil-array` are pinned git dependencies ([sphaira-rs#27](https://github.com/shinaoka/sphaira-rs/issues/27)), but
+`pencil-array`, which holds the pencil geometry, compiles only with a system MPI. Grid fields are row-major
+`(i1, i2, i3)` with spin leading; the spatial axes are handed to the column-major pencil-rs in reversed order
+(data-structures §3 at book commit `34c1c3c`).
 
 ## License
 

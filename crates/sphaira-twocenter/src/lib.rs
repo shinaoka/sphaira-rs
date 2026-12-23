@@ -2,10 +2,10 @@
 //! (`V_NA`), screened pair energies (`Ucore + UH0`), and structure-only Hamiltonian
 //! `H0 = T + V_NL + V_NA`.
 //!
-//! Built against the specification book commit recorded in `SPEC_VERSION` (`9a63152`):
+//! Built against the specification book commit recorded in `SPEC_VERSION` (`34c1c3c`):
 //! * `two-center-overlap-kinetic.md`
 //! * `nonlocal-pseudopotential.md` (§1.3, §3, §4, §7)
-//! * `neutral-atom.md` (§1–§4, §8)
+//! * `neutral-atom.md` (§1–§4, §8, with the quadrature and interpolation of §1.5)
 //! * `energy-force.md` ("Screened interatomic terms: Ucore and UH0")
 //! * `data-structures.md` (§4, §8, §8.1)
 
@@ -23,7 +23,7 @@ pub use gaunt::{RealGauntEntry, RealGauntTable, damping_factor};
 pub use h0::{H0Matrices, TwoCenterTables, compute_h0};
 pub use neutral_atom::{
     AtomicElectrostatics, DEFAULT_VNA_C_THRESHOLD, DEFAULT_VNA_GL_POINTS, DEFAULT_VNA_N_RAD,
-    VnaParams, VnaSpeciesTable, atomic_hartree_on_log_grid, compute_vna,
+    HARTREE_GL_POINTS, VnaParams, VnaSpeciesTable, atomic_hartree_at, compute_vna,
     vna_projector_overlap_block, vna_same_atom_neighbor_add_into,
 };
 pub use nonlocal::{NonlocalSpeciesTable, compute_vnl, projector_overlap_block};

@@ -5,15 +5,17 @@
 //! Layout contract (`SPEC_VERSION = 9a63152`, `REPOSITORY_RULES.md`):
 //! - Grid fields are stored in row-major `(i_1, i_2, i_3)` order with spin as the leading axis.
 //! - [`GridPartition`] is a local rank-count-only pencil decomposition stand-in using the floor
-//!   rule `floor(N * c / P)..floor(N * (c + 1) / P)` (waiting on `tensor4all/pencil-rs#238`) so
-//!   `SelfComm` and `SimComm` work without MPI.
+//!   rule `floor(N * c / P)..floor(N * (c + 1) / P)` so `SelfComm` and `SimComm`
+//!   work without MPI.
 //!
 //! Units are Hartree atomic units (bohr for lengths, Hartree for potentials, Rydberg where
 //! explicitly noted for `scf.energycutoff`).
 
 pub mod constants;
+pub mod density;
 pub mod error;
 pub mod field;
+pub mod matrix_elements;
 pub mod partition;
 pub mod plans;
 pub mod spec;
@@ -23,8 +25,17 @@ pub use constants::{
     ConstantFields, PccOpenCore, SpeciesGridTables, build_atomic_density, build_initial_density,
     build_pcc_density, build_v_na_grid,
 };
+pub use density::{
+    build_electron_density, build_electron_density_into, density_pair_add_into,
+    eval_density_on_spheres_into,
+};
 pub use error::GridError;
 pub use field::{GIndexConvention, MixingRecipField, RealField, RecipField, SpectrumKind};
+pub use matrix_elements::{
+    build_grid_matrix_elements, build_grid_matrix_elements_add_into,
+    build_grid_matrix_elements_into, eval_grid_matrix_elements_add_into,
+    eval_grid_matrix_elements_into, matrix_element_pair_into,
+};
 pub use partition::{GridPartition, balanced_process_grid, floor_partition_range};
 pub use plans::{HaloBuffer, HaloPlan, SpherePlan};
 pub use spec::{
