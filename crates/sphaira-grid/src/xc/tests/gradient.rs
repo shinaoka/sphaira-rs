@@ -9,6 +9,7 @@ use crate::field::RealField;
 use crate::partition::GridPartition;
 use crate::plans::HaloPlan;
 use crate::spec::GridSpec;
+use crate::test_util::max_finite_residual;
 use crate::xc::{GradFit27, XcFunctional, compute_xc_grid};
 
 #[test]
@@ -59,9 +60,7 @@ fn grad_fit_27_exact_for_quadratic_polynomials_on_skewed_cell() {
     }
     let got = fit.eval_stencil(&stencil);
     let exact = grad2(r0);
-    let err = (0..3)
-        .map(|d| (got[d] - exact[d]).abs())
-        .fold(0.0f64, f64::max);
+    let err = max_finite_residual((0..3).map(|d| (got[d] - exact[d]).abs()));
     assert!(err < 1e-13, "skewed quadratic gradient error {err:.3e}");
 
     // Verify conditioning on a fine skewed grid (h ~ 0.04 bohr).
@@ -96,9 +95,7 @@ fn grad_fit_27_exact_for_quadratic_polynomials_on_skewed_cell() {
         }
     }
     let got_fine = fit_fine.eval_stencil(&stencil_fine);
-    let err_fine = (0..3)
-        .map(|d| (got_fine[d] - exact[d]).abs())
-        .fold(0.0f64, f64::max);
+    let err_fine = max_finite_residual((0..3).map(|d| (got_fine[d] - exact[d]).abs()));
     assert!(
         err_fine < 1e-12,
         "fine skewed quadratic gradient error {err_fine:.3e}"
