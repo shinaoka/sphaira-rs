@@ -11,12 +11,18 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+# The upstream partition comparison requires system MPI and libclang.
+mpi-partition-test = ["dep:pencil-array", "pencil-array/system"]
+
 [dependencies]
 sphaira-comm.workspace = true
 sphaira-atomdata.workspace = true
 sphaira-structure.workspace = true
 sphaira-blocks.workspace = true
 num-complex.workspace = true
+pencil-fft.workspace = true
+pencil-array = { workspace = true, optional = true }
 tenferro-cpu.workspace = true
 tenferro-einsum.workspace = true
 tenferro-linalg.workspace = true
@@ -26,3 +32,7 @@ thiserror.workspace = true
 
 [dev-dependencies]
 sphaira-twocenter.workspace = true
+
+[[test]]
+name = "partition_pencil_array"
+required-features = ["mpi-partition-test"]

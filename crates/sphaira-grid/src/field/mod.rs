@@ -29,15 +29,15 @@ mod tests;
 
 /// Wavenumber integer mapping `kappa_i in 0..N_i -> k_i` (`grid-poisson-xc.md` §3.1).
 ///
-/// The default [`Self::OpenMx`] maps `kappa < N/2` to `+kappa` and `kappa >= N/2` to `kappa - N`
-/// (matching the reference implementation, where for odd `N`, `kappa = (N - 1)/2` maps to
-/// `-(N + 1)/2`). [`Self::Symmetric`] is the `[Design]` option mapping `k_i` symmetrically to
-/// `[-(N-1)/2, (N-1)/2]` for odd `N` and `[-N/2, N/2 - 1]` for even `N`. Both agree identically
-/// for every even `N`.
+/// Both conventions map the sole mode on a singleton axis to zero: it is constant along
+/// that axis. The book's OpenMx formula instead gives `-1` for `N = 1`.
+/// For `N > 1`, the default [`Self::OpenMx`] maps `kappa < N/2` to `kappa` and
+/// `kappa >= N/2` to `kappa - N` (integer division). [`Self::Symmetric`] is the
+/// `[Design]` option; it differs from `OpenMx` only for odd `N > 1`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum GIndexConvention {
-    /// Reference convention: `k = kappa` if `kappa < N/2`, else `kappa - N`
-    /// (`grid-poisson-xc.md` §3.1 `[Convention]`).
+    /// `k = 0` for `N = 1`; otherwise `k = kappa` if `kappa < N/2`, else `kappa - N`
+    /// (`grid-poisson-xc.md` §3.1 `[Convention]`, except for the singleton case).
     #[default]
     OpenMx,
     /// Symmetric convention: `k = kappa` if `kappa <= (N - 1)/2`, else `kappa - N`
@@ -54,6 +54,9 @@ impl GIndexConvention {
     pub const fn map_index(self, kappa: usize, n: usize) -> isize {
         assert!(n > 0, "grid division n must be positive");
         assert!(kappa < n, "FFT index kappa out of range for n");
+        if n == 1 {
+            return 0;
+        }
         let is_positive = match self {
             Self::OpenMx => kappa < n / 2,
             Self::Symmetric => kappa <= (n - 1) / 2,
@@ -728,6 +731,113 @@ impl RecipField {
         let len = self.local_len();
         let start = spin.index() * len;
         &mut self.data[start..start + len]
+    }
+
+    /// Full backing buffer in spin-major, row-major order.
+    pub fn raw_data(&self) -> &[Complex<f64>] {
+        &self.data
+    }
+
+    /// Mutable backing buffer in spin-major, row-major order.
+    pub fn raw_data_mut(&mut self) -> &mut [Complex<f64>] {
+        &mut self.data
+    }
+
+    /// Extracts `rank`'s local slice from replicated global row-major reciprocal arrays (one
+    /// slice of length `partition.n_points()` per spin channel).
+    ///
+    /// # Errors
+    ///
+    /// Same as [`Self::zeros`], plus [`GridError::BufferLengthMismatch`] if `full_per_spin.len()
+    /// != n_spin` or any spin slice does not have length `partition.n_points()`.
+    pub fn scatter_from_full(
+        spec: Arc<GridSpec>,
+        partition: Arc<GridPartition>,
+        rank: usize,
+        spectrum: SpectrumKind,
+        g_convention: GIndexConvention,
+        full_per_spin: &[&[Complex<f64>]],
+    ) -> Result<Self, GridError> {
+        let n_spin = full_per_spin.len();
+        validate_recip_layout(&spec, &partition, rank, n_spin, spectrum)?;
+        let n_points = partition.n_points();
+        for slice in full_per_spin {
+            if slice.len() != n_points {
+                return Err(GridError::BufferLengthMismatch {
+                    context: "RecipField::scatter_from_full",
+                    expected: n_points,
+                    actual: slice.len(),
+                });
+            }
+        }
+        let local_len = partition.local_len(rank);
+        let mut data = Vec::with_capacity(n_spin * local_len);
+        for slice in full_per_spin {
+            for g in partition.local_indices(rank) {
+                data.push(slice[g.index()]);
+            }
+        }
+        Ok(Self {
+            spec,
+            partition,
+            rank,
+            n_spin,
+            spectrum,
+            g_convention,
+            data,
+        })
+    }
+
+    /// Gathers a full row-major global reciprocal array of length `partition.n_points()` for
+    /// `spin` onto every rank.
+    ///
+    /// # Errors
+    ///
+    /// * [`GridError::SpinOutOfRange`] if `spin.index() >= self.n_spin()`.
+    /// * [`GridError::CommMismatch`] if `comm` does not match this field's rank or rank count.
+    pub fn gather_full<C: Comm>(
+        &self,
+        comm: &C,
+        spin: Spin,
+    ) -> Result<Vec<Complex<f64>>, GridError> {
+        check_spin(spin, self.n_spin)?;
+        check_comm(comm, self.rank, self.partition.n_ranks())?;
+        let p = self.partition.n_ranks();
+        let counts: Vec<usize> = (0..p).map(|r| self.partition.local_len(r)).collect();
+        let n_recip = self.partition.n_points();
+        // Comm::allgatherv requires an initialized receive slice.
+        let mut packed = vec![Complex::new(0.0, 0.0); n_recip];
+        comm.allgatherv(self.spin_slice(spin), &counts, &mut packed);
+
+        let offsets: Vec<usize> = counts
+            .iter()
+            .scan(0, |offset, &count| {
+                let start = *offset;
+                *offset += count;
+                Some(start)
+            })
+            .collect();
+        let [p0, p1] = self.partition.process_grid();
+        let row_runs: Vec<_> = (0..p1)
+            .filter_map(|c1| {
+                let [_, n1, n2] = self.partition.local_shape(self.partition.rank_at([0, c1]));
+                (n1 != 0).then_some((c1, n1 * n2))
+            })
+            .collect();
+        let mut full = Vec::with_capacity(n_recip);
+        // INVARIANT: each axis-0 slab has the same axis-1 split. Append each slab's
+        // rows in order, taking one contiguous axis-1/2 run from each pencil per row.
+        for c0 in 0..p0 {
+            let first_rank = self.partition.rank_at([c0, 0]);
+            let [rows, _, _] = self.partition.local_shape(first_rank);
+            for row in 0..rows {
+                for &(c1, width) in &row_runs {
+                    let start = offsets[first_rank + c1] + row * width;
+                    full.extend_from_slice(&packed[start..start + width]);
+                }
+            }
+        }
+        Ok(full)
     }
 
     /// Signed integer wavenumber triple `[k_1, k_2, k_3]` of local mode `local_idx`.

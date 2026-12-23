@@ -1,12 +1,15 @@
 //! Real-space grid specification, pencil partition, distributed fields, atom spheres,
-//! communication plans, constant fields, exchange-correlation (LDA CA-PZ, LSDA-CA, LSDA-PW,
-//! GGA-PBE), atomic-density XC correction, and grid energies (`data-structures.md` §3–§8,
-//! `grid-poisson-xc.md` §1, §2.2–§2.3, §3.1, §4.1–§4.5, §4.7, §5.1–§5.2, §7, `neutral-atom.md`
-//! §1, §5, `density-mixing.md` §4, §6, `energy-force.md` "Terms evaluated on the grid" and
-//! "Atomic-density correction to exchange-correlation", book commit `34c1c3c`).
+//! communication plans, constant fields, a local Poisson solver, exchange-correlation (LDA CA-PZ,
+//! LSDA-CA, LSDA-PW, GGA-PBE), atomic-density XC correction, and grid energies
+//! (`data-structures.md` §3–§8, `grid-poisson-xc.md` §1, §2.2–§2.3, §3.1–§3.3, §4.1–§4.5, §4.7,
+//! §5.1–§5.2, §7, `neutral-atom.md` §1, §5, `density-mixing.md` §4, §6, `energy-force.md`
+//! "Terms evaluated on the grid" and "Atomic-density correction to exchange-correlation",
+//! book commit `34c1c3c`).
 //!
 //! Layout contract (`SPEC_VERSION = 34c1c3c`, `REPOSITORY_RULES.md`):
-//! - Grid fields are stored in row-major `(i_1, i_2, i_3)` order with spin as the leading axis.
+//! - Grid fields are stored in row-major `(i_1, i_2, i_3)` order with spin as the leading axis;
+//!   at the `pencil-fft` boundary they are passed in reversed column-major order
+//!   `(N_3, N_2, N_1, n_spin)` without reordering the field axes (`data-structures.md` §3).
 //! - [`GridPartition`] is a local rank-count-only pencil decomposition stand-in using the floor
 //!   rule `floor(N * c / P)..floor(N * (c + 1) / P)` so `SelfComm` and `SimComm`
 //!   work without MPI.
@@ -21,6 +24,7 @@ pub mod field;
 pub mod matrix_elements;
 pub mod partition;
 pub mod plans;
+pub mod poisson;
 pub mod spec;
 pub mod spheres;
 pub mod xc;
@@ -45,6 +49,10 @@ pub use matrix_elements::{
 };
 pub use partition::{GridPartition, balanced_process_grid, floor_partition_range};
 pub use plans::{HaloBuffer, HaloPlan, SpherePlan};
+pub use poisson::{
+    CoulombCutoff, LocalPoissonSolver, PoissonConfig, PoissonSolution, PoissonSolver,
+    coulomb_kernel, hartree_energy_recip,
+};
 pub use spec::{
     DEFAULT_ENERGY_CUTOFF_RY, GridSpec, is_smooth_2357, nearest_smooth_2357,
     smallest_smooth_2357_at_least,
