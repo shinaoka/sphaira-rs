@@ -327,3 +327,32 @@ fn opencore_down_empty_atom_and_origin_translation_invariance() {
         "pcc origin translation residual = {max_pcc_shift_diff}"
     );
 }
+
+#[test]
+fn atomic_density_is_normalized_by_the_plain_sum_over_all_table_points() {
+    // `neutral-atom.md` §1.2: the constant is fixed by 4π Δ Σ r_i^3 n(r_i) with no cut at r_c,
+    // so at a table point inside r_c the density is exactly the raw value times that constant.
+    let data = dft_data_dir();
+    let c = SpeciesData::from_files(
+        "C5.0-s1p1",
+        false,
+        &data.join("PAO"),
+        &data.join("VPS/C_PBE19.vps"),
+    )
+    .unwrap();
+    let tables = SpeciesGridTables::from_species(&c).unwrap();
+    let raw = c.pao().valence_density.as_ref().unwrap();
+    let grid = *raw.grid();
+    let plain_sum: f64 = (0..grid.len())
+        .map(|i| grid.r(i).powi(3) * raw.values()[i])
+        .sum();
+    let scale = c.valence_charge() / (4.0 * PI * grid.dx() * plain_sum);
+
+    let max_err = max_finite_residual(
+        (0..grid.len())
+            .filter(|&i| grid.r(i) < c.cutoff_radius())
+            .map(|i| (tables.eval_atomic_density(grid.r(i)) - scale * raw.values()[i]).abs()),
+    );
+    assert!(max_err < 1e-14, "max|n^a - scale * raw| = {max_err:.3e}");
+    assert_eq!(tables.eval_atomic_density(c.cutoff_radius()), 0.0);
+}
