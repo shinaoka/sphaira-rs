@@ -14,10 +14,12 @@ publish = false
 
 [workspace.dependencies]
 thiserror = "2"
-num-complex = { version = "0.4", features = ["bytemuck"] }
+# Distributed FFT (data-structures §3, §7). Not on crates.io: pinned to the revision tagged `T0`.
+# No default features: `pencil-fft` alone is MPI-free; `pencil-array` compiles only with `system`,
+# so it may be enabled only behind an `mpi` feature.
+pencil-array = { git = "https://github.com/tensor4all/pencil-rs", rev = "26c11b0275b19c76314bd4e845537907de28d997", default-features = false }
 pencil-fft = { git = "https://github.com/tensor4all/pencil-rs", rev = "26c11b0275b19c76314bd4e845537907de28d997", default-features = false }
-# Same rev as `pencil-fft`. Needs MPI; only behind `sphaira-grid/mpi-partition-test`.
-pencil-array = { git = "https://github.com/tensor4all/pencil-rs", rev = "26c11b0275b19c76314bd4e845537907de28d997", default-features = false, features = ["system"] }
+num-complex = { version = "0.4", features = ["bytemuck"] }
 tenferro-cpu = { version = "0.13.0", default-features = false, features = ["dtype-f64"] }
 tenferro-einsum = { version = "0.13.0", default-features = false, features = ["dtype-f64"] }
 tenferro-tensor = "0.13.0"

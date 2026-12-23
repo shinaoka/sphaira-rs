@@ -8,8 +8,8 @@
 //!   at the `pencil-fft` boundary they are passed in reversed column-major order
 //!   `(N_3, N_2, N_1, n_spin)` with zero buffer conversion (`data-structures.md` §3).
 //! - [`GridPartition`] is a local rank-count-only pencil decomposition stand-in using the floor
-//!   rule `floor(N * c / P)..floor(N * (c + 1) / P)` (waiting on `tensor4all/pencil-rs#238`) so
-//!   `SelfComm` and `SimComm` work without MPI.
+//!   rule `floor(N * c / P)..floor(N * (c + 1) / P)` so `SelfComm` and `SimComm`
+//!   work without MPI.
 //!
 //! Units are Hartree atomic units (bohr for lengths, Hartree for potentials, Rydberg where
 //! explicitly noted for `scf.energycutoff`).

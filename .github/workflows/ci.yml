@@ -16,28 +16,15 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --profile ci -- -D warnings
       - run: cargo test --workspace --profile ci
-  # MpiComm over rsmpi-rt (feature `mpi`): the runtime-loaded backend reads `MPI_RT_LIB`,
-  # an MPIwrapper library built here against the runner's Open MPI (issue #9).
+  # MpiComm over rsmpi-rt on the system Open MPI (feature `mpi`); bindgen needs libclang (issue #27).
   mpi:
     runs-on: ubuntu-24.04
-    env:
-      MPIWRAPPER_TAG: v2.11.0
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends openmpi-bin libopenmpi-dev gfortran cmake
-      - name: Build MPIwrapper
-        run: |
-          git clone --depth 1 --branch "$MPIWRAPPER_TAG" https://github.com/eschnett/MPIwrapper "$RUNNER_TEMP/MPIwrapper"
-          cmake -S "$RUNNER_TEMP/MPIwrapper" -B "$RUNNER_TEMP/mpiwrapper-build" \
-            -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$RUNNER_TEMP/mpiwrapper" -DMPIEXEC_EXECUTABLE="$(command -v mpiexec)"
-          cmake --build "$RUNNER_TEMP/mpiwrapper-build" --parallel
-          cmake --install "$RUNNER_TEMP/mpiwrapper-build"
-          lib="$(find "$RUNNER_TEMP/mpiwrapper" -name 'libmpiwrapper.so' | head -n 1)"
-          test -n "$lib"
-          echo "MPI_RT_LIB=$lib" >> "$GITHUB_ENV"
-      # `floor_partition_range` against `pencil_array::partition_range` (system MPI headers).
-      - run: cargo test -p sphaira-grid --features mpi-partition-test --test partition_pencil_array --profile ci
-      - run: cargo build -p sphaira-comm --features mpi --example mpi_check --profile ci
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends openmpi-bin libopenmpi-dev libclang-dev
+      - run: cargo build -p sphaira-comm --features mpi --examples --profile ci
       - run: mpirun --oversubscribe -n 2 target/ci/examples/mpi_check
       - run: mpirun --oversubscribe -n 3 target/ci/examples/mpi_check
+      - run: mpirun --oversubscribe -n 2 target/ci/examples/pencil_topology
+      - run: mpirun --oversubscribe -n 3 target/ci/examples/pencil_topology

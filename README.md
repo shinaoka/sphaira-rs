@@ -16,8 +16,7 @@ Early development; no self-consistent calculation runs yet. The plan is tracked 
 - `sphaira-structure`, `sphaira-blocks`: structure, pair graph, k-point mesh, partitions, distributed block matrices.
 - `sphaira-twocenter`: `S`, `T`, `V_NL`, `V_NA` (projector expansion), `H0` and the screened pair energies
   `Ucore`, `UH0`.
-- `sphaira-grid`: grid specification, partition, fields, atom spheres, communication plans, constant fields, and
-  local Poisson solver (`pencil-fft` without MPI).
+- `sphaira-grid`: grid specification, partition, fields, atom spheres, communication plans and constant fields.
 - `sphaira-scf`, `sphaira-cli`: placeholders.
 
 The fixture tests of `sphaira-twocenter` compare H2, methane and diamond (Ndia2) with the reference output at `1e-7`
@@ -52,16 +51,15 @@ stand-ins carried until the upstream routine is available:
 
 - `sphaira_atomdata::spherical_bessel_j` (`crates/sphaira-atomdata/src/bessel/mod.rs`) — waiting on
   [tensor4all/tenferro-sci-rs#13](https://github.com/tensor4all/tenferro-sci-rs/issues/13) (`spherical_jn`).
-- `sphaira_grid::GridPartition` and `sphaira_grid::floor_partition_range` (`crates/sphaira-grid/src/partition/mod.rs`) —
-  rank-count-only pencil decomposition using `floor(N*c/P)..floor(N*(c+1)/P)` so `SelfComm` and `SimComm` work without
-  MPI, waiting on [tensor4all/pencil-rs#238](https://github.com/tensor4all/pencil-rs/issues/238) (`pencil-array` still
-  requires MPI at `pencil-rs` rev `26c11b0`; its `partition_range` uses the identical floor formula, compared by
-  `crates/sphaira-grid/tests/partition_pencil_array.rs` with `--features mpi-partition-test`, which needs system MPI and
-  runs in the CI `mpi` job). The layout
-  question is settled: `LocalPoissonSolver` reads the row-major `(n_spin, N_1, N_2, N_3)` field buffer as the reversed
-  column-major order `(N_3, N_2, N_1, n_spin)` of `pencil-fft` (`data-structures.md` §3), with no transpose or
-  reordering. This is not zero-copy end to end: the forward transform writes real values into separate complex storage,
-  and `inverse_fft` clones the reciprocal data as scratch.
+
+## Grid partition and pencil-rs
+
+`sphaira_grid::GridPartition` and `sphaira_grid::floor_partition_range` are a local rank-count-only pencil
+decomposition using `floor(N*c/P)..floor(N*(c+1)/P)`, so `SelfComm` and `SimComm` work without MPI. `pencil-fft` and
+`pencil-array` are pinned git dependencies ([sphaira-rs#27](https://github.com/shinaoka/sphaira-rs/issues/27)), but
+`pencil-array`, which holds the pencil geometry, compiles only with a system MPI. Grid fields are row-major
+`(i1, i2, i3)` with spin leading; the spatial axes are handed to the column-major pencil-rs in reversed order
+(data-structures §3 at book commit `34c1c3c`).
 
 ## License
 
