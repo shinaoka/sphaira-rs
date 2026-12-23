@@ -32,7 +32,7 @@ use tenferro_einsum::EinsumOps;
 use tenferro_tensor::Tensor;
 
 use crate::error::GridError;
-use crate::field::RealField;
+use crate::field::{RealField, check_comm};
 use crate::plans::SpherePlan;
 use crate::spheres::{AtomSpheres, eval_species_orbitals_at};
 
@@ -52,6 +52,30 @@ mod tests;
 ///
 /// * [`GridError::BufferLengthMismatch`] if any slice length disagrees with `(n_i, n_j, n_pts)`.
 /// * [`GridError::Contraction`] if `tenferro-einsum` reports an error.
+///
+/// # Examples
+///
+/// ```
+/// use sphaira_grid::{density_pair_add_into, matrix_element_pair_into};
+///
+/// // 2 row orbitals, 2 column orbitals, 3 active grid points, voxel volume ΔV = 0.25.
+/// let phi_i = [1.0, -0.5, 0.25, 0.75, -0.4, 0.6];
+/// let phi_j = [0.3, 0.8, -0.6, 0.2, 0.5, -0.9];
+/// let rho = [0.4, -0.1, -0.1, 0.7]; // column-major 2x2
+/// let pot = [1.2, -0.8, 0.5];
+/// let dv = 0.25;
+///
+/// let mut n_pts_val = [0.0; 3];
+/// density_pair_add_into(2, 2, 3, &phi_i, &phi_j, &rho, &mut n_pts_val).unwrap();
+///
+/// let mut h_blk = [0.0; 4];
+/// matrix_element_pair_into(2, 2, 3, &phi_i, &phi_j, &pot, dv, &mut h_blk).unwrap();
+///
+/// // Exact discrete adjointness: Tr(ρ H_blk) == ΔV Σ n_q V_q.
+/// let tr_rho_h: f64 = rho.iter().zip(&h_blk).map(|(a, b)| a * b).sum();
+/// let grid_ip: f64 = dv * n_pts_val.iter().zip(&pot).map(|(a, b)| a * b).sum::<f64>();
+/// assert!((tr_rho_h - grid_ip).abs() < 1e-14);
+/// ```
 pub fn density_pair_add_into(
     n_i: usize,
     n_j: usize,
@@ -202,7 +226,8 @@ pub fn eval_density_on_spheres_into(
                     let rho_blk = rho.local_block(Spin::new(s), local_pair_idx);
                     let contrib =
                         eval_pair_density_contrib(&mut engine, n_i, n_j, phi_t, phi_t, rho_blk)?;
-                    let dst = &mut out[s * n_total_pts + atom_start..s * n_total_pts + atom_start + n_pts_i];
+                    let dst = &mut out
+                        [s * n_total_pts + atom_start..s * n_total_pts + atom_start + n_pts_i];
                     for (d, &v) in dst.iter_mut().zip(&contrib) {
                         *d += v;
                     }
@@ -261,8 +286,8 @@ pub fn eval_density_on_spheres_into(
                             &phi_j_t,
                             rho_blk,
                         )?;
-                        let spin_dst = &mut out[s * n_total_pts + atom_start
-                            ..s * n_total_pts + atom_start + n_pts_i];
+                        let spin_dst = &mut out
+                            [s * n_total_pts + atom_start..s * n_total_pts + atom_start + n_pts_i];
                         for (&pt, &v) in active_pts.iter().zip(&contrib) {
                             spin_dst[pt] += v;
                         }
@@ -328,6 +353,7 @@ pub fn build_electron_density_into<C: Comm>(
     rho: &BlockMatrix<f64>,
     out: &mut RealField,
 ) -> Result<(), GridError> {
+    check_comm(comm, plan.rank(), plan.grid_partition().n_ranks())?;
     validate_driver_plan(spheres, plan)?;
     if out.n_spin() != rho.n_spin() {
         return Err(GridError::GridMismatch {
@@ -338,7 +364,7 @@ pub fn build_electron_density_into<C: Comm>(
             ),
         });
     }
-    if out.spec().divisions() != spheres.spec().divisions()
+    if out.spec() != spheres.spec()
         || out.partition() != plan.grid_partition()
         || out.rank() != plan.rank()
     {
@@ -369,22 +395,22 @@ fn eval_pair_density_contrib(
     phi_j_t: &Tensor,
     rho_block: &[f64],
 ) -> Result<Vec<f64>, GridError> {
-    let rho_t =
-        Tensor::from_vec_col_major(vec![n_i, n_j], rho_block.to_vec()).map_err(|e| {
-            GridError::Contraction {
-                detail: format!("failed to build rho block tensor [{n_i}, {n_j}]: {e}"),
-            }
-        })?;
+    let rho_t = Tensor::from_vec_col_major(vec![n_i, n_j], rho_block.to_vec()).map_err(|e| {
+        GridError::Contraction {
+            detail: format!("failed to build rho block tensor [{n_i}, {n_j}]: {e}"),
+        }
+    })?;
     let w = [&rho_t, phi_j_t]
         .einsum("ij,jm->im", engine)
         .map_err(|e| GridError::Contraction {
             detail: format!("einsum ij,jm->im failed for [{n_i}, {n_j}]: {e}"),
         })?;
-    let contrib_t = [phi_i_t, &w]
-        .einsum("im,im->m", engine)
-        .map_err(|e| GridError::Contraction {
-            detail: format!("einsum im,im->m failed for [{n_i}, n_active]: {e}"),
-        })?;
+    let contrib_t =
+        [phi_i_t, &w]
+            .einsum("im,im->m", engine)
+            .map_err(|e| GridError::Contraction {
+                detail: format!("einsum im,im->m failed for [{n_i}, n_active]: {e}"),
+            })?;
     let slice = contrib_t
         .as_slice::<f64>()
         .map_err(|e| GridError::Contraction {

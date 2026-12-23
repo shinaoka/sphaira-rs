@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use sphaira_atomdata::SpeciesData;
 use sphaira_blocks::{BlockMatrix, col_major_index};
-use sphaira_comm::{AtomId, Cell, Comm, SelfComm, SimComm, SpeciesId, Spin};
+use sphaira_comm::{AtomId, Comm, SelfComm, SimComm, SpeciesId, Spin};
 use sphaira_structure::{AtomPartition, OrbitalLayout, PairGraph, Structure};
 
 use crate::density::{
@@ -163,14 +163,9 @@ fn density_rank_independence_and_bitwise_repeatability() {
 
     // Deterministic Hermitian spin-polarized ρ (different up/down channels).
     let make_rho = |part: Arc<AtomPartition>, rank: usize| -> BlockMatrix<f64> {
-        let mut rho = BlockMatrix::<f64>::zeros(
-            Arc::clone(&graph),
-            Arc::clone(&layout),
-            part,
-            rank,
-            2,
-        )
-        .unwrap();
+        let mut rho =
+            BlockMatrix::<f64>::zeros(Arc::clone(&graph), Arc::clone(&layout), part, rank, 2)
+                .unwrap();
         for (li, &p) in rho.local_pairs().to_vec().iter().enumerate() {
             let pt = graph.pair_transpose(p);
             let (n_i, n_j) = rho.block_shape(p);
@@ -212,8 +207,7 @@ fn density_rank_independence_and_bitwise_repeatability() {
             let plan = SpherePlan::build(comm, Arc::clone(&gpart), &spheres).unwrap();
             let rho = make_rho(atom_part, rank);
 
-            let field1 =
-                build_electron_density(comm, &s, &species, &spheres, &plan, &rho).unwrap();
+            let field1 = build_electron_density(comm, &s, &species, &spheres, &plan, &rho).unwrap();
             // Bitwise repeatability for the same P, and `*_into` overwrites non-zero prior data.
             let mut field2 =
                 RealField::zeros(Arc::clone(&spec), Arc::clone(&gpart), rank, 2).unwrap();

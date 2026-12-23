@@ -136,9 +136,8 @@ fn exact_adjoint_identity_for_random_potential_and_both_precisions() {
                         let (n_i, n_j) = rho.block_shape(p);
                         for spin_idx in 0..n_spin {
                             let blk = rho.local_block_mut(Spin::new(spin_idx), li);
-                            for k in 0..(n_i * n_j) {
-                                blk[k] = ((p.index() * 31 + k * 7 + spin_idx * 13 + 1) as f64)
-                                    .cos()
+                            for (k, slot) in blk.iter_mut().enumerate().take(n_i * n_j) {
+                                *slot = ((p.index() * 31 + k * 7 + spin_idx * 13 + 1) as f64).cos()
                                     * 0.25;
                             }
                         }
@@ -285,14 +284,13 @@ fn matrix_elements_rank_independence_bitwise_repeatability_and_add_into() {
         for spin_idx in 0..2 {
             let s_ch = Spin::new(spin_idx);
             let mut max_err = 0.0f64;
-            for (&a, &b) in ref_p1
-                .spin_values(s_ch)
-                .iter()
-                .zip(got.spin_values(s_ch))
-            {
+            for (&a, &b) in ref_p1.spin_values(s_ch).iter().zip(got.spin_values(s_ch)) {
                 max_err = max_err.max((a - b).abs());
             }
-            assert!(max_err < 1e-14, "P={p_ranks} spin={spin_idx}: max_err={max_err:.3e}");
+            assert!(
+                max_err < 1e-14,
+                "P={p_ranks} spin={spin_idx}: max_err={max_err:.3e}"
+            );
         }
     }
 }

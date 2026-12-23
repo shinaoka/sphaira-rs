@@ -30,7 +30,7 @@ use tenferro_tensor::Tensor;
 
 use crate::density::{validate_block_sphere_inputs, validate_driver_plan};
 use crate::error::GridError;
-use crate::field::RealField;
+use crate::field::{RealField, check_comm};
 use crate::plans::SpherePlan;
 use crate::spheres::{AtomSpheres, eval_species_orbitals_at};
 
@@ -51,6 +51,21 @@ mod tests;
 ///
 /// * [`GridError::BufferLengthMismatch`] if any slice length disagrees with `(n_i, n_j, n_pts)`.
 /// * [`GridError::Contraction`] if `tenferro-einsum` reports an error.
+///
+/// # Examples
+///
+/// ```
+/// use sphaira_grid::matrix_element_pair_into;
+///
+/// // Constant potential c = 3.0 on 2 grid points with ΔV = 0.5 scales the discrete overlap.
+/// let phi_i = [1.0, 2.0];
+/// let phi_j = [0.5, -1.0];
+/// let pot = [3.0, 3.0];
+/// let mut out = [0.0];
+/// matrix_element_pair_into(1, 1, 2, &phi_i, &phi_j, &pot, 0.5, &mut out).unwrap();
+/// // 0.5 * (1.0 * 3.0 * 0.5 + 2.0 * 3.0 * (-1.0)) = 0.5 * (1.5 - 6.0) = -2.25
+/// assert!((out[0] - (-2.25)).abs() < 1e-14);
+/// ```
 #[allow(clippy::too_many_arguments)]
 // INVARIANT: pure single-pair kernel with explicit dimensions and slices (`data-structures.md` §9).
 pub fn matrix_element_pair_into(
@@ -384,7 +399,13 @@ pub fn build_grid_matrix_elements_add_into<C: Comm>(
     potential: &RealField,
     out: &mut BlockMatrix<f64>,
 ) -> Result<(), GridError> {
+    check_comm(comm, plan.rank(), plan.grid_partition().n_ranks())?;
     validate_driver_plan(spheres, plan)?;
+    if potential.spec() != spheres.spec() {
+        return Err(GridError::GridMismatch {
+            detail: "potential RealField GridSpec does not match AtomSpheres GridSpec".to_string(),
+        });
+    }
     if potential.n_spin() != out.n_spin() {
         return Err(GridError::GridMismatch {
             detail: format!(
@@ -422,10 +443,8 @@ fn eval_pair_matrix_element(
         .map_err(|e| GridError::Contraction {
             detail: format!("einsum im,jm->ij failed for [{n_i}, {n_active}]: {e}"),
         })?;
-    let slice = out
-        .as_slice::<f64>()
-        .map_err(|e| GridError::Contraction {
-            detail: format!("failed to read f64 slice from matrix-element einsum output: {e}"),
-        })?;
+    let slice = out.as_slice::<f64>().map_err(|e| GridError::Contraction {
+        detail: format!("failed to read f64 slice from matrix-element einsum output: {e}"),
+    })?;
     Ok(slice.to_vec())
 }
