@@ -107,8 +107,9 @@ impl BesselParams {
 
 /// A radial function in wave-number space on `k_j = j dk`, `j = 0..N_K`.
 ///
-/// `eval` interpolates with 4-point Lagrange (cubic) interpolation and returns 0 beyond the last
-/// stored point (`two-center-overlap-kinetic.md`, "Outside storage").
+/// `eval` applies the rule of `neutral-atom.md` §1.5 (iii) in `k` (parabola slopes, the second
+/// interval's cubic extrapolated into the first) and returns 0 beyond the last stored point
+/// (`two-center-overlap-kinetic.md`, "Outside storage").
 #[derive(Clone, Debug, PartialEq)]
 pub struct WaveNumberTable {
     l: usize,
@@ -132,23 +133,34 @@ impl WaveNumberTable {
         &self.values
     }
 
-    /// `R~(k)` by cubic interpolation; 0 for `k` beyond the last point; NaN for negative `k`.
+    /// `R~(k)` by the cubic Hermite rule of `neutral-atom.md` §1.5 (iii); 0 for `k` beyond the
+    /// last point; NaN for negative `k`.
     pub fn eval(&self, k: f64) -> f64 {
         if k < 0.0 || k.is_nan() {
             return f64::NAN;
         }
-        let n = self.values.len();
+        let v = &self.values;
+        let n = v.len();
         let s = k / self.dk;
         if s > (n - 1) as f64 {
             return 0.0;
         }
-        // INVARIANT: n >= 4 is enforced by the constructors, so the 4-point stencil fits.
-        let i = (s.floor() as usize).clamp(1, n - 3) - 1;
-        let t = s - i as f64; // in [0, 3]; the interval of interest is [1, 2]
-        let v = &self.values[i..i + 4];
-        let (a, b, c, d) = (t, t - 1.0, t - 2.0, t - 3.0);
-        -b * c * d / 6.0 * v[0] + a * c * d / 2.0 * v[1] - a * b * d / 2.0 * v[2]
-            + a * b * c / 6.0 * v[3]
+        // INVARIANT: n >= 4 is enforced by the constructors. The first interval uses the cubic
+        // of the second (`t < 0`), so `1 <= i <= n - 2`.
+        let i = (s.floor() as usize).clamp(1, n - 2);
+        let t = s - i as f64;
+        let m0 = 0.5 * (v[i + 1] - v[i - 1]);
+        let m1 = if i + 2 < n {
+            0.5 * (v[i + 2] - v[i])
+        } else {
+            0.5 * (3.0 * v[n - 1] - 4.0 * v[n - 2] + v[n - 3])
+        };
+        let t2 = t * t;
+        let t3 = t2 * t;
+        (2.0 * t3 - 3.0 * t2 + 1.0) * v[i]
+            + (t3 - 2.0 * t2 + t) * m0
+            + (-2.0 * t3 + 3.0 * t2) * v[i + 1]
+            + (t3 - t2) * m1
     }
 
     /// Back transform `R(r) = (2/pi) int dk k^2 j_l(kr) R~(k)` at the given radii, by the

@@ -9,7 +9,24 @@ sphaira-rs is **not** OpenMX and not an official successor of OpenMX. It is impl
 
 ## Status
 
-Planning. No code yet. The plan is tracked in the issues.
+Early development; no self-consistent calculation runs yet. The plan is tracked in the issues (`#1`). What exists:
+
+- `sphaira-comm`: the `Comm` trait with `SelfComm`, `SimComm` (ranks as threads) and `MpiComm` (feature `mpi`).
+- `sphaira-atomdata`: PAO and VPS readers, radial tables, spherical Bessel transforms, real spherical harmonics.
+- `sphaira-structure`, `sphaira-blocks`: structure, pair graph, k-point mesh, partitions, distributed block matrices.
+- `sphaira-twocenter`: `S`, `T`, `V_NL`, `V_NA` (projector expansion), `H0` and the screened pair energies
+  `Ucore`, `UH0`.
+- `sphaira-grid`: grid specification, partition, fields, atom spheres, communication plans and constant fields.
+- `sphaira-scf`, `sphaira-cli`: placeholders.
+
+The fixture tests of `sphaira-twocenter` compare H2, methane and diamond (Ndia2) with the reference output at `1e-7`
+Ha (`UH0` of diamond at `5e-7` Ha). The fixtures repository is private, so public CI skips them; run them with
+
+```
+SPHAIRA_REQUIRE_FIXTURES=1 cargo test -p sphaira-twocenter --test m0_fixtures -- --nocapture
+```
+
+with `sphaira-fixtures` checked out next to this repository (or `SPHAIRA_FIXTURES_DIR` set).
 
 First goal: a self-consistent field (SCF) calculation (Cluster and Band, non-spin-polarized and collinear spin,
 LDA and GGA-PBE) whose total energy agrees with the reference implementation on small systems.
@@ -36,10 +53,8 @@ yet). Local stand-ins carried until the upstream routine is available:
 - `sphaira_grid::GridPartition` and `sphaira_grid::floor_partition_range` (`crates/sphaira-grid/src/partition/mod.rs`) —
   rank-count-only pencil decomposition using `floor(N*c/P)..floor(N*(c+1)/P)` so `SelfComm` and `SimComm` work without
   MPI, waiting on [tensor4all/pencil-rs#238](https://github.com/tensor4all/pencil-rs/issues/238) (0.1.0 release and an
-  MPI-free geometry/pencil API). Note: `SPEC_VERSION` (`9a63152`) specifies row-major `(i1, i2, i3)` grid fields with
-  spin as the leading axis, whereas `pencil-rs` currently enforces a column-major contract with trailing extra axes;
-  this layout divergence is escalated as a book item, and any conversion for `pencil-fft` will be an explicit named
-  buffer conversion when Poisson arrives.
+  MPI-free geometry/pencil API). The book (`data-structures.md` §3) hands the row-major spatial axes to pencil-rs in
+  reversed order, so no buffer conversion will be needed when Poisson arrives.
 - `sphaira_grid::LebedevRule` (`crates/sphaira-grid/src/xc/lebedev.rs`) — octahedral-orbit Lebedev angular quadrature
   rules (`N = 50, 110, 194, 302, 434, 590`) for the atomic-density XC correction, waiting on upstream `lebedev_rule`
   in `tenferro-sci-rs` ([tensor4all/tenferro-sci-rs#101](https://github.com/tensor4all/tenferro-sci-rs/issues/101)).

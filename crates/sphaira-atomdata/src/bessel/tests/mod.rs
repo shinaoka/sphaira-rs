@@ -1,7 +1,8 @@
 use std::f64::consts::PI;
 
 use crate::{
-    BesselParams, InnerBehavior, LogGrid, RadialTable, radial_to_wavenumber, spherical_bessel_j,
+    BesselParams, InnerBehavior, LogGrid, RadialTable, WaveNumberTable, radial_to_wavenumber,
+    spherical_bessel_j,
 };
 
 /// Table of `r^l exp(-a r^2)` on a log grid.
@@ -87,7 +88,11 @@ fn interpolation_in_k() {
     let w = radial_to_wavenumber(&t, 0, 9.0, &p);
     for &k in &[0.0, 0.123, 1.7, 3.3333, 9.9] {
         let err = (w.eval(k) - analytic(0, 1.0, k)).abs();
-        assert!(err < 2e-6, "k={k}: {err:e}");
+        // Parabola slopes (`neutral-atom.md` §1.5 (iii)) give an O(dk^3) error: at most 7.6e-7
+        // here. `k = 0` lies in the first interval, where the second interval's cubic is
+        // extrapolated (4.9e-5); such points carry the weight `k^2` in every wavenumber integral.
+        let tol = if k < w.dk() { 1e-4 } else { 2e-6 };
+        assert!(err < tol, "k={k}: {err:e}");
     }
     assert_eq!(w.eval(p.k_max() * 1.5), 0.0);
     assert!(w.eval(-1.0).is_nan());
@@ -125,4 +130,20 @@ fn default_parameters_follow_the_book() {
         (3600.0, 900, 900)
     );
     assert_eq!(p.k_max(), 60.0);
+}
+
+#[test]
+fn wave_number_interpolation_is_exact_for_a_quadratic() {
+    // `neutral-atom.md` §1.5 (iii) applied in k: first interval, interior and last interval.
+    let f = |k: f64| 1.0 - k + 0.5 * k * k;
+    let dk = 0.5;
+    let t = WaveNumberTable {
+        l: 0,
+        dk,
+        values: (0..6).map(|j| f(dk * j as f64)).collect(),
+    };
+    for k in [0.0, 1e-6, 0.3, 0.75, 1.6, 2.2, 2.5] {
+        assert!((t.eval(k) - f(k)).abs() < 1e-13, "k={k}");
+    }
+    assert_eq!(t.eval(2.5001), 0.0);
 }

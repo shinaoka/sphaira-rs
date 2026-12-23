@@ -6,7 +6,8 @@ use std::f64::consts::PI;
 use std::sync::Arc;
 
 use sphaira_atomdata::{
-    DEFAULT_BUFFER_L, InnerBehavior, RadialTable, SpeciesData, real_ylm_into, spherical_bessel_j,
+    BesselParams, DEFAULT_BUFFER_L, InnerBehavior, Interpolation, LogGrid, OuterBehavior,
+    RadialTable, SpeciesData, real_ylm_into, spherical_bessel_j,
 };
 use sphaira_blocks::{BlockMatrix, col_major_index};
 use sphaira_comm::{Cell, PairId, Spin};
@@ -28,8 +29,12 @@ mod tests;
 pub const DEFAULT_VNA_N_RAD: usize = 12;
 
 /// Default Gauss–Legendre quadrature order for `V_NA` radial and wavenumber integrals
-/// (`neutral-atom.md` §1.4, §3.3, §8).
+/// (`neutral-atom.md` §1.4, §1.5 (iv), §3.3, §8).
 pub const DEFAULT_VNA_GL_POINTS: usize = 300;
+
+/// Gauss–Legendre points of each of the two integrals of the atomic Hartree potential
+/// (`neutral-atom.md` §1.5 (ii)).
+pub const HARTREE_GL_POINTS: usize = 1500;
 
 /// Default threshold below which `|c_{lζ}|` projector terms are discarded (`neutral-atom.md` §3.3, §8).
 pub const DEFAULT_VNA_C_THRESHOLD: f64 = 1e-15;
@@ -73,7 +78,8 @@ pub struct AtomicElectrostatics {
     pub cutoff_radius: f64,
     /// Asymptotic correction factor `s_I = -V_loc(r_*) / V_H^a(r_*)` (`1.0` for empty atoms).
     pub asymptotic_scale: f64,
-    /// Renormalized atomic valence density `n^a_I(r)` (bohr^-3), `None` for empty atoms.
+    /// Renormalized atomic valence density `n^a_I(r)` (bohr^-3), not cut at `r_c`, `None` for
+    /// empty atoms.
     pub renorm_density: Option<RadialTable>,
     /// Atomic Hartree potential `s_I V^a_{H,I}(r)` on the VPS grid, `None` for empty atoms.
     pub atomic_hartree: Option<RadialTable>,
@@ -84,7 +90,7 @@ pub struct AtomicElectrostatics {
 
 impl AtomicElectrostatics {
     /// Builds `n^a`, `V^a_H` (with asymptotic correction), and `V^{na}` for `species`
-    /// (`neutral-atom.md` §1.1–1.3).
+    /// (`neutral-atom.md` §1.1–1.3, with the quadrature and interpolation of §1.5 (i)–(iii)).
     ///
     /// # Errors
     ///
@@ -108,9 +114,9 @@ impl AtomicElectrostatics {
             }
         };
 
-        // 1. Renormalize n^a(r) so 4π ∫_0^{r_c} r^2 n^a(r) dr = Z_v (`neutral-atom.md` §1.2), using
-        // the same GL3 log-grid quadrature and cutoff as `atomic_hartree_on_log_grid`.
-        let q_raw = integrate_4pi_r2_on_log_grid(&raw_density.clone().with_cutoff(r_c));
+        // 1. Renormalize n^a so that the plain sum 4π Δ Σ r_i^3 n(r_i) over all table points
+        // equals Z_v (`neutral-atom.md` §1.2).
+        let q_raw = plain_sum_4pi_r2(raw_density);
         if !q_raw.is_finite() || q_raw <= 0.0 {
             return Err(TwoCenterError::InvalidParameter {
                 detail: format!("atomic valence density integral is non-positive ({q_raw})"),
@@ -118,26 +124,20 @@ impl AtomicElectrostatics {
         }
         let scale_n = z_v / q_raw;
         let renorm_vals: Vec<f64> = raw_density.values().iter().map(|&v| v * scale_n).collect();
-        let renorm_density =
-            RadialTable::new(*raw_density.grid(), renorm_vals, InnerBehavior::Constant)?
-                .with_cutoff(r_c);
+        let renorm_density = RadialTable::new(
+            *raw_density.grid(),
+            renorm_vals,
+            InnerBehavior::EvenQuadratic,
+        )?
+        .with_outer(OuterBehavior::Constant)
+        .with_interpolation(Interpolation::CubicInLnR);
 
-        // 2. Compute V^a_H(r) on the PAO grid, then evaluate on the VPS grid (`neutral-atom.md` §1.1).
-        let vh_on_pao = atomic_hartree_on_log_grid(&renorm_density, z_v)?;
-
+        // 2. V^a_H at every point of the VPS grid (`neutral-atom.md` §1.3 step 1, §1.5 (ii)).
         let vps_loc = &species.vps().local_potential;
         let vps_grid = *vps_loc.grid();
         let n_vps = vps_grid.len();
-        let mut vh_vps_vals = Vec::with_capacity(n_vps);
-        for i in 0..n_vps {
-            let r = vps_grid.r(i);
-            let vh = if r >= r_c || r > vh_on_pao.grid().r_last() {
-                z_v / r
-            } else {
-                vh_on_pao.eval(r)
-            };
-            vh_vps_vals.push(vh);
-        }
+        let radii: Vec<f64> = (0..n_vps).map(|i| vps_grid.r(i)).collect();
+        let mut vh_vps_vals = atomic_hartree_at(&renorm_density, &radii)?;
 
         // 3. Asymptotic correction s_I = -V_loc(r_*) / V^a_H(r_*) at VPS point closest to r_c (§1.3).
         let mut best_idx = 0usize;
@@ -160,7 +160,8 @@ impl AtomicElectrostatics {
             *v *= s_i;
         }
         let atomic_hartree =
-            RadialTable::new(vps_grid, vh_vps_vals.clone(), InnerBehavior::EvenQuadratic)?;
+            RadialTable::new(vps_grid, vh_vps_vals.clone(), InnerBehavior::EvenQuadratic)?
+                .with_interpolation(Interpolation::CubicInLnR);
 
         // 4. Smooth Fermi-type truncation V^{na}_I(r) (`neutral-atom.md` §1.3 step 3).
         let mut vna_vals = Vec::with_capacity(n_vps);
@@ -202,7 +203,8 @@ impl AtomicElectrostatics {
         }
     }
 
-    /// Evaluates the renormalized atomic density `n^a(r)` (`0` outside `r_c`).
+    /// Evaluates the renormalized atomic density `n^a(r)` (not cut at `r_c`; beyond the table
+    /// it keeps the last value, `neutral-atom.md` §1.5 (i)).
     pub fn eval_density(&self, r: f64) -> f64 {
         match self.renorm_density.as_ref() {
             None => 0.0,
@@ -211,96 +213,54 @@ impl AtomicElectrostatics {
     }
 }
 
-/// High-order 3-point Gauss–Legendre integral `4π ∫_0^∞ r^2 f(r) dr` on the log grid of `table`.
-fn integrate_4pi_r2_on_log_grid(table: &RadialTable) -> f64 {
-    const GL3_X: [f64; 3] = [-0.774_596_669_241_483_4, 0.0, 0.774_596_669_241_483_4];
-    const GL3_W: [f64; 3] = [
-        0.555_555_555_555_555_6,
-        0.888_888_888_888_888_8,
-        0.555_555_555_555_555_6,
-    ];
-    let grid = *table.grid();
-    let n = grid.len();
-    let half_dx = 0.5 * grid.dx();
-    let r0 = grid.r(0);
-    let mut sum = r0.powi(3) * table.eval(r0) / 3.0;
-    for i in 0..(n - 1) {
-        let mid_x = grid.x(i) + half_dx;
-        for q in 0..3 {
-            let r = (mid_x + half_dx * GL3_X[q]).exp();
-            sum += half_dx * GL3_W[q] * r * r * r * table.eval(r);
-        }
-    }
-    4.0 * PI * sum
+/// `4π Δ Σ_i r_i^3 f(r_i)` over all points of the log grid, with no reduced end weights and no
+/// cut (`neutral-atom.md` §1.2).
+fn plain_sum_4pi_r2(table: &RadialTable) -> f64 {
+    let grid = table.grid();
+    let sum: f64 = table
+        .values()
+        .iter()
+        .enumerate()
+        .map(|(i, &v)| grid.r(i).powi(3) * v)
+        .sum();
+    4.0 * PI * grid.dx() * sum
 }
 
-/// Computes `V^a_H(r) = (4π / r) ∫_0^r r'^2 n(r') dr' + 4π ∫_r^∞ r' n(r') dr'` on the log grid
-/// of `density` (`neutral-atom.md` §1.1), using 3-point Gauss–Legendre quadrature in `x = ln r`
-/// on each grid sub-interval for high-order accuracy.
-pub fn atomic_hartree_on_log_grid(
-    density: &RadialTable,
-    z_v: f64,
-) -> Result<RadialTable, TwoCenterError> {
-    // 3-point Gauss-Legendre nodes and weights on [-1, 1] (exact for degree <= 5 polynomials).
-    const GL3_X: [f64; 3] = [-0.774_596_669_241_483_4, 0.0, 0.774_596_669_241_483_4];
-    const GL3_W: [f64; 3] = [
-        0.555_555_555_555_555_6,
-        0.888_888_888_888_888_8,
-        0.555_555_555_555_555_6,
-    ];
-
-    let grid = *density.grid();
-    let n = grid.len();
-    let dx = grid.dx();
-    let half_dx = 0.5 * dx;
-
-    let mut seg_inner = vec![0.0; n - 1];
-    let mut seg_outer = vec![0.0; n - 1];
-    for i in 0..(n - 1) {
-        let mid_x = grid.x(i) + half_dx;
-        let mut s_in = 0.0;
-        let mut s_out = 0.0;
-        for q in 0..3 {
-            let x = mid_x + half_dx * GL3_X[q];
-            let r = x.exp();
-            let nr = density.eval(r);
-            let w = half_dx * GL3_W[q];
-            // dr = r dx, so r^2 n dr = r^3 n dx and r n dr = r^2 n dx.
-            let r2 = r * r;
-            s_in += w * r2 * r * nr;
-            s_out += w * r2 * nr;
-        }
-        seg_inner[i] = s_in;
-        seg_outer[i] = s_out;
-    }
-
-    // Inner integral I_in(i) = ∫_0^{r_i} r'^2 n(r') dr'.
-    // On [0, r_0], n is constant = density.eval(r_0), so ∫_0^{r_0} r'^2 n dr' = r_0^3 n(r_0) / 3.
-    let r0 = grid.r(0);
-    let mut inner = vec![0.0; n];
-    inner[0] = r0.powi(3) * density.eval(r0) / 3.0;
-    for i in 0..(n - 1) {
-        inner[i + 1] = inner[i] + seg_inner[i];
-    }
-
-    // Outer integral I_out(i) = ∫_{r_i}^{r_{n-1}} r' n(r') dr'.
-    let mut outer = vec![0.0; n];
-    for i in (0..(n - 1)).rev() {
-        outer[i] = outer[i + 1] + seg_outer[i];
-    }
-
-    let mut vh = Vec::with_capacity(n);
-    for i in 0..n {
-        let r = grid.r(i);
-        if let Some(rc) = density.cutoff()
-            && r >= rc
-        {
-            vh.push(z_v / r);
-            continue;
-        }
-        vh.push(4.0 * PI * (inner[i] / r + outer[i]));
-    }
-    Ok(RadialTable::new(grid, vh, InnerBehavior::EvenQuadratic)?)
+/// Atomic Hartree potential at each radius `R` of `radii` (`neutral-atom.md` §1.5 (ii)):
+/// `V(R) = (4π/R) ∫_{x_1}^{ln R} e^{3x} n dx + 4π ∫_{ln R}^{x_N} e^{2x} n dx`, where `x_1`, `x_N`
+/// are the ends of the density table in `ln r`. Each integral has its own
+/// [`HARTREE_GL_POINTS`]-point Gauss–Legendre rule in `x`; the part inside the first grid point is
+/// dropped.
+///
+/// # Errors
+///
+/// [`TwoCenterError::Quadrature`] if the Gauss–Legendre rule cannot be built.
+pub fn atomic_hartree_at(density: &RadialTable, radii: &[f64]) -> Result<Vec<f64>, TwoCenterError> {
+    let rule = QuadratureGrid::gauss_legendre(-1.0, 1.0, HARTREE_GL_POINTS)?;
+    let grid: LogGrid = *density.grid();
+    let x_first = grid.x(0);
+    let x_last = grid.x(grid.len() - 1);
+    let integral = |a: f64, b: f64, power: f64| -> f64 {
+        let half = 0.5 * (b - a);
+        let mid = 0.5 * (a + b);
+        let sum: f64 = rule
+            .nodes
+            .iter()
+            .zip(&rule.weights)
+            .map(|(&t, &w)| {
+                let x = mid + half * t;
+                w * (power * x).exp() * density.eval(x.exp())
+            })
+            .sum();
+        half * sum
+    };
+    Ok(radii
+        .iter()
+        .map(|&r| {
+            let x = r.ln();
+            4.0 * PI * (integral(x_first, x, 3.0) / r + integral(x, x_last, 2.0))
+        })
+        .collect())
 }
 
 /// Precomputed neutral-atom tables (both projector expansion and direct same-atom tables) for one
@@ -311,7 +271,8 @@ pub struct VnaSpeciesTable {
     pub cutoff_radius: f64,
     /// `V~^{na}_K(k_q)` on the GL wavenumber grid (`neutral-atom.md` §1.4).
     pub v_na_k: Vec<f64>,
-    /// Selected basis radial functions `R~_a(k_q)` evaluated on the GL wavenumber grid.
+    /// Selected basis radial functions `R~_a(k_q)` on the GL wavenumber grid, interpolated from
+    /// the equally spaced table (`neutral-atom.md` §1.5 (iv)).
     pub basis_shells_k: Vec<ShellWaveTable>,
     /// Projector expansion shells `b~_{K, lζ}(k_q)` (`V^{na}_K * R_bar_{K, lζ}`) on the GL k-grid.
     pub projector_shells_k: Vec<ShellWaveTable>,
@@ -319,163 +280,115 @@ pub struct VnaSpeciesTable {
     pub channel_inv_c: Vec<f64>,
     /// Same-atom `P~^{ab}_L(k_q)` tables indexed by `(ia * n_shells + ib)` -> Vec of `(L, Vec<f64>)`.
     pub same_atom_p_k: Vec<Vec<(usize, Vec<f64>)>>,
-    /// One-center same-atom integral `∫ r^2 R_a(r) R_b(r) V^{na}_I(r) dr` for `ia * n_shells + ib`
-    /// (`l_a == l_b` only; 0 otherwise).
-    pub same_atom_onsite: Vec<f64>,
 }
 
 impl VnaSpeciesTable {
     /// Builds the neutral-atom projector expansion and direct same-atom tables for `species`
-    /// (`neutral-atom.md` §1.4, §3.1–3.5, §4).
+    /// (`neutral-atom.md` §1.4, §1.5 (iv)–(v), §3.1–3.5, §4).
+    ///
+    /// `bessel` gives `1DFFT.NumGridR` for the transform of `V^{na}`; `basis_wave` must have been
+    /// built with the same parameters.
     ///
     /// # Errors
     ///
-    /// [`TwoCenterError::Quadrature`] or [`TwoCenterError::InvalidParameter`] if quadrature setup
-    /// fails.
+    /// [`TwoCenterError::Quadrature`], [`TwoCenterError::InvalidParameter`] or
+    /// [`TwoCenterError::AtomData`] if quadrature or table setup fails.
     pub fn build(
         species: &SpeciesData,
         electro: &AtomicElectrostatics,
         basis_wave: &SpeciesBasisWaveTables,
+        bessel: &BesselParams,
         l_max_vna: usize,
         params: &VnaParams,
         k_grid_gl: &QuadratureGrid,
     ) -> Result<Self, TwoCenterError> {
         let r_c = species.cutoff_radius();
+        let r_upper = species.transform_radius();
         let n_shells = basis_wave.shells.len();
         let nk = k_grid_gl.len();
 
-        // Radial Gauss–Legendre quadrature on [r_min_pao, r_c] for basis R~_a(k_q) and
-        // same-atom P~^{ab}_L(k_q) on the shared GL k-grid (consistent with projector b~(k_q)).
-        let pao = species.pao();
-        let r_min_pao = pao.radial[0][0].grid().r_min();
-        let r_grid_pao = QuadratureGrid::gauss_legendre(r_min_pao, r_c, params.n_gl_radial)?;
+        // Basis transforms for the projector overlaps: interpolated, not transformed directly.
+        let basis_shells_k: Vec<ShellWaveTable> = basis_wave
+            .raw_tables
+            .iter()
+            .map(|t| ShellWaveTable::from_wavenumber_table(t, k_grid_gl))
+            .collect();
 
-        // Pre-evaluate selected basis radial functions on `r_grid_pao`.
+        // P~^{ab}_L(k_q): Gauss–Legendre in r from the first VPS point to r_c + 0.5.
+        let r_first_vps = species.vps().local_potential.grid().r_min();
+        let r_grid_p = QuadratureGrid::gauss_legendre(r_first_vps, r_upper, params.n_gl_radial)?;
         let basis_r: Vec<Vec<f64>> = (0..n_shells)
             .map(|i| {
                 let tbl = species.basis_radial(i);
-                r_grid_pao.nodes.iter().map(|&r| tbl.eval(r)).collect()
+                r_grid_p.nodes.iter().map(|&r| tbl.eval(r)).collect()
             })
             .collect();
-
-        // Precompute j_L(k_q * r_p) for L up to 2 * basis l_max on (k_grid_gl, r_grid_pao).
-        let max_prod_l = 2 * basis_wave.l_max;
-        let mut pao_bessel_tables: Vec<Vec<Vec<f64>>> = Vec::with_capacity(max_prod_l + 1);
-        for big_l in 0..=max_prod_l {
-            let mut tbl = vec![vec![0.0; r_grid_pao.len()]; nk];
-            for q in 0..nk {
-                let k = k_grid_gl.nodes[q];
-                for p in 0..r_grid_pao.len() {
-                    tbl[q][p] = spherical_bessel_j(big_l, k * r_grid_pao.nodes[p]);
-                }
-            }
-            pao_bessel_tables.push(tbl);
-        }
-
-        // Compute basis wave tables R~_a(k_q) directly on the GL radial grid so Parseval identity
-        // ⟨φ_a | β_a⟩ = c_a holds without 1DFFT uniform-trapezoid mismatch.
-        let mut basis_shells_k = Vec::with_capacity(n_shells);
-        for ia in 0..n_shells {
-            let la = basis_wave.shells[ia].l;
-            let jl_table = &pao_bessel_tables[la];
-            let mut values = vec![0.0; nk];
-            for q in 0..nk {
-                let jl_q = &jl_table[q];
-                let mut sum = 0.0;
-                for p in 0..r_grid_pao.len() {
-                    sum += r_grid_pao.w_k2[p] * basis_r[ia][p] * jl_q[p];
-                }
-                values[q] = sum;
-            }
-            basis_shells_k.push(ShellWaveTable { l: la, values });
-        }
-
-        // Precompute P~^{ab}_L(k_q) and one-center onsite integrals (`neutral-atom.md` §4).
+        let bessel_p: Vec<Vec<Vec<f64>>> = (0..=2 * basis_wave.l_max)
+            .map(|big_l| bessel_on_grids(big_l, k_grid_gl, &r_grid_p))
+            .collect();
         let mut same_atom_p_k = Vec::with_capacity(n_shells * n_shells);
-        let mut same_atom_onsite = vec![0.0; n_shells * n_shells];
-        let vna_on_pao_r: Vec<f64> = match electro.v_na.as_ref() {
-            Some(v) => r_grid_pao.nodes.iter().map(|&r| v.eval(r)).collect(),
-            None => vec![0.0; r_grid_pao.len()],
-        };
-
         for ia in 0..n_shells {
             let la = basis_wave.shells[ia].l;
             for ib in 0..n_shells {
                 let lb = basis_wave.shells[ib].l;
-                if la == lb {
-                    let mut onsite = 0.0;
-                    for p in 0..r_grid_pao.len() {
-                        onsite +=
-                            r_grid_pao.w_k2[p] * basis_r[ia][p] * basis_r[ib][p] * vna_on_pao_r[p];
-                    }
-                    same_atom_onsite[ia * n_shells + ib] = onsite;
-                }
-
-                let mut l_list = Vec::new();
-                let mut big_l = la.abs_diff(lb);
-                while big_l <= la + lb {
-                    let mut pk = vec![0.0; nk];
-                    let jl_table = &pao_bessel_tables[big_l];
-                    for q in 0..nk {
-                        let jl_q = &jl_table[q];
-                        let mut sum = 0.0;
-                        for p in 0..r_grid_pao.len() {
-                            sum += r_grid_pao.w_k2[p] * basis_r[ia][p] * basis_r[ib][p] * jl_q[p];
-                        }
-                        pk[q] = sum;
-                    }
-                    l_list.push((big_l, pk));
-                    big_l += 2;
-                }
+                let l_list = (la.abs_diff(lb)..=la + lb)
+                    .step_by(2)
+                    .map(|big_l| {
+                        let pk = bessel_p[big_l]
+                            .iter()
+                            .map(|jl_q| {
+                                (0..r_grid_p.len())
+                                    .map(|p| {
+                                        r_grid_p.w_k2[p] * basis_r[ia][p] * basis_r[ib][p] * jl_q[p]
+                                    })
+                                    .sum()
+                            })
+                            .collect();
+                        (big_l, pk)
+                    })
+                    .collect();
                 same_atom_p_k.push(l_list);
             }
         }
 
         // If empty atom (v_na is None), V_NA potential and projectors vanish identically.
-        let vna_table = match electro.v_na.as_ref() {
-            Some(v) => v,
-            None => {
-                return Ok(Self {
-                    cutoff_radius: r_c,
-                    v_na_k: vec![0.0; nk],
-                    basis_shells_k,
-                    projector_shells_k: Vec::new(),
-                    channel_inv_c: Vec::new(),
-                    same_atom_p_k,
-                    same_atom_onsite,
-                });
-            }
+        let Some(vna_table) = electro.v_na.as_ref() else {
+            return Ok(Self {
+                cutoff_radius: r_c,
+                v_na_k: vec![0.0; nk],
+                basis_shells_k,
+                projector_shells_k: Vec::new(),
+                channel_inv_c: Vec::new(),
+                same_atom_p_k,
+            });
         };
 
-        // Radial GL grid over the active support [r_min_vps, min(r_c, r_last_vps)] (since V^{na}
-        // and PAOs are strictly 0 for r > r_c, concentrating all 300 GL points on [r_min_vps, r_c]
-        // gives maximal accuracy while computing the exact same integral as [r_min_vps, r_last_vps]).
-        let vps_grid = vna_table.grid();
-        let r_hi = r_c.min(vps_grid.r_last());
-        let r_grid_vna =
-            QuadratureGrid::gauss_legendre(vps_grid.r_min(), r_hi, params.n_gl_radial)?;
-        let nr = r_grid_vna.len();
-        let vna_r: Vec<f64> = r_grid_vna
-            .nodes
-            .iter()
-            .map(|&r| vna_table.eval(r))
-            .collect();
-
-        // Transform V^{na}_K(r) -> V~^{na}_K(k_q) (`neutral-atom.md` §1.4).
+        // V~^{na}_K(k_q): trapezoidal rule equally spaced in sqrt(r), from the first PAO point to
+        // r_c + 0.5 (`neutral-atom.md` §1.5 (iv)).
+        let r_first_pao = species.pao().radial[0][0].grid().r_min();
+        let n_s = bessel.num_grid_r;
+        let s0 = r_first_pao.sqrt();
+        let ds = (r_upper.sqrt() - s0) / n_s as f64;
         let mut v_na_k = vec![0.0; nk];
-        for q in 0..nk {
-            let k = k_grid_gl.nodes[q];
-            let mut sum = 0.0;
-            for p in 0..nr {
-                sum +=
-                    r_grid_vna.w_k2[p] * vna_r[p] * spherical_bessel_j(0, k * r_grid_vna.nodes[p]);
+        for j in 0..=n_s {
+            let s = s0 + ds * j as f64;
+            let r = s * s;
+            let end = if j == 0 || j == n_s { 0.5 } else { 1.0 };
+            // dr = 2 s ds.
+            let wg = end * ds * 2.0 * s * r * r * vna_table.eval(r);
+            for (v, &k) in v_na_k.iter_mut().zip(&k_grid_gl.nodes) {
+                *v += wg * spherical_bessel_j(0, k * r);
             }
-            v_na_k[q] = sum;
         }
 
-        // Build projector expansion via V^{na}-weighted Gram–Schmidt (`neutral-atom.md` §3.1–3.3).
-        let (projector_shells_k, channel_inv_c) =
-            build_vna_projectors(pao, &r_grid_vna, &vna_r, l_max_vna, params, k_grid_gl);
+        let (projector_shells_k, channel_inv_c) = build_vna_projectors(
+            species.pao(),
+            vna_table,
+            r_upper,
+            l_max_vna,
+            params,
+            k_grid_gl,
+        )?;
 
         Ok(Self {
             cutoff_radius: r_c,
@@ -484,55 +397,88 @@ impl VnaSpeciesTable {
             projector_shells_k,
             channel_inv_c,
             same_atom_p_k,
-            same_atom_onsite,
         })
     }
 }
 
-/// Builds the Gram–Schmidt orthonormalized (under `(·, ·)_V`) neutral-atom projectors for
-/// `l = 0..=l_max_vna`, `ζ = 0..params.n_rad` (`neutral-atom.md` §3.1–3.3).
+/// `j_l(k_q r_p)` indexed `[q][p]`.
+fn bessel_on_grids(l: usize, k_grid: &QuadratureGrid, r_grid: &QuadratureGrid) -> Vec<Vec<f64>> {
+    k_grid
+        .nodes
+        .iter()
+        .map(|&k| {
+            r_grid
+                .nodes
+                .iter()
+                .map(|&r| spherical_bessel_j(l, k * r))
+                .collect()
+        })
+        .collect()
+}
+
+/// Builds the `(·, ·)_V`-orthogonal neutral-atom projectors for `l = 0..=l_max_vna`,
+/// `ζ = 0..params.n_rad` (`neutral-atom.md` §3.1–3.3, §1.5 (v)).
+///
+/// Seeds, `R̄` and the products with `V^{na}` are tables on the VPS grid, the products being formed
+/// at the grid points; integrals interpolate these tables by §1.5 (iii). In the Gram–Schmidt
+/// coefficient `(R̄_η, χ_ζ)_V` the product table is `V^{na} χ_ζ`, and in the norm `c` it is
+/// `V^{na} R̄`.
 fn build_vna_projectors(
     pao: &sphaira_atomdata::PaoFile,
-    r_grid: &QuadratureGrid,
-    vna_r: &[f64],
+    vna: &RadialTable,
+    r_upper: f64,
     l_max_vna: usize,
     params: &VnaParams,
     k_grid_gl: &QuadratureGrid,
-) -> (Vec<ShellWaveTable>, Vec<f64>) {
-    let nr = r_grid.len();
-    let nk = k_grid_gl.len();
+) -> Result<(Vec<ShellWaveTable>, Vec<f64>), TwoCenterError> {
+    let grid = *vna.grid();
+    let n = grid.len();
+    let radii: Vec<f64> = (0..n).map(|i| grid.r(i)).collect();
+    let vna_on_grid: Vec<f64> = radii.iter().map(|&r| vna.eval(r)).collect();
+
+    // Orthogonalization over the full VPS range; transform up to r_c + 0.5.
+    let ortho = QuadratureGrid::gauss_legendre(grid.r_min(), grid.r_last(), params.n_gl_radial)?;
+    let transform = QuadratureGrid::gauss_legendre(grid.r_min(), r_upper, params.n_gl_radial)?;
+
+    let on_nodes = |values: &[f64], nodes: &[f64]| -> Result<Vec<f64>, TwoCenterError> {
+        let table = RadialTable::new(grid, values.to_vec(), InnerBehavior::Constant)?;
+        Ok(nodes.iter().map(|&r| table.eval(r)).collect())
+    };
+    let integral = |f: &[f64], g: &[f64]| -> f64 {
+        (0..ortho.len()).map(|p| ortho.w_k2[p] * f[p] * g[p]).sum()
+    };
+
     let lp = pao.lmax;
     let mp = pao.mul;
-
     let mut projector_shells_k = Vec::new();
     let mut channel_inv_c = Vec::new();
 
     for l in 0..=l_max_vna {
-        let mut kept_rbar: Vec<Vec<f64>> = Vec::new();
-        let mut kept_c: Vec<f64> = Vec::new();
+        let bessel_t = bessel_on_grids(l, k_grid_gl, &transform);
+        // Kept (R̄ on the VPS grid, R̄ on the orthogonalization nodes, c).
+        let mut kept: Vec<(Vec<f64>, Vec<f64>, f64)> = Vec::new();
 
         for zeta in 0..params.n_rad {
-            // Seed function χ_{l, zeta}(r) (`neutral-atom.md` §3.2).
-            let mut chi = vec![0.0; nr];
-            for p in 0..nr {
-                let r = r_grid.nodes[p];
-                let u = vna_r[p] / 10.0 + 1e-13;
-                chi[p] = if l <= lp && zeta < mp {
-                    pao.radial[l][zeta].eval(r)
-                } else if l <= lp {
-                    pao.radial[l][0].eval(r) * u.powi(zeta as i32)
-                } else if zeta < mp {
-                    pao.radial[lp][zeta].eval(r) * r.powi((l - lp) as i32)
-                } else {
-                    pao.radial[lp][mp - 1].eval(r) * u.powi((zeta - mp + 1) as i32)
-                };
-            }
+            // Seed function χ_{l, zeta} on the VPS grid (`neutral-atom.md` §3.2).
+            let mut chi: Vec<f64> = (0..n)
+                .map(|i| {
+                    let r = radii[i];
+                    let u = vna_on_grid[i] / 10.0 + 1e-13;
+                    if l <= lp && zeta < mp {
+                        pao.radial[l][zeta].eval(r)
+                    } else if l <= lp {
+                        pao.radial[l][0].eval(r) * u.powi(zeta as i32)
+                    } else if zeta < mp {
+                        pao.radial[lp][zeta].eval(r) * r.powi((l - lp) as i32)
+                    } else {
+                        pao.radial[lp][mp - 1].eval(r) * u.powi((zeta - mp + 1) as i32)
+                    }
+                })
+                .collect();
 
-            // Normalize seed with ordinary L^2(r^2 dr) norm (`neutral-atom.md` §3.3).
-            let mut norm2 = 0.0;
-            for p in 0..nr {
-                norm2 += r_grid.w_k2[p] * chi[p] * chi[p];
-            }
+            // Normalize the seed with the ordinary norm (`neutral-atom.md` §3.3).
+            let chi_nodes = on_nodes(&chi, &ortho.nodes)?;
+            let norm2 = integral(&chi_nodes, &chi_nodes);
             if !norm2.is_finite() || norm2 <= 1e-30 {
                 continue;
             }
@@ -540,55 +486,45 @@ fn build_vna_projectors(
             for v in &mut chi {
                 *v *= inv_norm;
             }
+            let v_chi: Vec<f64> = chi.iter().zip(&vna_on_grid).map(|(a, b)| a * b).collect();
+            let v_chi_nodes = on_nodes(&v_chi, &ortho.nodes)?;
 
-            // Two-pass modified Gram–Schmidt with indefinite inner product `(f, g)_V = ∫ r^2 f V^{na} g dr`.
+            // Classical Gram–Schmidt with the original seed in the coefficients (§3.3).
             let mut rbar = chi;
-            for _pass in 0..2 {
-                for (prev, &c_prev) in kept_rbar.iter().zip(&kept_c) {
-                    let mut ip = 0.0;
-                    for p in 0..nr {
-                        ip += r_grid.w_k2[p] * prev[p] * vna_r[p] * rbar[p];
-                    }
-                    let coeff = ip / c_prev;
-                    for p in 0..nr {
-                        rbar[p] -= coeff * prev[p];
-                    }
+            for (prev, prev_nodes, c_prev) in &kept {
+                let coeff = integral(prev_nodes, &v_chi_nodes) / c_prev;
+                for (x, &p) in rbar.iter_mut().zip(prev) {
+                    *x -= coeff * p;
                 }
             }
 
-            let mut c_zeta = 0.0;
-            for p in 0..nr {
-                c_zeta += r_grid.w_k2[p] * rbar[p] * vna_r[p] * rbar[p];
-            }
+            let v_rbar: Vec<f64> = rbar.iter().zip(&vna_on_grid).map(|(a, b)| a * b).collect();
+            let v_table = RadialTable::new(grid, v_rbar, InnerBehavior::Constant)?;
+            let v_nodes: Vec<f64> = ortho.nodes.iter().map(|&r| v_table.eval(r)).collect();
+            let rbar_nodes = on_nodes(&rbar, &ortho.nodes)?;
+            let c_zeta = integral(&v_nodes, &rbar_nodes);
             if !c_zeta.is_finite() || c_zeta.abs() < params.c_threshold {
                 continue;
             }
 
-            // Transform projector radial function `b(r) = V^{na}(r) * rbar(r)` onto `k_grid_gl` (§3.5).
-            let mut bk = vec![0.0; nk];
-            for q in 0..nk {
-                let k = k_grid_gl.nodes[q];
-                let mut sum = 0.0;
-                for p in 0..nr {
-                    sum += r_grid.w_k2[p]
-                        * vna_r[p]
-                        * rbar[p]
-                        * spherical_bessel_j(l, k * r_grid.nodes[p]);
-                }
-                bk[q] = sum;
-            }
+            // Transform b(r) = V^{na} R̄ onto the GL k-grid (§3.5, §1.5 (iv)).
+            let v_transform: Vec<f64> = transform.nodes.iter().map(|&r| v_table.eval(r)).collect();
+            let values = bessel_t
+                .iter()
+                .map(|jl_q| {
+                    (0..transform.len())
+                        .map(|p| transform.w_k2[p] * v_transform[p] * jl_q[p])
+                        .sum()
+                })
+                .collect();
 
-            let inv_c = 1.0 / c_zeta;
-            for _ in 0..(2 * l + 1) {
-                channel_inv_c.push(inv_c);
-            }
-            projector_shells_k.push(ShellWaveTable { l, values: bk });
-            kept_rbar.push(rbar);
-            kept_c.push(c_zeta);
+            channel_inv_c.extend(std::iter::repeat_n(1.0 / c_zeta, 2 * l + 1));
+            projector_shells_k.push(ShellWaveTable { l, values });
+            kept.push((rbar, rbar_nodes, c_zeta));
         }
     }
 
-    (projector_shells_k, channel_inv_c)
+    Ok((projector_shells_k, channel_inv_c))
 }
 
 /// Pure kernel computing the same-atom neutral-atom block contribution
@@ -596,7 +532,8 @@ fn build_vna_projectors(
 /// (`neutral-atom.md` §4).
 ///
 /// * If `‖τ_{IK}‖ >= r_{c,I} + r_{c,K}`: adds nothing.
-/// * If `‖τ_{IK}‖ < 1e-10` (one-center `K == I`): adds the exact diagonal `∫ r^2 R_a R_b V^{na}_I dr`.
+/// * If `‖τ_{IK}‖ < 1e-10` (one-center `K == I`): the same wavenumber sum at `τ = 0`, where only
+///   `L = 0` survives: `δ_{ll'} δ_{mm'} (2/π) Σ_q w_q k_q^2 P~^{ab}_0 V~^{na}` (§1.5 (vi)).
 /// * Otherwise evaluates the direct k-space formula of `neutral-atom.md` §4 on `k_grid_gl`.
 ///
 /// # Panics
@@ -626,7 +563,7 @@ pub fn vna_same_atom_neighbor_add_into(
     }
 
     if dist < TAU_ZERO_THRESHOLD {
-        // One-center term (K == I): δ_{ll'} δ_{μμ'} ∫ r^2 R_a R_b V^{na}_I dr.
+        // One-center term (K == I), evaluated as a wavenumber sum (`neutral-atom.md` §1.5 (vi)).
         let mut off_a = 0usize;
         for ia in 0..n_shells {
             let la = shells[ia].l;
@@ -636,7 +573,12 @@ pub fn vna_same_atom_neighbor_add_into(
                 let lb = shells[ib].l;
                 let deg_b = 2 * lb + 1;
                 if la == lb {
-                    let val = vna_i.same_atom_onsite[ia * n_shells + ib];
+                    // INVARIANT: for l_a == l_b the first entry of the list is L = 0.
+                    let pk0 = &vna_i.same_atom_p_k[ia * n_shells + ib][0].1;
+                    let val = 2.0 / PI
+                        * (0..k_grid_gl.len())
+                            .map(|q| k_grid_gl.w_k2[q] * vna_k.v_na_k[q] * pk0[q])
+                            .sum::<f64>();
                     for mu in 0..deg_a {
                         out[col_major_index(off_a + mu, off_b + mu, n_i)] += val;
                     }

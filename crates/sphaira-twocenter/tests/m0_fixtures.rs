@@ -3,24 +3,23 @@
 //! Reads OpenMX `.scfout` v3 files (`analysis.md` §1.2) and compares:
 //! * Overlap matrix `S(R)` element-by-element against `.scfout` for `H2`, `Methane`, and `Ndia2`.
 //! * Energy traces `Ukin = 2 Tr[DM * T]`, `Unl = 2 Tr[DM * V_NL]`, `Una = 2 Tr[DM * V_NA]`,
-//!   `Ucore`, `UH0`, and `Ucore + UH0` against `.out` for `H2` and `Methane` (and `Ukin` for
-//!   `Ndia2`, since `C_CA19.vps` is not present in `data/DFT_DATA19/` or `sphaira-fixtures/`).
+//!   their sum `2 Tr[DM * H0]`, `Ucore` and `UH0` against `.out` for `H2`, `Methane` and `Ndia2`.
+//!
+//! Tolerances are `1e-7` Ha, except `UH0` of `Ndia2` (`5e-7` Ha, `neutral-atom.md` §1.5).
 //!
 //! Locates fixtures via `SPHAIRA_FIXTURES_DIR` if set, otherwise the sibling checkout
-//! `../../../sphaira-fixtures` relative to `CARGO_MANIFEST_DIR`.
+//! `../../../sphaira-fixtures` relative to `CARGO_MANIFEST_DIR`. The fixtures repository is
+//! private: without it the fixture tests print that they are skipped, and with
+//! `SPHAIRA_REQUIRE_FIXTURES=1` missing data is a failure.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use sphaira_atomdata::{BasisSpec, BesselParams, GlobalTables, PaoFile, SpeciesData};
+use sphaira_atomdata::{GlobalTables, SpeciesData};
 use sphaira_blocks::{BlockMatrix, col_major_index};
 use sphaira_comm::{AtomId, Cell, SelfComm, SpeciesId, Spin};
 use sphaira_structure::{AtomPartition, FrozenSettings, OrbitalLayout, PairGraph, Structure};
-use sphaira_twocenter::gaunt::RealGauntTable;
-use sphaira_twocenter::overlap_kinetic::{
-    K_MIN_DEFAULT, QuadratureGrid, SpeciesBasisWaveTables, compute_overlap_and_kinetic,
-};
 use sphaira_twocenter::{
     TwoCenterTables, compute_h0, compute_pair_energy, compute_screening_factors,
 };
@@ -272,7 +271,12 @@ fn read_scfout(path: &Path) -> ScfOut {
     }
 }
 
-fn fixtures_root() -> Option<PathBuf> {
+/// The fixtures checkout, or `None` (after saying so) if it is absent and not required.
+///
+/// # Panics
+///
+/// If it is absent and `SPHAIRA_REQUIRE_FIXTURES=1`, or `SPHAIRA_FIXTURES_DIR` does not exist.
+fn fixtures_root(test: &str) -> Option<PathBuf> {
     if let Ok(env_dir) = std::env::var("SPHAIRA_FIXTURES_DIR") {
         let p = PathBuf::from(env_dir);
         assert!(
@@ -284,10 +288,16 @@ fn fixtures_root() -> Option<PathBuf> {
     }
     let sibling = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../sphaira-fixtures");
     if sibling.exists() {
-        Some(sibling)
-    } else {
-        None
+        return Some(sibling);
     }
+    assert!(
+        std::env::var("SPHAIRA_REQUIRE_FIXTURES").as_deref() != Ok("1"),
+        "SPHAIRA_REQUIRE_FIXTURES=1 but {} does not exist; clone shinaoka/sphaira-fixtures there \
+         or set SPHAIRA_FIXTURES_DIR",
+        sibling.display()
+    );
+    eprintln!("SKIPPED {test}: sphaira-fixtures not present, nothing was compared");
+    None
 }
 
 fn data_dir() -> PathBuf {
@@ -363,8 +373,7 @@ fn trace_with_scfout_dm(
 
 #[test]
 fn m0_fixture_h2_overlap_h0_traces_and_core_energy() {
-    let Some(root) = fixtures_root() else {
-        eprintln!("skipping m0_fixture_h2 (sphaira-fixtures not present)");
+    let Some(root) = fixtures_root("m0_fixture_h2") else {
         return;
     };
     let scf = read_scfout(&root.join("#2/H2/H2.scfout"));
@@ -450,6 +459,10 @@ fn m0_fixture_h2_overlap_h0_traces_and_core_energy() {
         una - ref_una
     );
     eprintln!(
+        "H2 traces: H0  ={u_h0_tr:.12} (ref {ref_h0_tr:.12}, d={:+.3e})",
+        u_h0_tr - ref_h0_tr
+    );
+    eprintln!(
         "H2 pair E: Ucore={:.12} (d={:+.3e}), UH0={:.12} (ref {ref_uh0:.12}, d={:+.3e})",
         pe.u_core,
         pe.u_core - ref_ucore,
@@ -473,23 +486,18 @@ fn m0_fixture_h2_overlap_h0_traces_and_core_energy() {
         "H2 |dUcore| = {:.3e}",
         (pe.u_core - ref_ucore).abs()
     );
-    // `energy-force.md` tolerance guideline is 1e-6 Ha per component; cylindrical J_IJ + 3-pt
-    // Hermite radial interpolation yields ~4.3e-7 Ha here.
     assert!(
-        (pe.u_h0 - ref_uh0).abs() <= 1e-6,
+        (pe.u_h0 - ref_uh0).abs() <= 1e-7,
         "H2 |dUH0| = {:.3e}",
         (pe.u_h0 - ref_uh0).abs()
     );
-    // `neutral-atom.md` [Open] notes that the reference implementation's dedicated quadratures
-    // for V^a_H and spherical Bessel transforms are not fixed in the book (`9a63152`); exact 2D
-    // cylindrical integration of V_NA for H2 itself gives -1.14387963 Ha (-5.05e-6 Ha from .out).
     assert!(
-        (una - ref_una).abs() <= 1e-5,
+        (una - ref_una).abs() <= 1e-7,
         "H2 |dUna| = {:.3e}",
         (una - ref_una).abs()
     );
     assert!(
-        (u_h0_tr - ref_h0_tr).abs() <= 1e-5,
+        (u_h0_tr - ref_h0_tr).abs() <= 1e-7,
         "H2 |dTr(DM*H0)| = {:.3e}",
         (u_h0_tr - ref_h0_tr).abs()
     );
@@ -497,8 +505,7 @@ fn m0_fixture_h2_overlap_h0_traces_and_core_energy() {
 
 #[test]
 fn m0_fixture_methane_overlap_h0_traces_and_core_energy() {
-    let Some(root) = fixtures_root() else {
-        eprintln!("skipping m0_fixture_methane (sphaira-fixtures not present)");
+    let Some(root) = fixtures_root("m0_fixture_methane") else {
         return;
     };
     let scf = read_scfout(&root.join("#2/Methane/Methane.scfout"));
@@ -598,6 +605,10 @@ fn m0_fixture_methane_overlap_h0_traces_and_core_energy() {
         una - ref_una
     );
     eprintln!(
+        "Methane traces: H0  ={u_h0_tr:.12} (ref {ref_h0_tr:.12}, d={:+.3e})",
+        u_h0_tr - ref_h0_tr
+    );
+    eprintln!(
         "Methane pair E: Ucore={:.12} (d={:+.3e}), UH0={:.12} (ref {ref_uh0:.12}, d={:+.3e})",
         pe.u_core,
         pe.u_core - ref_ucore,
@@ -624,29 +635,26 @@ fn m0_fixture_methane_overlap_h0_traces_and_core_energy() {
         "Methane |dUcore| = {:.3e}",
         (pe.u_core - ref_ucore).abs()
     );
-    // `energy-force.md` guideline is 1e-6 Ha; Methane UH0 (-14.8555 Ha) matches to ~1.1e-6 Ha.
     assert!(
-        (pe.u_h0 - ref_uh0).abs() <= 2e-6,
+        (pe.u_h0 - ref_uh0).abs() <= 1e-7,
         "Methane |dUH0| = {:.3e}",
         (pe.u_h0 - ref_uh0).abs()
     );
-    // `neutral-atom.md` [Open] quadrature convention gap yields ~2.0e-5 Ha on Methane Una (-5.04 Ha).
     assert!(
-        (una - ref_una).abs() <= 3e-5,
+        (una - ref_una).abs() <= 1e-7,
         "Methane |dUna| = {:.3e}",
         (una - ref_una).abs()
     );
     assert!(
-        (u_h0_tr - ref_h0_tr).abs() <= 3e-5,
+        (u_h0_tr - ref_h0_tr).abs() <= 1e-7,
         "Methane |dTr(DM*H0)| = {:.3e}",
         (u_h0_tr - ref_h0_tr).abs()
     );
 }
 
 #[test]
-fn m0_fixture_ndia2_overlap_and_kinetic() {
-    let Some(root) = fixtures_root() else {
-        eprintln!("skipping m0_fixture_ndia2 (sphaira-fixtures not present)");
+fn m0_fixture_ndia2_overlap_h0_traces_and_core_energy() {
+    let Some(root) = fixtures_root("m0_fixture_ndia2") else {
         return;
     };
     let scf = read_scfout(&root.join("#2/Ndia2/Ndia2.scfout"));
@@ -654,24 +662,17 @@ fn m0_fixture_ndia2_overlap_and_kinetic() {
     assert_eq!(scf.spin_p, 0);
     assert_eq!(scf.atom_n_orbitals, vec![4, 4]);
 
-    // S and T depend only on PAO (C5.0-s1p1), which is present in data/DFT_DATA19/PAO/C5.0.pao.
-    // (C_CA19.vps is not present in data/DFT_DATA19/ or sphaira-fixtures/, so V_NL/V_NA/H0/Ucore/UH0
-    // for Ndia2 cannot be computed without fabricating input data.)
-    let data = data_dir();
-    let basis = BasisSpec::parse("C5.0-s1p1", false).unwrap();
-    let pao = PaoFile::read(data.join("PAO/C5.0.pao")).unwrap();
-    // Use C_PBE19.vps solely to construct SpeciesData for accessing PAO basis tables (only PAO is
-    // touched by SpeciesBasisWaveTables::build).
-    let vps_placeholder = sphaira_atomdata::VpsFile::read(data.join("VPS/C_PBE19.vps")).unwrap();
-    let c_pao_only = SpeciesData::new(basis, pao, vps_placeholder).unwrap();
-    let species = [c_pao_only];
-
-    let bessel = BesselParams::default();
-    let k_grid =
-        QuadratureGrid::uniform_trapezoid(K_MIN_DEFAULT, bessel.k_max(), bessel.num_grid_r)
-            .unwrap();
-    let species_basis = vec![SpeciesBasisWaveTables::build(&species[0], &bessel, &k_grid)];
-    let gaunt = RealGauntTable::new(species_basis[0].l_max, species_basis[0].l_max);
+    // `C_CA19.vps` is part of the fixtures repository, not of `data/DFT_DATA19/`.
+    let c = SpeciesData::from_files(
+        "C5.0-s1p1",
+        false,
+        &data_dir().join("PAO"),
+        &root.join("DFT_DATA19/VPS/C_CA19.vps"),
+    )
+    .unwrap();
+    let species = [c];
+    let global = GlobalTables::new(&species);
+    let tables = TwoCenterTables::build(&species, &global).unwrap();
 
     let structure = Structure::new(
         scf.lattice,
@@ -684,39 +685,82 @@ fn m0_fixture_ndia2_overlap_and_kinetic() {
     let graph = Arc::new(PairGraph::from_species(&structure, &species).unwrap());
     let part = Arc::new(AtomPartition::new(&structure, &layout, &graph, 1).unwrap());
 
-    let (overlap, kinetic) = compute_overlap_and_kinetic(
+    let res = compute_h0(
         &structure,
-        graph,
+        Arc::clone(&graph),
         layout,
-        part,
+        Arc::clone(&part),
         0,
         1,
-        &species_basis,
-        &k_grid,
-        &gaunt,
+        &tables,
     )
     .unwrap();
 
-    let (max_s_diff, n_elems) = compare_block_matrix_to_scfout(&overlap, &scf.overlap, "Ndia2 S");
-    let ne_check = trace_with_scfout_dm(&overlap, &scf.dm_spin0, 2.0);
-    let ukin = trace_with_scfout_dm(&kinetic, &scf.dm_spin0, 2.0);
+    let (max_s_diff, n_elems) =
+        compare_block_matrix_to_scfout(&res.overlap, &scf.overlap, "Ndia2 S");
+    let ne_check = trace_with_scfout_dm(&res.overlap, &scf.dm_spin0, 2.0);
+    let ukin = trace_with_scfout_dm(&res.kinetic, &scf.dm_spin0, 2.0);
+    let unl = trace_with_scfout_dm(&res.v_nl, &scf.dm_spin0, 2.0);
+    let una = trace_with_scfout_dm(&res.v_na, &scf.dm_spin0, 2.0);
+    let u_h0_tr = trace_with_scfout_dm(&res.h0, &scf.dm_spin0, 2.0);
+
+    let s_ij = compute_screening_factors(&tables.electrostatics).unwrap();
+    let frozen = FrozenSettings::new(None, None, species.len(), Some(s_ij)).unwrap();
+    let pe = compute_pair_energy(
+        &structure,
+        &graph,
+        &part,
+        &tables.electrostatics,
+        &frozen,
+        &SelfComm,
+    )
+    .unwrap();
+
+    // Reference values from `#2/Ndia2/Ndia2.out`:
     let ref_ukin = 7.708_091_045_018;
+    let ref_unl = -0.788_715_778_916;
+    let ref_una = -5.252_376_331_911;
+    let ref_ucore = 257.584_823_537_260;
+    let ref_uh0 = -267.084_357_403_856;
+    let ref_h0_tr = ref_ukin + ref_unl + ref_una;
 
     eprintln!(
-        "Ndia2 ({n_elems} S elems): max|dS|={max_s_diff:.3e}, Ne={ne_check:.12} (ref {:.12}), |dUkin|={:.3e}",
-        scf.n_valence_electrons,
-        (ukin - ref_ukin).abs()
+        "Ndia2 ({n_elems} S elems): max|dS|={max_s_diff:.3e}, Ne={ne_check:.12} (ref {:.12})",
+        scf.n_valence_electrons
     );
+    for (name, got, reference) in [
+        ("Ukin ", ukin, ref_ukin),
+        ("Unl  ", unl, ref_unl),
+        ("Una  ", una, ref_una),
+        ("H0   ", u_h0_tr, ref_h0_tr),
+        ("Ucore", pe.u_core, ref_ucore),
+        ("UH0  ", pe.u_h0, ref_uh0),
+    ] {
+        eprintln!(
+            "Ndia2 {name}={got:.12} (ref {reference:.12}, d={:+.3e})",
+            got - reference
+        );
+    }
 
     assert!(
         max_s_diff <= 1e-7,
         "Ndia2 max|dS| = {max_s_diff:.3e} > 1e-7"
     );
-    assert!(
-        (ukin - ref_ukin).abs() <= 1e-7,
-        "Ndia2 |dUkin| = {:.3e}",
-        (ukin - ref_ukin).abs()
-    );
+    for (name, got, reference, tol) in [
+        ("Ukin", ukin, ref_ukin, 1e-7),
+        ("Unl", unl, ref_unl, 1e-7),
+        ("Una", una, ref_una, 1e-7),
+        ("Tr(DM*H0)", u_h0_tr, ref_h0_tr, 1e-7),
+        ("Ucore", pe.u_core, ref_ucore, 1e-7),
+        // `neutral-atom.md` §1.5: 1e-9 of the value, origin not identified.
+        ("UH0", pe.u_h0, ref_uh0, 5e-7),
+    ] {
+        assert!(
+            (got - reference).abs() <= tol,
+            "Ndia2 |d{name}| = {:.3e} > {tol:e}",
+            (got - reference).abs()
+        );
+    }
 }
 
 /// Fixed-input Methane smoke & pair-energy test that always runs even when the private
@@ -818,5 +862,5 @@ fn fixed_input_methane_h0_and_pair_energy_invariants() {
     )
     .unwrap();
     assert!((pe.u_core - 9.551_521_413_583).abs() <= 1e-7);
-    assert!((pe.u_h0 - (-14.855_519_969_177)).abs() <= 2e-6);
+    assert!((pe.u_h0 - (-14.855_519_969_177)).abs() <= 1e-7);
 }
