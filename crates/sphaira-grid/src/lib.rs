@@ -49,6 +49,8 @@ pub use matrix_elements::{
 };
 pub use partition::{GridPartition, balanced_process_grid, floor_partition_range};
 pub use plans::{HaloBuffer, HaloPlan, SpherePlan};
+#[cfg(feature = "mpi")]
+pub use poisson::MpiPoissonSolver;
 pub use poisson::{
     CoulombCutoff, LocalPoissonSolver, PoissonConfig, PoissonSolution, PoissonSolver,
     coulomb_kernel, hartree_energy_recip,

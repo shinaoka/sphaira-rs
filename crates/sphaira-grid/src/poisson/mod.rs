@@ -1,5 +1,6 @@
-//! Local 3D FFT and Poisson solver built on `pencil-fft` without MPI (`grid-poisson-xc.md`
-//! §3.1–§3.3, `data-structures.md` §3, §6.2, §7.1, §7.3).
+//! 3D FFT and Poisson solver built on `pencil-fft` (`grid-poisson-xc.md` §3.1–§3.3,
+//! `data-structures.md` §3, §6.2, §7.1, §7.3): [`LocalPoissonSolver`] without MPI and, with
+//! feature `mpi`, the distributed `MpiPoissonSolver`.
 //!
 //! # Layout at the `pencil-fft` boundary (`data-structures.md` §3)
 //!
@@ -37,8 +38,13 @@ use crate::field::{GIndexConvention, RealField, RecipField, SpectrumKind, check_
 use crate::partition::GridPartition;
 use crate::spec::{GridSpec, vec_norm};
 
+#[cfg(feature = "mpi")]
+mod distributed;
 #[cfg(test)]
 mod tests;
+
+#[cfg(feature = "mpi")]
+pub use distributed::MpiPoissonSolver;
 
 /// Coulomb kernel truncation mode (`grid-poisson-xc.md` §3.1, §3.3).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -144,8 +150,8 @@ pub struct PoissonSolution {
 /// `grid-poisson-xc.md` §3.1–§3.3).
 ///
 /// Separating the solver from [`Comm`] lets single-rank (`SelfComm`) and thread-simulated
-/// (`SimComm`) runs use [`LocalPoissonSolver`] without MPI, while an MPI-distributed
-/// implementation can plug into the same trait for `MpiComm`.
+/// (`SimComm`) runs use [`LocalPoissonSolver`] without MPI, while `MpiPoissonSolver` (feature
+/// `mpi`) implements the same trait, distributed, for `MpiComm`.
 pub trait PoissonSolver<C: Comm> {
     /// Grid specification this solver was constructed for.
     fn spec(&self) -> &Arc<GridSpec>;

@@ -64,6 +64,12 @@ decomposition using `floor(N*c/P)..floor(N*(c+1)/P)`, so `SelfComm` and `SimComm
 `(i1, i2, i3)` with spin leading. `LocalPoissonSolver` interprets that layout as column-major
 `(N_3, N_2, N_1, n_spin)` without reordering the field axes (`data-structures.md` §3).
 
+With feature `mpi` (system MPI and libclang), `sphaira_grid::MpiPoissonSolver` is the distributed solver over
+`MpiComm`: a local transform along `i3`, pencil-fft across `i2` and `i1`, and the same kernel as the local solver.
+Its comparison with the local solver is run with
+`cargo build -p sphaira-grid --features mpi --example mpi_poisson_check` and
+`mpirun -n 3 target/debug/examples/mpi_poisson_check`.
+
 ## License
 
 Licensed under either of [Apache License 2.0](LICENSE-APACHE) or [MIT license](LICENSE-MIT), at your option.

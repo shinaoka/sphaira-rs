@@ -20,7 +20,7 @@ mpi = ["dep:mpi", "mpi/mpi-sys-backend", "dep:pencil-array", "pencil-array/syste
 [dependencies]
 num-complex.workspace = true
 bytemuck = "1"
-mpi = { package = "rsmpi-rt", version = "0.9.0", default-features = false, optional = true }
+mpi = { workspace = true, optional = true }
 # Only the `pencil_topology` example uses it; a dev-dependency cannot be optional.
 pencil-array = { workspace = true, optional = true }
 
