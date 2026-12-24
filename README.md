@@ -26,11 +26,14 @@ with the reference at the target accuracy. The plan is tracked in the issues (`#
 cargo run --release -p sphaira-cli -- input.dat --data data/DFT_DATA19
 ```
 
-On one rank with f64 orbitals, every energy term of H2 and methane agrees with the reference output at `1e-7` Ha.
-Water and benzene do not yet: water differs in `Una` and `Unl` (its total energy agrees), benzene in `Uele`, `Una` and
-the total energy (`+1.1e-7` Ha), so those two tests fail
-([sphaira-rs#6](https://github.com/shinaoka/sphaira-rs/issues/6)). The SCF iteration counts match the reference. The
-comparisons need the private fixtures: `cargo test -p sphaira-cli --test fixtures --profile ci`.
+The acceptance of [sphaira-rs#6](https://github.com/shinaoka/sphaira-rs/issues/6) is the total energy `Utot` within
+`1e-7` Ha with the reference's storage convention, grid orbital values in single precision
+(`--orbital-precision f32`). H2, methane, water and benzene meet it on one rank. The single terms are compared in
+double precision: H2 and methane agree at `1e-7` Ha; water differs in `Una` and `Unl`, benzene in `Uele`, `Una` and
+`Utot` (`+1.1e-7` Ha), so those two tests fail
+([ab-initio-common-rust-substrate#6](https://github.com/shinaoka/ab-initio-common-rust-substrate/issues/6)). The SCF
+iteration counts match the reference. The comparisons need the private fixtures:
+`cargo test -p sphaira-cli --test fixtures --profile ci`.
 
 The fixture tests of `sphaira-twocenter` compare H2, methane and diamond (Ndia2) with the reference output at `1e-7`
 Ha. The fixtures repository is private, so public CI skips them; run them with

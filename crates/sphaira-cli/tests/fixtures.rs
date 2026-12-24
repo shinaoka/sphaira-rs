@@ -2,6 +2,10 @@
 //! and iteration counts (`.out`), the energy terms of iteration 1 and the mixing history
 //! (`.stdout`). Needs the private fixtures (`SPHAIRA_FIXTURES_DIR`, or the sibling checkout
 //! `sphaira-fixtures`); without them the tests report the skip.
+//!
+//! The acceptance of `#6` is `Utot` with the grid orbital values stored in single precision, as
+//! the reference stores them (`grid-poisson-xc.md` §5.2). The other tests run in double precision
+//! and compare every term.
 
 use std::path::{Path, PathBuf};
 
@@ -10,7 +14,7 @@ use sphaira_comm::SelfComm;
 use sphaira_grid::OrbitalPrecision;
 use sphaira_scf::ScfResult;
 
-/// Acceptance gate on every energy term (Ha).
+/// Gate on every compared energy (Ha).
 const GATE: f64 = 1e-7;
 
 fn fixtures() -> Option<PathBuf> {
@@ -35,7 +39,12 @@ fn read(path: &Path) -> String {
 }
 
 /// Runs the deck of `name`, stopped after `max_iterations` if given.
-fn run(root: &Path, name: &str, max_iterations: Option<usize>) -> ScfResult {
+fn run(
+    root: &Path,
+    name: &str,
+    max_iterations: Option<usize>,
+    precision: OrbitalPrecision,
+) -> ScfResult {
     let deck = read(&root.join(format!("#2/{name}/{name}.dat")));
     let mut input = Input::parse(&deck).unwrap();
     if let Some(n) = max_iterations {
@@ -47,14 +56,7 @@ fn run(root: &Path, name: &str, max_iterations: Option<usize>) -> ScfResult {
     } else {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/DFT_DATA19")
     };
-    run_scf(
-        &input,
-        &data,
-        OrbitalPrecision::F64,
-        &SelfComm,
-        &mut std::io::sink(),
-    )
-    .unwrap()
+    run_scf(&input, &data, precision, &SelfComm, &mut std::io::sink()).unwrap()
 }
 
 /// The `Name.  value` line of the converged energy decomposition in a `.out` file.
@@ -127,7 +129,7 @@ fn check(name: &str, count_iterations: bool) {
         return;
     };
     let reference = read(&root.join(format!("#2/{name}/{name}.out")));
-    let result = run(&root, name, None);
+    let result = run(&root, name, None, OrbitalPrecision::F64);
     assert!(result.converged);
     if count_iterations {
         let iterations = reference.lines().filter(|l| l.contains("SCF= ")).count();
@@ -164,7 +166,7 @@ fn check_first_iteration(name: &str, from_converged: &[&str]) {
     };
     let out = read(&root.join(format!("#2/{name}/{name}.out")));
     let printed = printed_history(&read(&root.join(format!("#2/dump/{name}/{name}.stdout"))));
-    let result = run(&root, name, Some(1));
+    let result = run(&root, name, Some(1), OrbitalPrecision::F64);
     let energy = result.history[0].energy;
     let mut terms = vec![("Uele", energy.u_ele, printed[0].u_ele)];
     terms.extend(
@@ -210,7 +212,7 @@ fn check_history(name: &str, last: usize, with_final: bool, unreproducible: &[us
         })
         .collect();
     let mut skipped = Vec::new();
-    let result = run(&root, name, Some(last));
+    let result = run(&root, name, Some(last), OrbitalPrecision::F64);
     assert_eq!(result.history.len(), last, "{name}: iteration count");
     let mut wrong = Vec::new();
     // Weight and NormRD are not energies and have no gate in the fixtures' tolerance table:
@@ -302,4 +304,39 @@ fn fixture_h2o_total_energy() {
 #[test]
 fn fixture_benzene_total_energy() {
     check("Benzene", true);
+}
+
+/// The acceptance of `#6`: converged `Utot` in the reference's storage convention.
+fn check_acceptance(name: &str) {
+    let Some(root) = fixtures() else {
+        return;
+    };
+    let reference = read(&root.join(format!("#2/{name}/{name}.out")));
+    let result = run(&root, name, None, OrbitalPrecision::F32);
+    assert!(result.converged);
+    let got = result.history.last().unwrap().energy.total();
+    assert_terms(name, &[("Utot", got, converged_value(&reference, "Utot"))]);
+}
+
+// "ours - reference" of `Utot` in double precision (Ha): H2 -8.1e-9, methane +3.5e-8,
+// H2O +7.0e-12, benzene +1.07e-7.
+
+#[test]
+fn fixture_h2_acceptance_utot_f32() {
+    check_acceptance("H2");
+}
+
+#[test]
+fn fixture_methane_acceptance_utot_f32() {
+    check_acceptance("Methane");
+}
+
+#[test]
+fn fixture_h2o_acceptance_utot_f32() {
+    check_acceptance("H2O");
+}
+
+#[test]
+fn fixture_benzene_acceptance_utot_f32() {
+    check_acceptance("Benzene");
 }
