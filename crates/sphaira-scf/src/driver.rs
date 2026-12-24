@@ -178,7 +178,8 @@ impl<'a> ClusterScf<'a> {
         let plan = SpherePlan::build(comm, Arc::clone(&grid_partition), &spheres)?;
         let grid_tables = species
             .iter()
-            .map(SpeciesGridTables::from_species)
+            .zip(&tables.electrostatics)
+            .map(|(s, e)| SpeciesGridTables::from_electrostatics(s, e))
             .collect::<Result<Vec<_>, _>>()?;
         let open_core = vec![PccOpenCore::Balanced; species.len()];
         let fields = ConstantFields::build(

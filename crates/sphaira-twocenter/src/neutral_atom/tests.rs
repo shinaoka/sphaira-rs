@@ -90,7 +90,17 @@ fn vna_electrostatics_hermiticity_rotation_and_no_onsite_damping() {
 
     // Check density renormalization and asymptotic correction s_I close to 1.
     for (s, e) in species.iter().zip(&electro) {
-        let q = plain_sum_4pi_r2(e.renorm_density.as_ref().unwrap());
+        let table = e.renorm_density.as_ref().unwrap();
+        let grid = table.grid();
+        let q = 4.0
+            * PI
+            * grid.dx()
+            * table
+                .values()
+                .iter()
+                .enumerate()
+                .map(|(i, &v)| grid.r(i).powi(3) * v)
+                .sum::<f64>();
         assert!(
             (q - s.valence_charge()).abs() < 1e-12,
             "renormalized density integral {q} != Z {}",
