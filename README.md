@@ -49,9 +49,12 @@ with `sphaira-fixtures` checked out next to this repository (or `SPHAIRA_FIXTURE
 The grid energies of H2, methane, diamond (Ndia2), Cr2, Mol_MnO and HMn are compared by
 `cargo test -p sphaira-grid --test grid_energies -- --nocapture`. `UH1`, `Uxc0` and `Uxc1` of all six agree at `1e-7`
 Ha. For the collinear spin-polarized Cluster SCF fixtures of [sphaira-rs#8](https://github.com/shinaoka/sphaira-rs/issues/8),
-the spin moments agree (`Cr2`: `0.000`, `Mol_MnO`: `5.000`, `HMn`: `4.000` μB), while `Utot` differs from the reference
-by `-8.70e-7` Ha (`Cr2`), `-1.94e-7` Ha (`Mol_MnO`) and `-4.77e-7` Ha (`HMn`) in `--orbital-precision f32`, originating
-from the two-center `S`/`Ukin` terms of `Cr8.0` and `Mn8.0`.
+the last measurement is historical: it was made at an earlier head of the spin branch, before
+[#52](https://github.com/shinaoka/sphaira-rs/pull/52) (`a2141de`) changed the PAO tables and the `V_NA` projector
+overlaps, and has not been repeated since. At that time the spin moments agreed (`Cr2`: `0.000`, `Mol_MnO`: `5.000`,
+`HMn`: `4.000` μB), and `Utot` differed from the reference by `-8.70e-7` Ha (`Cr2`), `-1.94e-7` Ha (`Mol_MnO`) and
+`-4.77e-7` Ha (`HMn`) in `--orbital-precision f32`, which was traced to the two-center `S`/`Ukin` terms of `Cr8.0` and
+`Mn8.0`.
 
 First goal: a self-consistent field (SCF) calculation (Cluster and Band, non-spin-polarized and collinear spin,
 LDA and GGA-PBE) whose total energy agrees with the reference implementation on small systems.
