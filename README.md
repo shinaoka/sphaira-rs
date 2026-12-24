@@ -9,7 +9,8 @@ sphaira-rs is **not** OpenMX and not an official successor of OpenMX. It is impl
 
 ## Status
 
-Early development; no self-consistent calculation runs yet. The plan is tracked in the issues (`#1`). What exists:
+Early development. A non-spin-polarized Cluster SCF runs from an input file; its total energies do not yet all agree
+with the reference at the target accuracy. The plan is tracked in the issues (`#1`). What exists:
 
 - `sphaira-comm`: the `Comm` trait with `SelfComm`, `SimComm` (ranks as threads) and `MpiComm` (feature `mpi`).
 - `sphaira-atomdata`: PAO and VPS readers, radial tables, spherical Bessel transforms, real spherical harmonics.
@@ -17,7 +18,17 @@ Early development; no self-consistent calculation runs yet. The plan is tracked 
 - `sphaira-twocenter`: `S`, `T`, `V_NL`, `V_NA` (projector expansion), `H0` and the screened pair energies
   `Ucore`, `UH0`.
 - `sphaira-grid`: grid specification, partition, fields, atom spheres, communication plans and constant fields.
-- `sphaira-scf`, `sphaira-cli`: placeholders.
+- `sphaira-scf`: Bloch sums, eigenproblem, occupations, density matrix, simple and RMM-DIIS mixing, total energy and
+  the Cluster SCF driver.
+- `sphaira-cli`: reads an input file and runs one single-point Cluster SCF.
+
+```
+cargo run --release -p sphaira-cli -- input.dat --data data/DFT_DATA19
+```
+
+The total energy of H2 agrees with the reference output at `1e-7` Ha. Methane differs by `6e-7` Ha, mostly in `Uxc`
+([sphaira-rs#30](https://github.com/shinaoka/sphaira-rs/issues/30)); its test is ignored. Both comparisons need the
+private fixtures: `cargo test -p sphaira-cli --test fixtures --profile ci`.
 
 The fixture tests of `sphaira-twocenter` compare H2, methane and diamond (Ndia2) with the reference output at `1e-7`
 Ha (`UH0` of diamond at `5e-7` Ha). The fixtures repository is private, so public CI skips them; run them with

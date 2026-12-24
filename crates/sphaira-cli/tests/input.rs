@@ -53,10 +53,10 @@ fn keywords_outside_the_scope_are_errors() {
     let with = |line: &str| Input::parse(&format!("{DECK}{line}\n"));
     let line = DECK.lines().count() + 1;
     assert_eq!(
-        with("scf.restart on"),
+        with("scf.restarts on"),
         Err(InputError::UnknownKeyword {
             line,
-            keyword: "scf.restart".to_string()
+            keyword: "scf.restarts".to_string()
         })
     );
     assert_eq!(
@@ -68,6 +68,7 @@ fn keywords_outside_the_scope_are_errors() {
     );
     for bad in [
         "scf.SpinPolarization on",
+        "scf.restart on",
         "scf.Kgrid 2 2 2",
         "scf.Mixing.EveryPulay 2",
     ] {

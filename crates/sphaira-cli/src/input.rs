@@ -5,7 +5,7 @@
 //! error, never silently ignored. A few keywords of the reference decks that cannot change the
 //! result of a single-point SCF are accepted and ignored: `System.CurrrentDirectory`,
 //! `level.of.stdout`, `level.of.fileout`, `scf.lapack.dste`, `HS.fileout`, and `MD.maxIter`,
-//! `MD.TimeStep`, `MD.Opt.criterion` next to `MD.Type nomd`.
+//! `MD.TimeStep`, `MD.Opt.criterion`, `MD.Opt.DIIS_Mixing` next to `MD.Type nomd`.
 
 use std::collections::HashMap;
 
@@ -115,6 +115,7 @@ const SCALARS: &[&str] = &[
     "atoms.unitvectors.unit",
     "scf.xctype",
     "scf.spinpolarization",
+    "scf.restart",
     "scf.electronictemperature",
     "scf.energycutoff",
     "scf.ngrid",
@@ -144,6 +145,7 @@ const IGNORED: &[&str] = &[
     "md.maxiter",
     "md.timestep",
     "md.opt.criterion",
+    "md.opt.diis_mixing",
 ];
 
 const BLOCKS: &[&str] = &[
@@ -328,6 +330,10 @@ impl Input {
         let spin = raw.word("scf.spinpolarization")?.unwrap_or("off");
         if !spin.eq_ignore_ascii_case("off") {
             return Err(value_error("scf.SpinPolarization", "only off is supported"));
+        }
+        let restart = raw.word("scf.restart")?.unwrap_or("off");
+        if !restart.eq_ignore_ascii_case("off") {
+            return Err(value_error("scf.restart", "only off is supported"));
         }
         let solver = raw
             .word("scf.eigenvaluesolver")?
