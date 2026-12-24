@@ -67,10 +67,14 @@ fn keywords_outside_the_scope_are_errors() {
         })
     );
     for bad in [
-        "scf.SpinPolarization on",
+        "scf.SpinPolarization nc",
+        "scf.Hubbard.U on",
+        "scf.SpinOrbit.Coupling on",
+        "scf.partialCoreCorrection off",
         "scf.restart on",
         "scf.Kgrid 2 2 2",
-        "scf.Mixing.EveryPulay 2",
+        "scf.Mixing.EveryPulay 0",
+        "scf.Kerker.factor -1.0",
     ] {
         assert!(matches!(with(bad), Err(InputError::Value { .. })), "{bad}");
     }

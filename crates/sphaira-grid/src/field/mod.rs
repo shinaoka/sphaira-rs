@@ -879,6 +879,29 @@ impl RecipField {
         }
     }
 
+    /// Multiplies each reciprocal mode across all spins by a real mode-dependent factor
+    /// `factor(k, G)` (`data-structures.md` §6.2, §6.5).
+    ///
+    /// For [`SpectrumKind::HalfLastAxis`], conjugate pairs (weight `2.0`) are scaled by the
+    /// conjugate-averaged factor `0.5 * (factor(k, G) + factor(k_conj, G_conj))`, matching the
+    /// real part of the inverse transform of a full-spectrum mode multiplication even for odd
+    /// division numbers under [`GIndexConvention::OpenMx`].
+    pub fn scale_by_mode_mut<F>(&mut self, mut factor: F)
+    where
+        F: FnMut([isize; 3], [f64; 3]) -> f64,
+    {
+        scale_by_mode_local(
+            &self.spec,
+            &self.partition,
+            self.rank,
+            self.n_spin,
+            self.spectrum,
+            self.g_convention,
+            &mut self.data,
+            &mut factor,
+        );
+    }
+
     /// Adds `alpha * other` to `self` in place (`self += alpha * other`).
     ///
     /// # Errors
@@ -1082,9 +1105,37 @@ impl MixingRecipField {
         self.inner.partition()
     }
 
+    /// Owning rank of this local piece.
+    pub fn rank(&self) -> usize {
+        self.inner.rank()
+    }
+
     /// Number of spin channels (`1` or `2`).
     pub fn n_spin(&self) -> usize {
         self.inner.n_spin()
+    }
+
+    /// Multiplies all entries by real scalar `alpha` in place.
+    pub fn scale_mut(&mut self, alpha: f64) {
+        self.inner.scale_mut(alpha);
+    }
+
+    /// Adds `alpha * other` to `self` in place (`self += alpha * other`).
+    ///
+    /// # Errors
+    ///
+    /// Same as [`RecipField::axpy_mut`].
+    pub fn axpy_mut(&mut self, alpha: f64, other: &Self) -> Result<(), GridError> {
+        self.inner.axpy_mut(alpha, &other.inner)
+    }
+
+    /// Multiplies each reciprocal mode across all spins by a real mode-dependent factor
+    /// `factor(k, G)` (`data-structures.md` §6.5, `density-mixing.md` §4).
+    pub fn scale_by_mode_mut<F>(&mut self, factor: F)
+    where
+        F: FnMut([isize; 3], [f64; 3]) -> f64,
+    {
+        self.inner.scale_by_mode_mut(factor);
     }
 
     /// Full vs half-spectrum layout.
@@ -1221,6 +1272,82 @@ where
         }
     }
     sum
+}
+
+#[allow(clippy::too_many_arguments)]
+// INVARIANT: internal helper mirroring `weighted_inner_product_local` for mode-wise scaling.
+fn scale_by_mode_local<F>(
+    spec: &GridSpec,
+    partition: &GridPartition,
+    rank: usize,
+    n_spin: usize,
+    spectrum: SpectrumKind,
+    g_convention: GIndexConvention,
+    data: &mut [Complex<f64>],
+    factor: &mut F,
+) where
+    F: FnMut([isize; 3], [f64; 3]) -> f64,
+{
+    let [r0, r1, r2] = partition.local_ranges(rank);
+    let local_len = partition.local_len(rank);
+    if local_len == 0 {
+        return;
+    }
+    let [n0, n1, n2] = spec.divisions();
+    let [b0, b1, b2] = *spec.reciprocal_lattice();
+
+    let mut local_idx = 0usize;
+    for kappa0 in r0 {
+        let k0 = g_convention.map_index(kappa0, n0);
+        let f0 = k0 as f64;
+        let conj_kappa0 = if kappa0 == 0 { 0 } else { n0 - kappa0 };
+        let conj_k0 = g_convention.map_index(conj_kappa0, n0);
+        let cf0 = conj_k0 as f64;
+        for kappa1 in r1.clone() {
+            let k1 = g_convention.map_index(kappa1, n1);
+            let f1 = k1 as f64;
+            let g01 = [
+                f0 * b0[0] + f1 * b1[0],
+                f0 * b0[1] + f1 * b1[1],
+                f0 * b0[2] + f1 * b1[2],
+            ];
+            let conj_kappa1 = if kappa1 == 0 { 0 } else { n1 - kappa1 };
+            let conj_k1 = g_convention.map_index(conj_kappa1, n1);
+            let cf1 = conj_k1 as f64;
+            let cg01 = [
+                cf0 * b0[0] + cf1 * b1[0],
+                cf0 * b0[1] + cf1 * b1[1],
+                cf0 * b0[2] + cf1 * b1[2],
+            ];
+            for kappa2 in r2.clone() {
+                let k2 = g_convention.map_index(kappa2, n2);
+                let f2 = k2 as f64;
+                let g_vec = [
+                    g01[0] + f2 * b2[0],
+                    g01[1] + f2 * b2[1],
+                    g01[2] + f2 * b2[2],
+                ];
+                let scale = if spectrum.conjugate_weight(kappa2, n2) == 2.0 {
+                    let conj_kappa2 = n2 - kappa2;
+                    let conj_k2 = g_convention.map_index(conj_kappa2, n2);
+                    let cf2 = conj_k2 as f64;
+                    let cg_vec = [
+                        cg01[0] + cf2 * b2[0],
+                        cg01[1] + cf2 * b2[1],
+                        cg01[2] + cf2 * b2[2],
+                    ];
+                    0.5 * (factor([k0, k1, k2], g_vec)
+                        + factor([conj_k0, conj_k1, conj_k2], cg_vec))
+                } else {
+                    factor([k0, k1, k2], g_vec)
+                };
+                for s in 0..n_spin {
+                    data[s * local_len + local_idx] *= scale;
+                }
+                local_idx += 1;
+            }
+        }
+    }
 }
 
 pub(crate) fn validate_spin_count(n_spin: usize) -> Result<(), GridError> {

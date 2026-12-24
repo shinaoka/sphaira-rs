@@ -28,6 +28,8 @@ fn run<C: Comm>(comm: &C) -> (bool, Vec<EnergyTerms>, Vec<Vec<f64>>) {
     .unwrap();
     let params = ScfParams {
         xc: XcFunctional::GgaPbe,
+        spin_polarized: false,
+        pcc_open_core: Vec::new(),
         energy_cutoff_ry: 40.0,
         ngrid: None,
         temperature: 300.0,

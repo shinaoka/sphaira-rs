@@ -9,7 +9,7 @@
 
 use std::collections::HashMap;
 
-use sphaira_grid::XcFunctional;
+use sphaira_grid::{PccOpenCore, XcFunctional};
 use sphaira_scf::{MixingMethod, MixingParams};
 use thiserror::Error;
 
@@ -88,6 +88,10 @@ pub struct Input {
     pub lattice: Option<[[f64; 3]; 3]>,
     /// `scf.XcType`.
     pub xc: XcFunctional,
+    /// `scf.SpinPolarization` (`false` for `off`, `true` for collinear `on`).
+    pub spin_polarized: bool,
+    /// Per-species `scf.pcc.opencore` flags in [`Self::species`] order.
+    pub pcc_open_core: Vec<PccOpenCore>,
     /// `scf.ElectronicTemperature` (K).
     pub temperature: f64,
     /// `scf.energycutoff` (Ry).
@@ -115,6 +119,9 @@ const SCALARS: &[&str] = &[
     "atoms.unitvectors.unit",
     "scf.xctype",
     "scf.spinpolarization",
+    "scf.hubbard.u",
+    "scf.spinorbit.coupling",
+    "scf.partialcorecorrection",
     "scf.restart",
     "scf.electronictemperature",
     "scf.energycutoff",
@@ -126,6 +133,7 @@ const SCALARS: &[&str] = &[
     "scf.init.mixing.weight",
     "scf.min.mixing.weight",
     "scf.max.mixing.weight",
+    "scf.kerker.factor",
     "scf.mixing.history",
     "scf.mixing.startpulay",
     "scf.mixing.everypulay",
@@ -152,6 +160,7 @@ const BLOCKS: &[&str] = &[
     "definition.of.atomic.species",
     "atoms.speciesandcoordinates",
     "atoms.unitvectors",
+    "scf.pcc.opencore",
 ];
 
 struct Raw {
@@ -327,9 +336,34 @@ impl Input {
         {
             return Err(value_error("MD.Type", "only nomd is supported"));
         }
-        let spin = raw.word("scf.spinpolarization")?.unwrap_or("off");
-        if !spin.eq_ignore_ascii_case("off") {
-            return Err(value_error("scf.SpinPolarization", "only off is supported"));
+        let spin_polarized = match raw
+            .word("scf.spinpolarization")?
+            .map(str::to_ascii_lowercase)
+            .as_deref()
+        {
+            None | Some("off") => false,
+            Some("on") => true,
+            Some(other) => {
+                return Err(value_error(
+                    "scf.SpinPolarization",
+                    format!("only on or off is supported, got `{other}`"),
+                ));
+            }
+        };
+        if raw.switch("scf.hubbard.u", false)? {
+            return Err(value_error("scf.Hubbard.U", "only off is supported"));
+        }
+        if raw.switch("scf.spinorbit.coupling", false)? {
+            return Err(value_error(
+                "scf.SpinOrbit.Coupling",
+                "only off is supported",
+            ));
+        }
+        if !raw.switch("scf.partialcorecorrection", true)? {
+            return Err(value_error(
+                "scf.partialCoreCorrection",
+                "only on is supported",
+            ));
         }
         let restart = raw.word("scf.restart")?.unwrap_or("off");
         if !restart.eq_ignore_ascii_case("off") {
@@ -355,9 +389,23 @@ impl Input {
                 "only off is supported",
             ));
         }
-        if raw.parsed("scf.mixing.everypulay", 1usize)? != 1 {
-            return Err(value_error("scf.Mixing.EveryPulay", "only 1 is supported"));
+        let every_pulay = raw.parsed("scf.mixing.everypulay", 1usize)?;
+        if every_pulay == 0 {
+            return Err(value_error(
+                "scf.Mixing.EveryPulay",
+                "must be at least 1",
+            ));
         }
+        let kerker_factor = match raw.word("scf.kerker.factor")? {
+            None => None,
+            Some(w) => {
+                let v = number("scf.Kerker.factor", w)?;
+                if v <= 0.0 {
+                    return Err(value_error("scf.Kerker.factor", "must be positive"));
+                }
+                Some(v)
+            }
+        };
 
         let xc = match raw
             .word("scf.xctype")?
@@ -373,6 +421,12 @@ impl Input {
                 return Err(value_error("scf.XcType", format!("unsupported `{other}`")));
             }
         };
+        if spin_polarized && !xc.supports_spin_polarized() {
+            return Err(value_error(
+                "scf.XcType",
+                "LDA cannot be used with scf.SpinPolarization on; use LSDA-CA, LSDA-PW or GGA-PBE",
+            ));
+        }
 
         let defaults = MixingParams::default();
         let method = match raw
@@ -382,10 +436,12 @@ impl Input {
         {
             None | Some("simple") => MixingMethod::Simple,
             Some("rmm-diis") => MixingMethod::RmmDiis,
+            Some("kerker") => MixingMethod::Kerker,
+            Some("rmm-diisk") => MixingMethod::RmmDiisk,
             Some(other) => {
                 return Err(value_error(
                     "scf.Mixing.Type",
-                    format!("unsupported `{other}`; use Simple or RMM-DIIS"),
+                    format!("unsupported `{other}`; use Simple, RMM-DIIS, Kerker or RMM-DIISK"),
                 ));
             }
         };
@@ -396,6 +452,8 @@ impl Input {
             max_weight: raw.parsed("scf.max.mixing.weight", defaults.max_weight)?,
             history: raw.parsed("scf.mixing.history", defaults.history)?,
             start_pulay: raw.parsed("scf.mixing.startpulay", defaults.start_pulay)?,
+            every_pulay,
+            kerker_factor,
         };
 
         let species: Vec<SpeciesInput> = raw
@@ -421,6 +479,40 @@ impl Input {
                 "Species.Number",
                 "does not match the species block",
             ));
+        }
+
+        let mut pcc_open_core = vec![PccOpenCore::Balanced; species.len()];
+        if let Some(rows) = raw.blocks.get("scf.pcc.opencore") {
+            let key = "scf.pcc.opencore";
+            let mut seen = vec![false; species.len()];
+            for row in rows {
+                let [label, code_str] = row.as_slice() else {
+                    return Err(value_error(key, "expected `species (-1|0|+1)` per line"));
+                };
+                let idx = species
+                    .iter()
+                    .position(|s| &s.label == label)
+                    .ok_or_else(|| value_error(key, format!("unknown species `{label}`")))?;
+                if seen[idx] {
+                    return Err(value_error(
+                        key,
+                        format!("duplicate entry for species `{label}`"),
+                    ));
+                }
+                seen[idx] = true;
+                let code: i32 = code_str
+                    .parse()
+                    .map_err(|_| value_error(key, format!("cannot read `{code_str}`")))?;
+                let oc = PccOpenCore::from_code(code)
+                    .map_err(|e| value_error(key, e.to_string()))?;
+                if !spin_polarized && oc != PccOpenCore::Balanced {
+                    return Err(value_error(
+                        key,
+                        "open-core values (+1/-1) require scf.SpinPolarization on",
+                    ));
+                }
+                pcc_open_core[idx] = oc;
+            }
         }
 
         let unit = raw.unit("atoms.speciesandcoordinates.unit")?;
@@ -477,6 +569,8 @@ impl Input {
             atoms,
             lattice,
             xc,
+            spin_polarized,
+            pcc_open_core,
             temperature: raw.parsed("scf.electronictemperature", 300.0)?,
             energy_cutoff_ry: raw.parsed("scf.energycutoff", 220.0)?,
             ngrid,

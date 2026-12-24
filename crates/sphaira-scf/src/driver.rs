@@ -1,9 +1,11 @@
-//! The non-spin-polarized Cluster SCF (`density-mixing.md`, "Overview of the SCF loop";
-//! `data-structures.md` §8).
+//! The collinear Cluster SCF (`density-mixing.md`, "Overview of the SCF loop";
+//! `data-structures.md` §8), supporting both non-spin-polarized (`n_spin = 1`) and collinear
+//! spin-polarized (`n_spin = 2`) calculations.
 //!
 //! One iteration is the sequence of stages: Hamiltonian of the input density, Hamiltonian mixing
 //! (first stage of `RMM-DIIS`), eigenproblem and output density matrix, output density and energy
-//! terms, convergence check, density-matrix mixing, next input density.
+//! terms, convergence check, mixing (density matrix or reciprocal-space density), next input
+//! density.
 //!
 //! The energy terms of an iteration are evaluated with the output density matrix: traces with
 //! `ρ_out`, grid terms with the density built from `ρ_out`.
@@ -29,16 +31,24 @@ use sphaira_twocenter::{
 };
 
 use crate::eigen::Regularization;
-use crate::energy::{EnergyTerms, atom_populations, total_density_integral, trace};
+use crate::energy::{
+    EnergyTerms, atom_spin_populations, spin_density_integral, total_density_integral, trace,
+};
 use crate::error::ScfError;
 use crate::mixing::{Mixer, MixingParams};
 use crate::stage::{EigenStage, SolverPath, StepParams};
 
 /// Run parameters of [`ClusterScf`].
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ScfParams {
     /// `scf.XcType`.
     pub xc: XcFunctional,
+    /// `scf.SpinPolarization`: `false` for non-spin-polarized (`n_spin = 1`), `true` for collinear
+    /// spin-polarized (`n_spin = 2`).
+    pub spin_polarized: bool,
+    /// Per-species `scf.pcc.opencore` flags; empty defaults to [`PccOpenCore::Balanced`] for every
+    /// species.
+    pub pcc_open_core: Vec<PccOpenCore>,
     /// `scf.energycutoff` in Ry; ignored when `ngrid` is set.
     pub energy_cutoff_ry: f64,
     /// `scf.Ngrid`.
@@ -59,6 +69,13 @@ pub struct ScfParams {
     pub mixing: MixingParams,
 }
 
+impl ScfParams {
+    /// Number of spin channels (`1` when `spin_polarized == false`, `2` when `true`).
+    pub const fn n_spin(&self) -> usize {
+        if self.spin_polarized { 2 } else { 1 }
+    }
+}
+
 /// What one iteration reports.
 #[derive(Clone, Debug, PartialEq)]
 pub struct IterationRecord {
@@ -70,6 +87,11 @@ pub struct IterationRecord {
     pub mixing_weight: f64,
     /// Mulliken population of each atom (both spins) of the output density matrix.
     pub populations: Vec<f64>,
+    /// Per-atom spin-resolved Mulliken populations `[up, down]` (`up + down == populations[i]`,
+    /// `up - down` is the local spin moment in `μ_B`).
+    pub spin_populations: Vec<[f64; 2]>,
+    /// Total spin magnetic moment `Σ_I (q_I^↑ - q_I^↓)` in `μ_B`.
+    pub total_spin_moment: f64,
     /// Chemical potential in Hartree.
     pub mu: f64,
     /// Energy terms of the output density matrix.
@@ -137,6 +159,26 @@ impl<'a> ClusterScf<'a> {
         params: ScfParams,
         comm: &C,
     ) -> Result<Self, ScfError> {
+        let n_spin = params.n_spin();
+        if params.spin_polarized && !params.xc.supports_spin_polarized() {
+            return Err(ScfError::Input {
+                detail: "scf.XcType LDA cannot be combined with scf.SpinPolarization on; use LSDA-CA, LSDA-PW or GGA-PBE"
+                    .to_string(),
+            });
+        }
+        let open_core = if params.pcc_open_core.is_empty() {
+            vec![PccOpenCore::Balanced; species.len()]
+        } else if params.pcc_open_core.len() == species.len() {
+            params.pcc_open_core.clone()
+        } else {
+            return Err(ScfError::Input {
+                detail: format!(
+                    "pcc_open_core length ({}) must be 0 or match species.len() ({})",
+                    params.pcc_open_core.len(),
+                    species.len()
+                ),
+            });
+        };
         let layout = Arc::new(OrbitalLayout::new(structure, species)?);
         let graph = Arc::new(PairGraph::from_species(structure, species)?);
         let atoms = Arc::new(AtomPartition::new(structure, &layout, &graph, comm.size())?);
@@ -148,7 +190,7 @@ impl<'a> ClusterScf<'a> {
             Arc::clone(&layout),
             Arc::clone(&atoms),
             comm.rank(),
-            1,
+            n_spin,
             &tables,
         )?;
         let screening = compute_screening_factors(&tables.electrostatics)?;
@@ -180,7 +222,6 @@ impl<'a> ClusterScf<'a> {
             .iter()
             .map(SpeciesGridTables::from_species)
             .collect::<Result<Vec<_>, _>>()?;
-        let open_core = vec![PccOpenCore::Balanced; species.len()];
         let fields = ConstantFields::build(
             comm,
             structure,
@@ -188,7 +229,7 @@ impl<'a> ClusterScf<'a> {
             &open_core,
             &spheres,
             &plan,
-            1,
+            n_spin,
             !params.vna_projector,
         )?;
         let correction = compute_atomic_xc_correction(
@@ -210,11 +251,12 @@ impl<'a> ClusterScf<'a> {
             .iter()
             .map(|s| species[s.index()].valence_charge())
             .sum();
+        let n_electrons = n_valence - params.charge;
         Ok(Self {
             structure,
             species,
             params,
-            n_electrons: n_valence - params.charge,
+            n_electrons,
             graph,
             matrices,
             pairs,
@@ -244,10 +286,19 @@ impl<'a> ClusterScf<'a> {
         density: &RealField,
         comm: &C,
     ) -> Result<Potentials, ScfError> {
-        // δn = n - n^a with `density` holding n / 2.
+        // δn = n - n^a, where n = 2 n_0 (n_spin = 1) or n = n_↑ + n_↓ (n_spin = 2).
         let mut delta_n = self.fields.atomic_density.clone();
         delta_n.scale_mut(-1.0);
-        delta_n.axpy_mut(2.0, density)?;
+        if density.n_spin() == 1 {
+            delta_n.axpy_mut(2.0, density)?;
+        } else {
+            let dst = delta_n.spin_slice_mut(Spin::new(0));
+            let up = density.spin_slice(Spin::new(0));
+            let dn = density.spin_slice(Spin::new(1));
+            for ((d, &u), &v) in dst.iter_mut().zip(up).zip(dn) {
+                *d += u + v;
+            }
+        }
         let delta_v_h = self.poisson.solve(comm, &delta_n)?.potential;
         let xc = compute_xc_grid(
             comm,
@@ -265,12 +316,22 @@ impl<'a> ClusterScf<'a> {
         comm: &C,
     ) -> Result<BlockMatrix<f64>, ScfError> {
         let mut local = potentials.xc.v_xc.clone();
-        local.axpy_mut(1.0, &potentials.delta_v_h)?;
+        let dvh = potentials.delta_v_h.spin_slice(Spin::new(0));
+        for s in 0..local.n_spin() {
+            for (dst, &v) in local.spin_slice_mut(Spin::new(s)).iter_mut().zip(dvh) {
+                *dst += v;
+            }
+        }
         let mut h = if self.params.vna_projector {
             self.matrices.h0.clone()
         } else {
             if let Some(v_na) = &self.fields.v_na {
-                local.axpy_mut(1.0, v_na)?;
+                let vna = v_na.spin_slice(Spin::new(0));
+                for s in 0..local.n_spin() {
+                    for (dst, &v) in local.spin_slice_mut(Spin::new(s)).iter_mut().zip(vna) {
+                        *dst += v;
+                    }
+                }
             }
             self.matrices.kinetic.axpy(1.0, &self.matrices.v_nl)?
         };
@@ -335,7 +396,7 @@ impl<'a> ClusterScf<'a> {
             u_xc1: u_xc.u_xc1,
             u_core: self.pairs.u_core,
             double_counting_hartree: total_density_integral(out, &h_potentials.delta_v_h, comm),
-            double_counting_xc: total_density_integral(out, &h_potentials.xc.v_xc, comm),
+            double_counting_xc: spin_density_integral(out, &h_potentials.xc.v_xc, comm),
         })
     }
 
@@ -352,11 +413,12 @@ impl<'a> ClusterScf<'a> {
         comm: &C,
         mut report: impl FnMut(&IterationRecord),
     ) -> Result<ScfResult, ScfError> {
+        let n_spin = self.params.n_spin();
         let mut mixer = Mixer::new(self.params.mixing)?;
         let mut stage = EigenStage::<f64>::new(
             &self.matrices.overlap,
             KMesh::gamma(),
-            1,
+            n_spin,
             Regularization::RULE_A,
             comm,
         )?;
@@ -364,18 +426,9 @@ impl<'a> ClusterScf<'a> {
             acc + self.species[s.index()].num_basis_functions()
         });
 
-        let mut input = RealField::zeros(
-            Arc::clone(self.spheres.spec()),
-            Arc::clone(&self.grid_partition),
-            comm.rank(),
-            1,
-        )?;
-        input
-            .spin_slice_mut(Spin::new(0))
-            .copy_from_slice(self.fields.initial_density.spin_slice(Spin::new(0)));
-
+        let mut input = self.fields.initial_density.clone();
         let mut history: Vec<IterationRecord> = Vec::new();
-        let mut density = self.matrices.overlap.zeros_like();
+        let mut density = self.matrices.h0.zeros_like();
         let mut converged = false;
         for n in 1..=self.params.max_iterations {
             let potentials = self.potentials(&input, comm)?;
@@ -407,19 +460,45 @@ impl<'a> ClusterScf<'a> {
                     .is_some_and(|p| (u_ele - p.energy.u_ele).abs() < self.params.criterion)
                 && mixer.norm() < 10.0 * self.params.criterion;
             if !converged {
-                let next = mixer.mix_density(n, &density, comm)?;
-                // Unmixed output: its density is already known.
-                input = if next == density {
-                    out
+                if mixer.method().is_reciprocal_density() {
+                    let n_in_g = self
+                        .poisson
+                        .forward_fft(comm, &input)?
+                        .into_mixing_unnormalized();
+                    let n_out_g = self
+                        .poisson
+                        .forward_fft(comm, &out)?
+                        .into_mixing_unnormalized();
+                    let next_g = mixer.mix_recip_density(n, &n_in_g, &n_out_g, comm)?;
+                    input = if n == 1 {
+                        input
+                    } else {
+                        self.poisson.inverse_fft(
+                            comm,
+                            &next_g.into_normalized(),
+                            Arc::clone(&self.grid_partition),
+                        )?
+                    };
                 } else {
-                    self.density(&next, comm)?
-                };
+                    let next = mixer.mix_density(n, &density, comm)?;
+                    // Unmixed output: its density is already known.
+                    input = if next == density {
+                        out
+                    } else {
+                        self.density(&next, comm)?
+                    };
+                }
             }
+            let spin_populations = atom_spin_populations(&density, &self.matrices.overlap, comm)?;
+            let populations: Vec<f64> = spin_populations.iter().map(|[u, d]| u + d).collect();
+            let total_spin_moment: f64 = spin_populations.iter().map(|[u, d]| u - d).sum();
             let record = IterationRecord {
                 iteration: n,
                 norm_rd: mixer.norm().sqrt(),
                 mixing_weight: mixer.weight(),
-                populations: atom_populations(&density, &self.matrices.overlap, comm)?,
+                populations,
+                spin_populations,
+                total_spin_moment,
                 mu: step.occupations.mu,
                 energy,
             };

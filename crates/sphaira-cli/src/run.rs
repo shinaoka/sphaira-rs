@@ -90,6 +90,8 @@ impl System {
 fn params(input: &Input, precision: OrbitalPrecision) -> ScfParams {
     ScfParams {
         xc: input.xc,
+        spin_polarized: input.spin_polarized,
+        pcc_open_core: input.pcc_open_core.clone(),
         energy_cutoff_ry: input.energy_cutoff_ry,
         ngrid: input.ngrid,
         temperature: input.temperature,
@@ -102,16 +104,33 @@ fn params(input: &Input, precision: OrbitalPrecision) -> ScfParams {
     }
 }
 
-fn write_record(out: &mut impl Write, r: &IterationRecord) -> std::io::Result<()> {
-    writeln!(
-        out,
-        "SCF={:4}  NormRD={:16.12}  Uele={:18.12}  mu={:18.12}  Utot={:18.12}",
-        r.iteration,
-        r.norm_rd,
-        r.energy.u_ele,
-        r.mu,
-        r.energy.total()
-    )
+fn write_record(
+    out: &mut impl Write,
+    r: &IterationRecord,
+    spin_polarized: bool,
+) -> std::io::Result<()> {
+    if spin_polarized {
+        writeln!(
+            out,
+            "SCF={:4}  NormRD={:16.12}  Uele={:18.12}  mu={:18.12}  Utot={:18.12}  M={:13.9}",
+            r.iteration,
+            r.norm_rd,
+            r.energy.u_ele,
+            r.mu,
+            r.energy.total(),
+            r.total_spin_moment
+        )
+    } else {
+        writeln!(
+            out,
+            "SCF={:4}  NormRD={:16.12}  Uele={:18.12}  mu={:18.12}  Utot={:18.12}",
+            r.iteration,
+            r.norm_rd,
+            r.energy.u_ele,
+            r.mu,
+            r.energy.total()
+        )
+    }
 }
 
 /// Runs the SCF of `input` with the data files under `data`, writing per-iteration lines and the
@@ -141,9 +160,10 @@ pub fn run_scf<C: Comm>(
         scf.n_electrons()
     )?;
     let mut written = Ok(());
+    let spin_polarized = input.spin_polarized;
     let result = scf.run(comm, |record| {
         if written.is_ok() {
-            written = write_record(out, record);
+            written = write_record(out, record, spin_polarized);
         }
     })?;
     written?;
@@ -175,6 +195,30 @@ pub fn run_scf<C: Comm>(
             last.energy.harris_total() - last.energy.total()
         )?;
         writeln!(out, "Chemical potential (Hartree) {:18.12}", last.mu)?;
+        if spin_polarized {
+            writeln!(
+                out,
+                "Total spin moment (muB) {:14.9}",
+                last.total_spin_moment
+            )?;
+            writeln!(
+                out,
+                "  Atom  Species        Up spin      Down spin            Sum           Diff"
+            )?;
+            for (i, &[up, dn]) in last.spin_populations.iter().enumerate() {
+                let label = &input.species[input.atoms[i].species].label;
+                writeln!(
+                    out,
+                    "  {:4}  {:<7} {:14.9} {:14.9} {:14.9} {:14.9}",
+                    i + 1,
+                    label,
+                    up,
+                    dn,
+                    up + dn,
+                    up - dn
+                )?;
+            }
+        }
     }
     Ok(result)
 }
