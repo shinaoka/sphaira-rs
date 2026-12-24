@@ -164,6 +164,12 @@ pub fn run_scf<C: Comm>(
         }
         writeln!(
             out,
+            "  Utot/atom {:17.12}  (Utot / {} atoms)",
+            last.energy.total() / system.structure.n_atoms() as f64,
+            system.structure.n_atoms()
+        )?;
+        writeln!(
+            out,
             "  Harris-type Utot {:20.12}  (difference {:+.3e})",
             last.energy.harris_total(),
             last.energy.harris_total() - last.energy.total()
