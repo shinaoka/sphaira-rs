@@ -85,6 +85,29 @@ pub(crate) fn trace<C: Comm>(
     Ok(2.0 * rho.inner_product(x, comm)?)
 }
 
+/// Mulliken population of each atom over both spins, `2 Σ_J Σ_μν ρ_{Iμ,Jν} S_{Iμ,Jν}`, for the
+/// non-spin-polarized `rho` (per spin). Collective.
+pub(crate) fn atom_populations<C: Comm>(
+    rho: &BlockMatrix<f64>,
+    overlap: &BlockMatrix<f64>,
+    comm: &C,
+) -> Result<Vec<f64>, ScfError> {
+    let mut local = vec![0.0; rho.graph().n_atoms()];
+    for (i, &pair) in rho.local_pairs().iter().enumerate() {
+        let s = overlap
+            .block(Spin::new(0), pair)
+            .ok_or_else(|| ScfError::Input {
+                detail: "density and overlap matrices are distributed differently".to_string(),
+            })?;
+        let block = rho.local_block(Spin::new(0), i);
+        local[rho.graph().pair_row(pair).index()] +=
+            2.0 * block.iter().zip(s).map(|(&a, &b)| a * b).sum::<f64>();
+    }
+    let mut total = vec![0.0; local.len()];
+    comm.allreduce_ordered(&local, &mut total);
+    Ok(total)
+}
+
 /// `ΔV Σ_p n(r_p) f(r_p)` for the total density `n = 2 n_half` (ordered reduction). Collective.
 pub(crate) fn total_density_integral<C: Comm>(
     half_density: &RealField,

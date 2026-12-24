@@ -29,7 +29,7 @@ use sphaira_twocenter::{
 };
 
 use crate::eigen::Regularization;
-use crate::energy::{EnergyTerms, total_density_integral, trace};
+use crate::energy::{EnergyTerms, atom_populations, total_density_integral, trace};
 use crate::error::ScfError;
 use crate::mixing::{Mixer, MixingParams};
 use crate::stage::{EigenStage, SolverPath, StepParams};
@@ -60,12 +60,16 @@ pub struct ScfParams {
 }
 
 /// What one iteration reports.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct IterationRecord {
     /// Iteration number `n >= 1`.
     pub iteration: usize,
     /// NormRD after this iteration (square root of the most recent squared norm).
     pub norm_rd: f64,
+    /// Simple-mixing weight after this iteration ([`Mixer::weight`]).
+    pub mixing_weight: f64,
+    /// Mulliken population of each atom (both spins) of the output density matrix.
+    pub populations: Vec<f64>,
     /// Chemical potential in Hartree.
     pub mu: f64,
     /// Energy terms of the output density matrix.
@@ -414,6 +418,8 @@ impl<'a> ClusterScf<'a> {
             let record = IterationRecord {
                 iteration: n,
                 norm_rd: mixer.norm().sqrt(),
+                mixing_weight: mixer.weight(),
+                populations: atom_populations(&density, &self.matrices.overlap, comm)?,
                 mu: step.occupations.mu,
                 energy,
             };

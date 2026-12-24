@@ -10,7 +10,7 @@ use sphaira_grid::{OrbitalPrecision, XcFunctional};
 use sphaira_scf::{ClusterScf, EnergyTerms, MixingMethod, MixingParams, ScfParams};
 use sphaira_structure::Structure;
 
-fn run<C: Comm>(comm: &C) -> (bool, Vec<EnergyTerms>) {
+fn run<C: Comm>(comm: &C) -> (bool, Vec<EnergyTerms>, Vec<Vec<f64>>) {
     let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/DFT_DATA19");
     let species = [SpeciesData::from_files(
         "H5.0-s1",
@@ -47,12 +47,17 @@ fn run<C: Comm>(comm: &C) -> (bool, Vec<EnergyTerms>) {
     (
         result.converged,
         result.history.iter().map(|r| r.energy).collect(),
+        result
+            .history
+            .iter()
+            .map(|r| r.populations.clone())
+            .collect(),
     )
 }
 
 #[test]
 fn h2_scf_converges_and_agrees_for_every_rank_count() {
-    let (converged, reference) = run(&SelfComm);
+    let (converged, reference, populations) = run(&SelfComm);
     assert!(converged);
     let last = reference.last().unwrap();
     assert!((last.total() - last.harris_total()).abs() < 1e-8);
@@ -61,11 +66,21 @@ fn h2_scf_converges_and_agrees_for_every_rank_count() {
         reference,
         "repeated runs are bitwise equal"
     );
+    // Two equivalent atoms share the two electrons.
+    for atoms in &populations {
+        assert!(
+            atoms.iter().all(|&q| (q - 1.0).abs() < 1e-8),
+            "{populations:?}"
+        );
+    }
 
     for p in [2, 3, 5] {
-        for (converged, history) in SimComm::run(p, run) {
+        for (converged, history, atoms) in SimComm::run(p, run) {
             assert!(converged, "P = {p}");
             assert_eq!(history.len(), reference.len(), "P = {p}");
+            for (a, b) in atoms.concat().iter().zip(populations.concat()) {
+                assert!((a - b).abs() < 1e-11, "P = {p}");
+            }
             for (a, b) in history.iter().zip(&reference) {
                 assert!((a.total() - b.total()).abs() < 1e-11, "P = {p}");
                 assert!((a.u_ele - b.u_ele).abs() < 1e-11, "P = {p}");
