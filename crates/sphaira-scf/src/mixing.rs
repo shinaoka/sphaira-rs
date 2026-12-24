@@ -1,6 +1,6 @@
-//! Charge mixing: the vector space of the mixed quantity, the weight rules, the Pulay
-//! coefficients and the stages of `Simple` and `RMM-DIIS` (`density-mixing.md` §4;
-//! `data-structures.md` §6.5).
+//! Charge mixing: the vector space of the mixed quantity, the weight rules, the Kerker metric,
+//! the Pulay coefficients and the stages of `Simple`, `RMM-DIIS`, `Kerker` and `RMM-DIISK`
+//! (`density-mixing.md` §4; `data-structures.md` §6.2, §6.5).
 //!
 //! The scalar control state (weight, previous squared norm, history) is replicated: it is updated
 //! identically on every rank from reduced scalars, and the Pulay system is solved on rank 0 and
@@ -10,6 +10,7 @@ use std::collections::VecDeque;
 
 use sphaira_blocks::{BlockMatrix, CpuEngine, DenseMatrix, KScalar};
 use sphaira_comm::Comm;
+use sphaira_grid::{MixingRecipField, RecipField};
 
 use crate::error::ScfError;
 
@@ -36,7 +37,8 @@ pub trait MixVector: Clone {
         self.inner(self, comm)
     }
 
-    /// Elementwise preconditioner of the correction term (identity for block matrices).
+    /// Elementwise preconditioner of the correction term (identity for block matrices;
+    /// `1 / √K(G)` for reciprocal-space density).
     fn precondition_mut(&mut self) {}
 
     /// `self += alpha * x`.
@@ -90,6 +92,194 @@ impl MixVector for HamiltonianVector {
     }
 }
 
+/// Automatic determination of `scf.Kerker.factor` (`γ`) from the reciprocal lattice vectors
+/// `b_1, b_2, b_3` (`b_i · a_j = 2π δ_{ij}`) (`density-mixing.md` §4, "Automatic determination of
+/// the Kerker factor").
+///
+/// ```
+/// use std::f64::consts::TAU;
+/// use sphaira_scf::{auto_kerker_factor, kerker_q0};
+///
+/// // Cubic cell of side 10 bohr: b_i = 2π/10 -> q_0 = 0.5 bohr^-1.
+/// let b = TAU / 10.0;
+/// let recip = [[b, 0.0, 0.0], [0.0, b, 0.0], [0.0, 0.0, b]];
+/// assert!((kerker_q0(&recip, None) - 0.5).abs() < 1e-14);
+/// assert!((auto_kerker_factor(&recip) * b - 0.5).abs() < 1e-14);
+/// ```
+pub fn auto_kerker_factor(reciprocal_lattice: &[[f64; 3]; 3]) -> f64 {
+    let norm = |v: [f64; 3]| (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+    let b1 = norm(reciprocal_lattice[0]);
+    let b2 = norm(reciprocal_lattice[1]);
+    let b3 = norm(reciprocal_lattice[2]);
+    let b_min = b1.min(b2).min(b3);
+    let b_bar = (b1 + b2 + b3) / 3.0;
+    let delta_b = ((b2 - b1).abs() + (b3 - b2).abs() + (b1 - b3).abs()) / 3.0;
+    (0.5 / b_min) * (2.0 * delta_b / b_bar + 1.0)
+}
+
+/// Screening wavevector `q_0 = γ b_min` in bohr⁻¹ (`density-mixing.md` §4, "Kerker mixing" and
+/// "Automatic determination of the Kerker factor").
+///
+/// Uses `factor` if `Some(γ)`, otherwise [`auto_kerker_factor`].
+pub fn kerker_q0(reciprocal_lattice: &[[f64; 3]; 3], factor: Option<f64>) -> f64 {
+    let norm = |v: [f64; 3]| (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+    let b_min = norm(reciprocal_lattice[0])
+        .min(norm(reciprocal_lattice[1]))
+        .min(norm(reciprocal_lattice[2]));
+    let gamma = factor.unwrap_or_else(|| auto_kerker_factor(reciprocal_lattice));
+    gamma * b_min
+}
+
+/// Kerker diagonal metric `K_η(G) = (G² + q_0²) / (G² + (η q_0)²)` for `G ≠ 0`, and `g0_weight`
+/// at `G = 0` (`density-mixing.md` §4, "Kerker mixing" and "RMM-DIISK").
+pub fn kerker_metric(g_sq: f64, is_zero_g: bool, q0: f64, eta: f64, g0_weight: f64) -> f64 {
+    if is_zero_g {
+        g0_weight
+    } else {
+        let q0_sq = q0 * q0;
+        let eta_q0 = eta * q0;
+        (g_sq + q0_sq) / (g_sq + eta_q0 * eta_q0)
+    }
+}
+
+/// Diagonal metric and norm normalization for reciprocal-space density mixing
+/// (`density-mixing.md` §4; `data-structures.md` §6.5).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RecipMetric {
+    /// Screening wavevector `q_0` in bohr⁻¹.
+    pub q0: f64,
+    /// Long-wavelength regularization `η` (`0.2` for `Kerker`, `0.1` for `RMM-DIISK` Pulay).
+    pub eta: f64,
+    /// Metric weight at `G = 0` (`1.0` for `Kerker`, `0.5` for `RMM-DIISK` Pulay).
+    pub g0_weight: f64,
+    /// Whether `residual_norm` divides by `N_s` in addition to `N_g`
+    /// (`false`: `1 / N_g` for `Kerker`; `true`: `1 / (N_g N_s)` for `RMM-DIISK` Pulay).
+    pub divide_by_n_spin: bool,
+}
+
+impl RecipMetric {
+    /// Metric of `Kerker` and of `RMM-DIISK` before Pulay starts: `K_{0.2}(G)` with
+    /// `K_{0.2}(0) = 1` and norm normalization `1 / N_g`.
+    pub fn kerker(q0: f64) -> Self {
+        Self {
+            q0,
+            eta: 0.2,
+            g0_weight: 1.0,
+            divide_by_n_spin: false,
+        }
+    }
+
+    /// Metric of the Pulay stage of `RMM-DIISK`: `K_{0.1}(G)` with `K_{0.1}(0) = 0.5` and norm
+    /// normalization `1 / (N_g N_s)`.
+    pub fn rmm_diisk(q0: f64) -> Self {
+        Self {
+            q0,
+            eta: 0.1,
+            g0_weight: 0.5,
+            divide_by_n_spin: true,
+        }
+    }
+
+    /// Per-`G` weight `K_η(G)` for integer wavenumbers `k` and Cartesian reciprocal vector `g`.
+    pub fn weight(self, k: [isize; 3], g: [f64; 3]) -> f64 {
+        let is_zero_g = k == [0, 0, 0];
+        let g_sq = g[0] * g[0] + g[1] * g[1] + g[2] * g[2];
+        kerker_metric(g_sq, is_zero_g, self.q0, self.eta, self.g0_weight)
+    }
+}
+
+/// Reciprocal-space density `ñ(G)` (in the unnormalized forward-DFT convention of
+/// `density-mixing.md` §4) paired with its Kerker metric, implementing [`MixVector`]
+/// (`data-structures.md` §6.2, §6.5).
+#[derive(Clone, Debug)]
+pub struct RecipDensityVector {
+    field: MixingRecipField,
+    metric: RecipMetric,
+}
+
+impl RecipDensityVector {
+    /// Wraps an unnormalized reciprocal-space density field with `metric`.
+    pub fn new(field: MixingRecipField, metric: RecipMetric) -> Self {
+        Self { field, metric }
+    }
+
+    /// Converts a canonical normalized [`RecipField`] (`1 / N_g`) into the mixing convention and
+    /// pairs it with `metric` (`data-structures.md` §6.2).
+    pub fn from_recip_field(field: &RecipField, metric: RecipMetric) -> Self {
+        Self {
+            field: field.to_mixing_unnormalized(),
+            metric,
+        }
+    }
+
+    /// Converts back to the canonical normalized [`RecipField`] (`1 / N_g`).
+    pub fn into_recip_field(self) -> RecipField {
+        self.field.into_normalized()
+    }
+
+    /// Underlying unnormalized reciprocal field.
+    pub fn field(&self) -> &MixingRecipField {
+        &self.field
+    }
+
+    /// Metric used by inner products, norm normalization and preconditioning.
+    pub fn metric(&self) -> RecipMetric {
+        self.metric
+    }
+
+    /// Divides every mode by the metric `K(G)` (used for Kerker-type steps between Pulay steps
+    /// when `scf.Mixing.EveryPulay > 1`, where `G = 0` gets `1 / 0.5 = 2`).
+    pub fn divide_by_metric_mut(&mut self) {
+        let metric = self.metric;
+        self.field
+            .apply_real_multiplier_mut(|k, g| 1.0 / metric.weight(k, g));
+    }
+}
+
+impl MixVector for RecipDensityVector {
+    fn inner<C: Comm>(&self, other: &Self, comm: &C) -> Result<f64, ScfError> {
+        if self.metric != other.metric {
+            return Err(ScfError::Input {
+                detail: "RecipDensityVector operands have different Kerker metrics".to_string(),
+            });
+        }
+        let metric = self.metric;
+        Ok(self
+            .field
+            .weighted_inner_product(comm, &other.field, |k, g| metric.weight(k, g))?)
+    }
+
+    fn residual_norm<C: Comm>(&self, comm: &C) -> Result<f64, ScfError> {
+        let raw = self.inner(self, comm)?;
+        let n_g = self.field.spec().n_points() as f64;
+        let denom = if self.metric.divide_by_n_spin {
+            n_g * self.field.n_spin() as f64
+        } else {
+            n_g
+        };
+        Ok(raw / denom)
+    }
+
+    fn precondition_mut(&mut self) {
+        let metric = self.metric;
+        self.field
+            .apply_real_multiplier_mut(|k, g| 1.0 / metric.weight(k, g).sqrt());
+    }
+
+    fn axpy_mut(&mut self, alpha: f64, x: &Self) -> Result<(), ScfError> {
+        if self.metric != x.metric {
+            return Err(ScfError::Input {
+                detail: "RecipDensityVector operands have different Kerker metrics".to_string(),
+            });
+        }
+        Ok(self.field.axpy_mut(alpha, &x.field)?)
+    }
+
+    fn scale_mut(&mut self, alpha: f64) {
+        self.field.scale_mut(alpha);
+    }
+}
+
 /// Automatic adjustment of the simple-mixing weight from the current squared norm `n0` and the
 /// previous one `n1`, clipped to `[w_min, w_max]` (`density-mixing.md` §4, "Automatic weight
 /// adjustment").
@@ -126,6 +316,24 @@ pub fn pulay_beta(n: f64) -> f64 {
         0.7
     } else if n >= 1e-4 {
         0.8
+    } else {
+        1.0
+    }
+}
+
+/// Fraction `β` of the residual correction in the Pulay stage of `RMM-DIISK` and `RMM-DIISV`
+/// (`density-mixing.md` §4, table of `β`).
+pub fn pulay_beta_recip(n: f64) -> f64 {
+    if n >= 1e-2 {
+        0.5
+    } else if n >= 1e-4 {
+        0.6
+    } else if n >= 1e-6 {
+        0.7
+    } else if n >= 1e-8 {
+        0.8
+    } else if n >= 1e-10 {
+        0.9
     } else {
         1.0
     }
@@ -192,13 +400,71 @@ pub fn pulay_coefficients(engine: &mut CpuEngine, a: &[Vec<f64>]) -> Result<Vec<
     Ok(y)
 }
 
-/// Mixing method (`scf.Mixing.Type`, the two methods of this scope).
+/// Generic Pulay step over any [`MixVector`]: builds the Gram matrix via collective inner
+/// products, solves for `α` on rank 0 and broadcasts it, and forms
+/// `Σ α_m x_m + β P(Σ α_m R_m)` (`data-structures.md` §6.5).
+fn pulay_combine<V: MixVector, C: Comm>(
+    engine: &mut CpuEngine,
+    xs: &[V],
+    rs: &[V],
+    beta: f64,
+    precondition_residual: bool,
+    comm: &C,
+) -> Result<(Vec<f64>, V), ScfError> {
+    let used = rs.len();
+    let mut gram = vec![vec![0.0; used]; used];
+    for (i, a) in rs.iter().enumerate() {
+        for (j, b) in rs.iter().enumerate().take(i + 1) {
+            let v = a.inner(b, comm)?;
+            gram[i][j] = v;
+            gram[j][i] = v;
+        }
+    }
+    // Solved on rank 0 and broadcast: all ranks use bitwise the same coefficients.
+    let mut alpha = vec![0.0; used];
+    let mut failed = [0u64];
+    if comm.rank() == 0 {
+        match pulay_coefficients(engine, &gram) {
+            Ok(a) => alpha = a,
+            Err(e) => {
+                failed = [1];
+                comm.bcast(0, &mut failed);
+                return Err(e);
+            }
+        }
+    }
+    comm.bcast(0, &mut failed);
+    if failed[0] != 0 {
+        return Err(ScfError::RemoteFailure);
+    }
+    comm.bcast(0, &mut alpha);
+
+    let mut next = xs[0].clone();
+    next.scale_mut(alpha[0]);
+    let mut correction = rs[0].clone();
+    correction.scale_mut(alpha[0]);
+    for ((&a, x), r) in alpha.iter().zip(xs).zip(rs).skip(1) {
+        next.axpy_mut(a, x)?;
+        correction.axpy_mut(a, r)?;
+    }
+    if precondition_residual {
+        correction.precondition_mut();
+    }
+    next.axpy_mut(beta, &correction)?;
+    Ok((alpha, next))
+}
+
+/// Mixing method (`scf.Mixing.Type`, `density-mixing.md` §4).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MixingMethod {
     /// Simple mixing of the density matrix.
     Simple,
     /// Hamiltonian mixing for `n <= P/2`, then simple and Pulay mixing of the density matrix.
     RmmDiis,
+    /// Kerker mixing of the reciprocal-space density `ñ(G)`.
+    Kerker,
+    /// Kerker mixing for `n < P`, then Pulay mixing of `ñ(G)` with the `K_{0.1}` metric.
+    RmmDiisk,
 }
 
 /// `scf.Mixing.*` parameters (`density-mixing.md` §4, "Parameters and defaults").
@@ -216,6 +482,11 @@ pub struct MixingParams {
     pub history: usize,
     /// `scf.Mixing.StartPulay` (`P`).
     pub start_pulay: usize,
+    /// `scf.Mixing.EveryPulay` (`E`, interval of Pulay steps in `RMM-DIISK`).
+    pub every_pulay: usize,
+    /// `scf.Kerker.factor` (`γ`); `None` selects automatic determination from the reciprocal
+    /// lattice.
+    pub kerker_factor: Option<f64>,
 }
 
 impl Default for MixingParams {
@@ -227,14 +498,18 @@ impl Default for MixingParams {
             max_weight: 0.4,
             history: 5,
             start_pulay: 6,
+            every_pulay: 1,
+            kerker_factor: None,
         }
     }
 }
 
 /// The mixing state of one SCF run (`data-structures.md` §6.5).
 ///
-/// Every iteration `n = 1, 2, ...` calls [`Self::mix_hamiltonian`] before the eigenproblem and,
-/// unless converged, [`Self::mix_density`] after it.
+/// For density-matrix methods (`Simple`, `RMM-DIIS`), every iteration `n = 1, 2, ...` calls
+/// [`Self::mix_hamiltonian`] before the eigenproblem and, unless converged, [`Self::mix_density`]
+/// after it. For reciprocal-space methods (`Kerker`, `RMM-DIISK`), it calls
+/// [`Self::mix_recip_density`] after the output grid density is Fourier-transformed.
 #[derive(Debug)]
 pub struct Mixer {
     params: MixingParams,
@@ -245,6 +520,10 @@ pub struct Mixer {
     rho_input: Option<DensityVector>,
     /// `(x_in, R)` of the density-matrix mixing iterations, newest first.
     history: VecDeque<(DensityVector, DensityVector)>,
+    /// `(ñ_in, R~)` of the reciprocal-space density mixing iterations, newest first.
+    recip_history: VecDeque<(MixingRecipField, MixingRecipField)>,
+    /// Pulay coefficients of the most recent Pulay step (if any).
+    last_pulay_alpha: Option<Vec<f64>>,
     engine: CpuEngine,
 }
 
@@ -253,8 +532,9 @@ impl Mixer {
     ///
     /// # Errors
     ///
-    /// [`ScfError::Input`] for weights outside `0 < min <= max`, `history < 2`, or `RMM-DIIS`
-    /// with `StartPulay < 4`.
+    /// [`ScfError::Input`] for weights outside `0 < min <= max`, `init_weight` outside `(0, 1]`,
+    /// `history < 2`, `every_pulay == 0`, non-positive `kerker_factor`, `RMM-DIIS` with
+    /// `StartPulay < 4`, or `RMM-DIISK` with `StartPulay < 3`.
     pub fn new(params: MixingParams) -> Result<Self, ScfError> {
         let bad = |detail: &str| {
             Err(ScfError::Input {
@@ -270,8 +550,19 @@ impl Mixer {
         if params.history < 2 {
             return bad("scf.Mixing.History must be at least 2");
         }
+        if params.every_pulay == 0 {
+            return bad("scf.Mixing.EveryPulay must be at least 1");
+        }
+        if let Some(gamma) = params.kerker_factor
+            && !(gamma.is_finite() && gamma > 0.0)
+        {
+            return bad("scf.Kerker.factor must be finite and positive");
+        }
         if params.method == MixingMethod::RmmDiis && params.start_pulay < 4 {
             return bad("RMM-DIIS needs scf.Mixing.StartPulay >= 4");
+        }
+        if params.method == MixingMethod::RmmDiisk && params.start_pulay < 3 {
+            return bad("RMM-DIISK needs scf.Mixing.StartPulay >= 3");
         }
         Ok(Self {
             params,
@@ -280,6 +571,8 @@ impl Mixer {
             h_previous: None,
             rho_input: None,
             history: VecDeque::new(),
+            recip_history: VecDeque::new(),
+            last_pulay_alpha: None,
             engine: CpuEngine::serial(),
         })
     }
@@ -292,6 +585,20 @@ impl Mixer {
     /// Current simple-mixing weight.
     pub fn weight(&self) -> f64 {
         self.weight
+    }
+
+    /// Pulay coefficients of the most recent Pulay step, or `None` if the last step was not a
+    /// Pulay step.
+    pub fn last_pulay_coefficients(&self) -> Option<&[f64]> {
+        self.last_pulay_alpha.as_deref()
+    }
+
+    /// Whether this method mixes the reciprocal-space grid density (`Kerker` or `RMM-DIISK`).
+    pub fn mixes_recip_density(&self) -> bool {
+        matches!(
+            self.params.method,
+            MixingMethod::Kerker | MixingMethod::RmmDiisk
+        )
     }
 
     /// Whether iteration `n` mixes the Hamiltonian (`RMM-DIIS`, `n <= floor(P/2)`).
@@ -340,21 +647,30 @@ impl Mixer {
             }
         }
         self.h_previous = Some(HamiltonianVector(h.clone()));
+        self.last_pulay_alpha = None;
         Ok(())
     }
 
-    /// Stage after the convergence check of iteration `n`: the input density matrix of the next
-    /// iteration from the output `rho_out`. Collective.
+    /// Stage after the convergence check of iteration `n` for density-matrix methods (`Simple`,
+    /// `RMM-DIIS`): the input density matrix of the next iteration from the output `rho_out`.
+    /// Collective.
     ///
     /// # Errors
     ///
-    /// Errors of the block operations and of the dense backend.
+    /// [`ScfError::Input`] if called on a reciprocal-space method or out of order; errors of the
+    /// block operations and of the dense backend.
     pub fn mix_density<C: Comm>(
         &mut self,
         n: usize,
         rho_out: &BlockMatrix<f64>,
         comm: &C,
     ) -> Result<BlockMatrix<f64>, ScfError> {
+        if self.mixes_recip_density() {
+            return Err(ScfError::Input {
+                detail: "mix_density applies to Simple/RMM-DIIS; use mix_recip_density for Kerker/RMM-DIISK"
+                    .to_string(),
+            });
+        }
         let output = DensityVector(rho_out.clone());
         // There is no input density matrix at iteration 1, and none is formed in the
         // Hamiltonian stage: the output of iteration 1 stays the stored input until the first
@@ -364,9 +680,11 @@ impl Mixer {
         if n == 1 {
             self.norm = 1.0;
             self.rho_input = Some(output);
+            self.last_pulay_alpha = None;
             return Ok(rho_out.clone());
         }
         if self.mixes_hamiltonian(n) {
+            self.last_pulay_alpha = None;
             return Ok(rho_out.clone());
         }
         let input = self.rho_input.take().ok_or_else(|| ScfError::Input {
@@ -386,13 +704,19 @@ impl Mixer {
             if self.params.method == MixingMethod::Simple || n < p {
                 self.adjust(norm);
             }
+            self.last_pulay_alpha = None;
             let mut next = input;
             next.axpy_mut(self.weight, &residual)?;
             next
         } else {
             // Two entries at the first Pulay iteration, one more per iteration.
             let used = (n - p + 1).min(self.history.len());
-            self.pulay_step(used, norm, comm)?
+            let xs: Vec<_> = self.history.iter().take(used).map(|h| h.0.clone()).collect();
+            let rs: Vec<_> = self.history.iter().take(used).map(|h| h.1.clone()).collect();
+            let (alpha, next) =
+                pulay_combine(&mut self.engine, &xs, &rs, pulay_beta(norm), true, comm)?;
+            self.last_pulay_alpha = Some(alpha);
+            next
         };
         self.norm = norm;
         let out = next.0.clone();
@@ -400,50 +724,117 @@ impl Mixer {
         Ok(out)
     }
 
-    fn pulay_step<C: Comm>(
+    /// Stage after the convergence check of iteration `n` for reciprocal-space methods (`Kerker`,
+    /// `RMM-DIISK`): returns the next input density `ñ_in(G)` in the canonical normalized
+    /// [`RecipField`] convention (`density-mixing.md` §4, "Kerker mixing" and "RMM-DIISK").
+    /// Collective.
+    ///
+    /// At `n = 1` the input is kept as is with `N = 1` (`density-mixing.md` §4 `[Convention]`).
+    ///
+    /// # Errors
+    ///
+    /// [`ScfError::Input`] if called on a density-matrix method or if `n == 0`; errors of the
+    /// reciprocal field operations and of the dense backend.
+    pub fn mix_recip_density<C: Comm>(
         &mut self,
-        used: usize,
-        norm: f64,
+        n: usize,
+        n_in: &RecipField,
+        n_out: &RecipField,
         comm: &C,
-    ) -> Result<DensityVector, ScfError> {
-        let mut gram = vec![vec![0.0; used]; used];
-        let residuals: Vec<_> = self.history.iter().take(used).map(|h| &h.1).collect();
-        for (i, a) in residuals.iter().enumerate() {
-            for (j, b) in residuals.iter().enumerate().take(i + 1) {
-                let v = a.inner(b, comm)?;
-                gram[i][j] = v;
-                gram[j][i] = v;
-            }
+    ) -> Result<RecipField, ScfError> {
+        if !self.mixes_recip_density() {
+            return Err(ScfError::Input {
+                detail: "mix_recip_density applies to Kerker/RMM-DIISK; use mix_density for Simple/RMM-DIIS"
+                    .to_string(),
+            });
         }
-        // Solved on rank 0 and broadcast: all ranks use bitwise the same coefficients.
-        let mut alpha = vec![0.0; used];
-        let mut failed = [0u64];
-        if comm.rank() == 0 {
-            match pulay_coefficients(&mut self.engine, &gram) {
-                Ok(a) => alpha = a,
-                Err(e) => {
-                    failed = [1];
-                    comm.bcast(0, &mut failed);
-                    return Err(e);
-                }
-            }
+        if n == 0 {
+            return Err(ScfError::Input {
+                detail: "SCF iteration number n must be >= 1".to_string(),
+            });
         }
-        comm.bcast(0, &mut failed);
-        if failed[0] != 0 {
-            return Err(ScfError::RemoteFailure);
+        // First iteration keeps the input density as is, `N = 1` (`density-mixing.md` §4).
+        if n == 1 {
+            self.norm = 1.0;
+            self.last_pulay_alpha = None;
+            return Ok(n_in.clone());
         }
-        comm.bcast(0, &mut alpha);
 
-        let mut next = self.history[0].0.clone();
-        next.scale_mut(alpha[0]);
-        let mut correction = self.history[0].1.clone();
-        correction.scale_mut(alpha[0]);
-        for (a, (x, r)) in alpha.iter().zip(&self.history).skip(1) {
-            next.axpy_mut(*a, x)?;
-            correction.axpy_mut(*a, r)?;
+        let q0 = kerker_q0(n_in.spec().reciprocal_lattice(), self.params.kerker_factor);
+        let in_mix = n_in.to_mixing_unnormalized();
+        let mut res_mix = n_out.to_mixing_unnormalized();
+        res_mix.axpy_mut(-1.0, &in_mix)?;
+
+        let p = self.params.start_pulay;
+        let in_pulay = self.params.method == MixingMethod::RmmDiisk && n >= p;
+
+        if !in_pulay {
+            let metric = RecipMetric::kerker(q0);
+            let mut residual = RecipDensityVector::new(res_mix.clone(), metric);
+            let norm = residual.residual_norm(comm)?;
+            if self.params.method == MixingMethod::RmmDiisk {
+                self.recip_history.push_front((in_mix.clone(), res_mix));
+                self.recip_history.truncate(self.params.history);
+            }
+            self.adjust(norm);
+            self.norm = norm;
+            self.last_pulay_alpha = None;
+            residual.precondition_mut();
+            let mut next = RecipDensityVector::new(in_mix, metric);
+            next.axpy_mut(self.weight, &residual)?;
+            return Ok(next.into_recip_field());
         }
-        correction.precondition_mut();
-        next.axpy_mut(pulay_beta(norm), &correction)?;
-        Ok(next)
+
+        let metric = RecipMetric::rmm_diisk(q0);
+        let mut residual = RecipDensityVector::new(res_mix.clone(), metric);
+        let norm = residual.residual_norm(comm)?;
+        self.recip_history.push_front((in_mix.clone(), res_mix));
+        self.recip_history.truncate(self.params.history);
+
+        let do_pulay = (n - p).is_multiple_of(self.params.every_pulay);
+        let next = if do_pulay {
+            // Each Pulay step resets `w` to `max(0.1 w_max, w_min)` for any subsequent Kerker
+            // step (`density-mixing.md` §4, "RMM-DIISK").
+            self.weight = (0.1 * self.params.max_weight).max(self.params.min_weight);
+            // Reference history-count convention (`density-mixing.md` §4, "RMM-DIISK"):
+            // on the first Pulay iteration use `min(P - 1, h)` when `P <= 6` or `2` when `P > 6`,
+            // then grow by 1 per iteration up to `h`.
+            let used = if n == p && p <= 6 {
+                (p - 1).min(self.recip_history.len())
+            } else {
+                (n - p + 2).min(self.recip_history.len())
+            };
+            let xs: Vec<_> = self
+                .recip_history
+                .iter()
+                .take(used)
+                .map(|(x, _)| RecipDensityVector::new(x.clone(), metric))
+                .collect();
+            let rs: Vec<_> = self
+                .recip_history
+                .iter()
+                .take(used)
+                .map(|(_, r)| RecipDensityVector::new(r.clone(), metric))
+                .collect();
+            let (alpha, next) = pulay_combine(
+                &mut self.engine,
+                &xs,
+                &rs,
+                pulay_beta_recip(norm),
+                norm > 1.0,
+                comm,
+            )?;
+            self.last_pulay_alpha = Some(alpha);
+            next
+        } else {
+            self.adjust(norm);
+            self.last_pulay_alpha = None;
+            residual.divide_by_metric_mut();
+            let mut next = RecipDensityVector::new(in_mix, metric);
+            next.axpy_mut(self.weight, &residual)?;
+            next
+        };
+        self.norm = norm;
+        Ok(next.into_recip_field())
     }
 }

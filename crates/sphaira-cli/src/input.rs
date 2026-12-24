@@ -10,7 +10,8 @@
 use std::collections::HashMap;
 
 use sphaira_grid::XcFunctional;
-use sphaira_scf::{MixingMethod, MixingParams};
+use sphaira_scf::{MixingMethod, MixingParams, SolverPath};
+use sphaira_structure::KGridMethod;
 use thiserror::Error;
 
 /// `1 bohr` in Å (`geometry-md.md`, unit table).
@@ -88,6 +89,12 @@ pub struct Input {
     pub lattice: Option<[[f64; 3]; 3]>,
     /// `scf.XcType`.
     pub xc: XcFunctional,
+    /// `scf.EigenvalueSolver`.
+    pub solver: SolverPath,
+    /// `scf.Kgrid` (`[1, 1, 1]` for `Cluster`; default `[4, 4, 4]` for `Band`).
+    pub kgrid: [usize; 3],
+    /// `scf.Generation.Kpoint` (`GCenter` default, or `Regular`).
+    pub kgrid_method: KGridMethod,
     /// `scf.ElectronicTemperature` (K).
     pub temperature: f64,
     /// `scf.energycutoff` (Ry).
@@ -115,6 +122,7 @@ const SCALARS: &[&str] = &[
     "atoms.unitvectors.unit",
     "scf.xctype",
     "scf.spinpolarization",
+    "scf.spinorbit.coupling",
     "scf.restart",
     "scf.electronictemperature",
     "scf.energycutoff",
@@ -122,10 +130,12 @@ const SCALARS: &[&str] = &[
     "scf.maxiter",
     "scf.eigenvaluesolver",
     "scf.kgrid",
+    "scf.generation.kpoint",
     "scf.mixing.type",
     "scf.init.mixing.weight",
     "scf.min.mixing.weight",
     "scf.max.mixing.weight",
+    "scf.kerker.factor",
     "scf.mixing.history",
     "scf.mixing.startpulay",
     "scf.mixing.everypulay",
@@ -331,32 +341,67 @@ impl Input {
         if !spin.eq_ignore_ascii_case("off") {
             return Err(value_error("scf.SpinPolarization", "only off is supported"));
         }
+        if raw.switch("scf.spinorbit.coupling", false)? {
+            return Err(value_error(
+                "scf.SpinOrbit.Coupling",
+                "only off is supported",
+            ));
+        }
         let restart = raw.word("scf.restart")?.unwrap_or("off");
         if !restart.eq_ignore_ascii_case("off") {
             return Err(value_error("scf.restart", "only off is supported"));
         }
-        let solver = raw
+        let solver = match raw
             .word("scf.eigenvaluesolver")?
-            .ok_or(InputError::Missing("scf.EigenvalueSolver"))?;
-        if !solver.eq_ignore_ascii_case("cluster") {
-            return Err(value_error(
-                "scf.EigenvalueSolver",
-                "only Cluster is supported",
-            ));
-        }
-        if let Some(k) = raw.triple::<usize>("scf.kgrid")?
-            && k != [1, 1, 1]
+            .ok_or(InputError::Missing("scf.EigenvalueSolver"))?
+            .to_ascii_lowercase()
+            .as_str()
         {
-            return Err(value_error("scf.Kgrid", "Cluster needs 1 1 1"));
-        }
+            "cluster" => SolverPath::Cluster,
+            "band" => SolverPath::Band,
+            other => {
+                return Err(value_error(
+                    "scf.EigenvalueSolver",
+                    format!("unsupported `{other}`; use Cluster or Band"),
+                ));
+            }
+        };
+        let kgrid = match solver {
+            SolverPath::Cluster => {
+                if let Some(k) = raw.triple::<usize>("scf.kgrid")?
+                    && k != [1, 1, 1]
+                {
+                    return Err(value_error("scf.Kgrid", "Cluster needs 1 1 1"));
+                }
+                [1, 1, 1]
+            }
+            SolverPath::Band => {
+                let k = raw.triple::<usize>("scf.kgrid")?.unwrap_or([4, 4, 4]);
+                if k.contains(&0) {
+                    return Err(value_error("scf.Kgrid", "divisions must be positive"));
+                }
+                k
+            }
+        };
+        let kgrid_method = match raw
+            .word("scf.generation.kpoint")?
+            .map(str::to_ascii_lowercase)
+            .as_deref()
+        {
+            None | Some("gcenter") => KGridMethod::GCenter,
+            Some("regular") => KGridMethod::Regular,
+            Some(other) => {
+                return Err(value_error(
+                    "scf.Generation.Kpoint",
+                    format!("unsupported `{other}`; use GCenter or Regular"),
+                ));
+            }
+        };
         if raw.switch("scf.mixing.control.temp", false)? {
             return Err(value_error(
                 "scf.Mixing.Control.Temp",
                 "only off is supported",
             ));
-        }
-        if raw.parsed("scf.mixing.everypulay", 1usize)? != 1 {
-            return Err(value_error("scf.Mixing.EveryPulay", "only 1 is supported"));
         }
 
         let xc = match raw
@@ -382,11 +427,33 @@ impl Input {
         {
             None | Some("simple") => MixingMethod::Simple,
             Some("rmm-diis") => MixingMethod::RmmDiis,
+            Some("kerker") => MixingMethod::Kerker,
+            Some("rmm-diisk") => MixingMethod::RmmDiisk,
             Some(other) => {
                 return Err(value_error(
                     "scf.Mixing.Type",
-                    format!("unsupported `{other}`; use Simple or RMM-DIIS"),
+                    format!("unsupported `{other}`; use Simple, RMM-DIIS, Kerker or RMM-DIISK"),
                 ));
+            }
+        };
+        let every_pulay = raw.parsed("scf.mixing.everypulay", defaults.every_pulay)?;
+        if every_pulay == 0 {
+            return Err(value_error("scf.Mixing.EveryPulay", "must be at least 1"));
+        }
+        if method != MixingMethod::RmmDiisk && every_pulay != 1 {
+            return Err(value_error(
+                "scf.Mixing.EveryPulay",
+                "only 1 is supported for this mixing method",
+            ));
+        }
+        let kerker_factor = match raw.word("scf.kerker.factor")? {
+            None => None,
+            Some(w) => {
+                let v = number("scf.Kerker.factor", w)?;
+                if v <= 0.0 {
+                    return Err(value_error("scf.Kerker.factor", "must be positive"));
+                }
+                Some(v)
             }
         };
         let mixing = MixingParams {
@@ -396,6 +463,8 @@ impl Input {
             max_weight: raw.parsed("scf.max.mixing.weight", defaults.max_weight)?,
             history: raw.parsed("scf.mixing.history", defaults.history)?,
             start_pulay: raw.parsed("scf.mixing.startpulay", defaults.start_pulay)?,
+            every_pulay,
+            kerker_factor,
         };
 
         let species: Vec<SpeciesInput> = raw
@@ -469,6 +538,10 @@ impl Input {
             None
         };
 
+        if solver == SolverPath::Band && lattice.is_none() {
+            return Err(InputError::Missing("Atoms.UnitVectors"));
+        }
+
         let ngrid = raw.triple::<usize>("scf.ngrid")?.filter(|&n| n != [0; 3]);
         Ok(Self {
             name: raw.word("system.name")?.map(str::to_string),
@@ -477,6 +550,9 @@ impl Input {
             atoms,
             lattice,
             xc,
+            solver,
+            kgrid,
+            kgrid_method,
             temperature: raw.parsed("scf.electronictemperature", 300.0)?,
             energy_cutoff_ry: raw.parsed("scf.energycutoff", 220.0)?,
             ngrid,

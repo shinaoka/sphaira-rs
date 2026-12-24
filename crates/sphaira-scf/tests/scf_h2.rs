@@ -7,8 +7,8 @@ use std::path::Path;
 use sphaira_atomdata::SpeciesData;
 use sphaira_comm::{Comm, SelfComm, SimComm, SpeciesId};
 use sphaira_grid::{OrbitalPrecision, XcFunctional};
-use sphaira_scf::{ClusterScf, EnergyTerms, MixingMethod, MixingParams, ScfParams};
-use sphaira_structure::Structure;
+use sphaira_scf::{EnergyTerms, MixingMethod, MixingParams, Scf, ScfParams, SolverPath};
+use sphaira_structure::{KGridMethod, Structure};
 
 fn run<C: Comm>(comm: &C) -> (bool, Vec<EnergyTerms>, Vec<Vec<f64>>) {
     let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/DFT_DATA19");
@@ -28,6 +28,9 @@ fn run<C: Comm>(comm: &C) -> (bool, Vec<EnergyTerms>, Vec<Vec<f64>>) {
     .unwrap();
     let params = ScfParams {
         xc: XcFunctional::GgaPbe,
+        solver: SolverPath::Cluster,
+        kgrid: [1, 1, 1],
+        kgrid_method: KGridMethod::GCenter,
         energy_cutoff_ry: 40.0,
         ngrid: None,
         temperature: 300.0,
@@ -42,7 +45,7 @@ fn run<C: Comm>(comm: &C) -> (bool, Vec<EnergyTerms>, Vec<Vec<f64>>) {
             ..MixingParams::default()
         },
     };
-    let mut scf = ClusterScf::new(&structure, &species, params, comm).unwrap();
+    let mut scf = Scf::new(&structure, &species, params, comm).unwrap();
     let result = scf.run(comm, |_| {}).unwrap();
     (
         result.converged,
