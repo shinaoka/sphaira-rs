@@ -35,7 +35,7 @@ Ndia2 agree across every energy term at `1e-7` Ha; water differs in `Una` and `U
 ([ab-initio-common-rust-substrate#6](https://github.com/shinaoka/ab-initio-common-rust-substrate/issues/6)).
 GaAs currently differs in `Utot` by `-9.5e-6` Ha (`f32`) because `Ga7.0.pao` is clipped at `r >= r_c` inside a log-grid
 interval ([ab-initio-common-rust-substrate#7](https://github.com/shinaoka/ab-initio-common-rust-substrate/issues/7)).
-The comparisons need the private fixtures: `cargo test -p sphaira-cli --test fixtures --profile ci`.
+The comparisons need the private fixtures: `cargo test -p sphaira-cli --test fixtures --profile ci -- --ignored`.
 
 The fixture tests of `sphaira-twocenter` compare H2, methane and diamond (Ndia2) with the reference output at `1e-7`
 Ha. The fixtures repository is private, so public CI skips them; run them with
