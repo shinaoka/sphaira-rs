@@ -8,6 +8,20 @@ use sphaira_structure::{AtomPartition, FrozenSettings, OrbitalLayout, PairGraph,
 use super::*;
 
 #[test]
+fn pair_energy_z_points_rounds_down_to_odd() {
+    assert_eq!(pair_energy_z_points(5.0), 311);
+    assert_eq!(pair_energy_z_points(6.0), 375);
+    assert_eq!(pair_energy_z_points(0.01), 3);
+    for rc in [4.0, 4.5, 5.0, 5.5, 6.0, 6.5, 7.0, 8.0] {
+        let n = pair_energy_z_points(rc);
+        assert_eq!(n % 2, 1, "rc={rc}: n={n} must be odd");
+        let upper = ((2.0 * rc) / Z_SPACING_TARGET).floor() as usize + 1;
+        let expected = if upper % 2 == 1 { upper } else { upper - 1 };
+        assert_eq!(n, expected, "rc={rc}");
+    }
+}
+
+#[test]
 fn coulomb_pair_integral_matches_analytic_gaussian_charges() {
     // energy-force.md: J_IJ(d) for Gaussian densities vs Z_I Z_J erf(sqrt(mu) d) / d to rel 1e-8.
     let (z1, a1) = (4.0, 1.2);

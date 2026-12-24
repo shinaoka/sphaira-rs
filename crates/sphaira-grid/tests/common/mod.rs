@@ -25,10 +25,15 @@ pub fn fixtures_root() -> Option<PathBuf> {
     }
     let sibling = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../sphaira-fixtures");
     if sibling.exists() {
-        Some(sibling)
-    } else {
-        None
+        return Some(sibling);
     }
+    assert!(
+        std::env::var("SPHAIRA_REQUIRE_FIXTURES").as_deref() != Ok("1"),
+        "SPHAIRA_REQUIRE_FIXTURES=1 but {} does not exist; clone shinaoka/sphaira-fixtures there \
+         or set SPHAIRA_FIXTURES_DIR",
+        sibling.display()
+    );
+    None
 }
 
 pub struct ScfOut {

@@ -16,7 +16,9 @@
 use std::f64::consts::PI;
 use std::sync::Arc;
 
-use sphaira_atomdata::{InnerBehavior, Interpolation, OuterBehavior, RadialTable, SpeciesData};
+use sphaira_atomdata::{
+    InnerBehavior, Interpolation, LogGrid, OuterBehavior, RadialTable, SpeciesData,
+};
 use sphaira_comm::{Comm, Spin};
 use sphaira_structure::Structure;
 
@@ -82,6 +84,8 @@ pub struct SpeciesGridTables {
     asymptotic_scale: f64,
     renorm_atomic_density: Option<RadialTable>,
     pcc_density: Option<RadialTable>,
+    /// `n^pcc` resampled onto the PAO radial grid, for the atom-centred XC integral only.
+    atom_centered_pcc_density: Option<RadialTable>,
     v_na: Option<RadialTable>,
 }
 
@@ -95,7 +99,10 @@ impl SpeciesGridTables {
     /// - Computes `V^a_H(r)`, applies the asymptotic correction `s_I = -V_loc(r_*) / V^a_H(r_*)`
     ///   at the VPS point closest to `r_c`, and applies the smooth Fermi truncation
     ///   `(V_loc + s_I V^a_H) / (1 + exp(20 (r - r_c)))` with `0` outside `r_c`.
-    /// - Keeps `n^pcc(r)` from the VPS file truncated at `r_c`.
+    /// - Interpolates the VPS `n^pcc(r)` in `ln r` for the grid terms, and tabulates that
+    ///   interpolant on the PAO radial grid for the atom-centred XC integral
+    ///   (`grid-poisson-xc.md` §4.7, "Interpolation of the partial core density"). Both are `0`
+    ///   for `r >= r_c`.
     /// - Empty atoms (`AtomSpecies == 0` or `Z_v == 0`) get `n^a = 0`, `V_NA = 0`.
     ///
     /// # Errors
@@ -107,11 +114,20 @@ impl SpeciesGridTables {
         let z_v = species.valence_charge();
         let is_empty_atom = species.pao().atom_species == 0.0 || z_v == 0.0;
 
-        let pcc_density = species
+        let pcc_uncut = species
             .vps()
             .pcc_density
             .as_ref()
-            .map(|t| t.clone().with_cutoff(r_c));
+            .map(|t| t.clone().with_interpolation(Interpolation::CubicInLnR));
+        let atom_centered_pcc_density = pcc_uncut
+            .as_ref()
+            .map(|pcc| {
+                let pao_grid = species.pao().valence_density.as_ref().map(|d| *d.grid());
+                let grid = pao_grid.unwrap_or(*pcc.grid());
+                tabulate_pcc_on(pcc, grid, Interpolation::CubicInLnR, r_c)
+            })
+            .transpose()?;
+        let pcc_density = pcc_uncut.map(|t| t.with_cutoff(r_c));
 
         let raw_density = match species.pao().valence_density.as_ref() {
             Some(d) if !is_empty_atom => d,
@@ -122,6 +138,7 @@ impl SpeciesGridTables {
                     asymptotic_scale: 1.0,
                     renorm_atomic_density: None,
                     pcc_density,
+                    atom_centered_pcc_density,
                     v_na: None,
                 });
             }
@@ -209,6 +226,7 @@ impl SpeciesGridTables {
             asymptotic_scale: s_i,
             renorm_atomic_density: Some(renorm_atomic_density),
             pcc_density,
+            atom_centered_pcc_density,
             v_na: Some(v_na),
         })
     }
@@ -216,10 +234,15 @@ impl SpeciesGridTables {
     /// Constructs [`SpeciesGridTables`] directly from caller-supplied radial tables (for example
     /// analytic Gaussians in tests).
     ///
+    /// The tables are used as given, except that the atom-centred partial core density is
+    /// `pcc_density` tabulated on the grid of `renorm_atomic_density` with that table's
+    /// interpolation (its own if that is `None`) and cut at `cutoff_radius`. If the two grids
+    /// differ, give `pcc_density` no cutoff below the last point of the other grid.
+    ///
     /// # Errors
     ///
     /// [`GridError::InvalidParameter`] if `valence_charge` or `cutoff_radius` is negative or
-    /// non-finite.
+    /// non-finite, or [`GridError::AtomData`] if the partial core density cannot be tabulated.
     pub fn from_tables(
         valence_charge: f64,
         cutoff_radius: f64,
@@ -237,10 +260,18 @@ impl SpeciesGridTables {
                 detail: format!("cutoff_radius {cutoff_radius} must be finite and non-negative"),
             });
         }
+        let atom_centered_pcc_density = pcc_density
+            .as_ref()
+            .map(|pcc| {
+                let like = renorm_atomic_density.as_ref().unwrap_or(pcc);
+                tabulate_pcc_on(pcc, *like.grid(), like.interpolation(), cutoff_radius)
+            })
+            .transpose()?;
         Ok(Self {
             valence_charge,
             cutoff_radius,
             asymptotic_scale: 1.0,
+            atom_centered_pcc_density,
             renorm_atomic_density,
             pcc_density,
             v_na,
@@ -271,10 +302,22 @@ impl SpeciesGridTables {
         }
     }
 
-    /// Evaluates the partial core density `n^pcc(r)` (`0` outside `r_c` or if absent).
+    /// Evaluates the partial core density `n^pcc(r)` used on the real-space grid (`0` outside
+    /// `r_c` or if absent).
     #[inline]
     pub fn eval_pcc_density(&self, r: f64) -> f64 {
         match &self.pcc_density {
+            Some(t) => t.eval(r),
+            None => 0.0,
+        }
+    }
+
+    /// Evaluates the partial core density of the atom-centred XC integral `E_xc^(0)`: `n^pcc`
+    /// tabulated on the PAO radial grid (`0` outside `r_c` or if absent; `grid-poisson-xc.md`
+    /// §4.7). It differs from [`Self::eval_pcc_density`] between the grid points.
+    #[inline]
+    pub fn eval_atom_centered_pcc_density(&self, r: f64) -> f64 {
+        match &self.atom_centered_pcc_density {
             Some(t) => t.eval(r),
             None => 0.0,
         }
@@ -288,6 +331,29 @@ impl SpeciesGridTables {
             None => 0.0,
         }
     }
+}
+
+/// The partial core density `pcc` tabulated on `grid`, to be interpolated by `interpolation`
+/// (`grid-poisson-xc.md` §4.7). The cutoff is applied to the result only, so the knots beyond
+/// `r_c` hold the values of `pcc` there, as the atomic-density table does.
+fn tabulate_pcc_on(
+    pcc: &RadialTable,
+    grid: LogGrid,
+    interpolation: Interpolation,
+    r_c: f64,
+) -> Result<RadialTable, GridError> {
+    // On the same grid the stored values are the knot values, whatever cutoff `pcc` has.
+    let values = if pcc.grid().same_as(&grid) {
+        pcc.values().to_vec()
+    } else {
+        (0..grid.len()).map(|i| pcc.eval(grid.r(i))).collect()
+    };
+    Ok(
+        RadialTable::new(grid, values, InnerBehavior::EvenQuadratic)?
+            .with_outer(OuterBehavior::Constant)
+            .with_interpolation(interpolation)
+            .with_cutoff(r_c),
+    )
 }
 
 /// Bundle of constant real-space grid fields built once per structure (`data-structures.md` §6.2).

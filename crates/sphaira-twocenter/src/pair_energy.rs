@@ -38,14 +38,24 @@ impl PairEnergy {
     }
 }
 
+/// Odd number of uniform `z`-grid points on `[-r_cut, r_cut]` including both ends, taking the
+/// largest odd count not exceeding `floor(2 * r_cut / Z_SPACING_TARGET) + 1` (at least 3).
+///
+/// For any `x = r_cut / h >= 0`, the largest odd integer `<= floor(2x) + 1` equals
+/// `2 * floor(x) + 1`.
+fn pair_energy_z_points(r_cut: f64) -> usize {
+    let half_steps = ((r_cut / Z_SPACING_TARGET).floor() as usize).max(1);
+    2 * half_steps + 1
+}
+
 /// Evaluates the cylindrical-coordinate Coulomb integral
 /// `J_{IJ}(d) = ∫ d^3 r n^a_I(r) V^a_{H,J}(r - d ẑ)` (`energy-force.md`, "Screened interatomic
 /// terms: Ucore and UH0").
 ///
 /// Uses an odd-point uniform trapezoidal rule in `z ∈ [-r_{c,I}, r_{c,I}]` (target spacing
-/// `π / sqrt(9600) ≈ 0.032` bohr) and 150-point Gauss–Legendre in `ρ ∈ [0, r_{c,I}]`
-/// (`tsci_specials::roots_legendre`). The whole cylinder is integrated: the density is not cut at
-/// `r_{c,I}` (`neutral-atom.md` §1.5 (ii)).
+/// `π / sqrt(9600) ≈ 0.032` bohr, rounded down to the largest odd point count `<= floor(2 r_c / h) + 1`)
+/// and 150-point Gauss–Legendre in `ρ ∈ [0, r_{c,I}]` (`tsci_specials::roots_legendre`). The whole
+/// cylinder is integrated: the density is not cut at `r_{c,I}` (`neutral-atom.md` §1.5 (ii)).
 ///
 /// # Errors
 ///
@@ -66,8 +76,7 @@ pub fn coulomb_pair_integral_j(
     }
 
     let rho_grid = QuadratureGrid::gauss_legendre(0.0, r_cut_i, PAIR_ENERGY_GL_RHO_POINTS)?;
-    let half_steps = ((r_cut_i / Z_SPACING_TARGET).ceil() as usize).max(1);
-    let n_z = 2 * half_steps + 1;
+    let n_z = pair_energy_z_points(r_cut_i);
     let dz = (2.0 * r_cut_i) / ((n_z - 1) as f64);
 
     let mut total = 0.0;

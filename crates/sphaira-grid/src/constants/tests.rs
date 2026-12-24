@@ -356,3 +356,46 @@ fn atomic_density_is_normalized_by_the_plain_sum_over_all_table_points() {
     assert!(max_err < 1e-14, "max|n^a - scale * raw| = {max_err:.3e}");
     assert_eq!(tables.eval_atomic_density(c.cutoff_radius()), 0.0);
 }
+
+#[test]
+fn partial_core_of_the_atom_centered_term_is_tabulated_on_the_pao_grid() {
+    // `grid-poisson-xc.md` §4.7: the grid terms interpolate the VPS table in ln r; E_xc^(0)
+    // interpolates that function's values at the PAO grid points by the same rule.
+    let data = dft_data_dir();
+    let c = SpeciesData::from_files(
+        "C5.0-s1p1",
+        false,
+        &data.join("PAO"),
+        &data.join("VPS/C_PBE19.vps"),
+    )
+    .unwrap();
+    let tables = SpeciesGridTables::from_species(&c).unwrap();
+    let r_c = c.cutoff_radius();
+    let vps = c
+        .vps()
+        .pcc_density
+        .clone()
+        .unwrap()
+        .with_interpolation(Interpolation::CubicInLnR);
+    let pao_grid = *c.pao().valence_density.as_ref().unwrap().grid();
+    let values = (0..pao_grid.len())
+        .map(|i| vps.eval(pao_grid.r(i)))
+        .collect();
+    let on_pao = RadialTable::new(pao_grid, values, InnerBehavior::EvenQuadratic)
+        .unwrap()
+        .with_interpolation(Interpolation::CubicInLnR);
+
+    let mut largest_gap = 0.0f64;
+    for i in 0..pao_grid.len() - 1 {
+        let r = (pao_grid.r(i) * pao_grid.r(i + 1)).sqrt();
+        if r >= r_c {
+            break;
+        }
+        assert_eq!(tables.eval_pcc_density(r), vps.eval(r));
+        assert_eq!(tables.eval_atom_centered_pcc_density(r), on_pao.eval(r));
+        largest_gap = largest_gap.max((tables.eval_pcc_density(r) - on_pao.eval(r)).abs());
+    }
+    // The two tables are not the same function.
+    assert!(largest_gap > 1e-8, "largest gap {largest_gap:.3e}");
+    assert_eq!(tables.eval_atom_centered_pcc_density(r_c), 0.0);
+}
