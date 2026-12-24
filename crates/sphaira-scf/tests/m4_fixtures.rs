@@ -396,9 +396,7 @@ fn check_bloch_sums(name: &str, system: &System) {
     for i in 0..n {
         for j in 0..n {
             let d = (hk.get(i, j) - hk.get(j, i).conj()).norm();
-            // The reference `.scfout` stores `H(R)` built with single-precision grid orbitals,
-            // which leaves ~1e-10 asymmetry on Graphite4.
-            assert!(d < 1e-9, "{name}: H(k) not Hermitian by {d:e}");
+            assert!(d < 1e-10, "{name}: H(k) not Hermitian by {d:e}");
         }
     }
     let real = gathered.bloch_sum::<f64>(Spin::new(0), [0.0; 3]);

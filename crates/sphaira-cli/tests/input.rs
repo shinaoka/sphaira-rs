@@ -109,6 +109,27 @@ scf.Kerker.factor 0.45
 }
 
 #[test]
+fn accepts_every_pulay_for_all_mixing_methods() {
+    for (name, expected) in [
+        ("Simple", MixingMethod::Simple),
+        ("RMM-DIIS", MixingMethod::RmmDiis),
+        ("Kerker", MixingMethod::Kerker),
+        ("RMM-DIISK", MixingMethod::RmmDiisk),
+    ] {
+        let deck = format!(
+            "{}scf.Mixing.EveryPulay 3\n",
+            DECK.replace(
+                "scf.Mixing.Type rmm-diis",
+                &format!("scf.Mixing.Type {name}"),
+            )
+        );
+        let input = Input::parse(&deck).unwrap();
+        assert_eq!(input.mixing.method, expected);
+        assert_eq!(input.mixing.every_pulay, 3);
+    }
+}
+
+#[test]
 fn keywords_outside_the_scope_are_errors() {
     let with = |line: &str| Input::parse(&format!("{DECK}{line}\n"));
     let line = DECK.lines().count() + 1;
@@ -133,7 +154,7 @@ fn keywords_outside_the_scope_are_errors() {
         "scf.partialCoreCorrection off",
         "scf.restart on",
         "scf.Kgrid 2 2 2",
-        "scf.Mixing.EveryPulay 2",
+        "scf.Mixing.EveryPulay 0",
         "scf.Kerker.factor 0.0",
         "scf.Generation.Kpoint MP",
     ] {

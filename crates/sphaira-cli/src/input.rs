@@ -451,12 +451,6 @@ impl Input {
         if every_pulay == 0 {
             return Err(value_error("scf.Mixing.EveryPulay", "must be at least 1"));
         }
-        if method != MixingMethod::RmmDiisk && every_pulay != 1 {
-            return Err(value_error(
-                "scf.Mixing.EveryPulay",
-                "only 1 is supported for this mixing method",
-            ));
-        }
         let kerker_factor = match raw.word("scf.kerker.factor")? {
             None => None,
             Some(w) => {

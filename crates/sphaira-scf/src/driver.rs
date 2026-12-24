@@ -122,6 +122,9 @@ pub struct Scf<'a> {
     poisson: LocalPoissonSolver,
 }
 
+/// Compatibility alias for [`Scf`].
+pub type ClusterScf<'a> = Scf<'a>;
+
 impl std::fmt::Debug for Scf<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Scf")

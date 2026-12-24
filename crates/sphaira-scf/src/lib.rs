@@ -13,7 +13,7 @@ pub mod mixing;
 pub mod occupation;
 pub mod stage;
 
-pub use driver::{IterationRecord, Scf, ScfParams, ScfResult};
+pub use driver::{ClusterScf, IterationRecord, Scf, ScfParams, ScfResult};
 pub use eigen::{OverlapReport, OverlapTransform, Regularization};
 pub use energy::EnergyTerms;
 pub use error::ScfError;

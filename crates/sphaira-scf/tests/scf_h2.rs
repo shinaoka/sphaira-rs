@@ -91,3 +91,19 @@ fn h2_scf_converges_and_agrees_for_every_rank_count() {
         }
     }
 }
+
+#[test]
+fn cluster_scf_alias_matches_scf() {
+    fn check<'a>(
+        structure: &'a Structure,
+        species: &'a [SpeciesData],
+        params: ScfParams,
+        comm: &SelfComm,
+    ) -> Result<Scf<'a>, sphaira_scf::ScfError> {
+        let scf: sphaira_scf::ClusterScf<'a> =
+            sphaira_scf::ClusterScf::new(structure, species, params, comm)?;
+        Ok(scf)
+    }
+    let _ = check;
+    let _: fn(sphaira_scf::driver::ClusterScf<'_>) -> Scf<'_> = |s| s;
+}
