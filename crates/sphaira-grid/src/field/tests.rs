@@ -322,6 +322,10 @@ fn apply_real_multiplier_half_spectrum_matches_full_spectrum_after_ifft() {
                         .forward_fft(comm, &real)
                         .unwrap()
                         .into_mixing_unnormalized();
+                    // Exercise two-spin MixingRecipField linear ops: (2 * x - x) == x.
+                    let orig = mix_recip.clone();
+                    mix_recip.scale_mut(2.0);
+                    mix_recip.axpy_mut(-1.0, &orig).unwrap();
                     mix_recip.apply_real_multiplier_mut(multiplier);
                     let half_back = half_solver
                         .inverse_fft(comm, &mix_recip.into_normalized(), Arc::clone(&part))

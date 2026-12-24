@@ -122,7 +122,9 @@ const SCALARS: &[&str] = &[
     "atoms.unitvectors.unit",
     "scf.xctype",
     "scf.spinpolarization",
+    "scf.hubbard.u",
     "scf.spinorbit.coupling",
+    "scf.partialcorecorrection",
     "scf.restart",
     "scf.electronictemperature",
     "scf.energycutoff",
@@ -341,10 +343,19 @@ impl Input {
         if !spin.eq_ignore_ascii_case("off") {
             return Err(value_error("scf.SpinPolarization", "only off is supported"));
         }
+        if raw.switch("scf.hubbard.u", false)? {
+            return Err(value_error("scf.Hubbard.U", "only off is supported"));
+        }
         if raw.switch("scf.spinorbit.coupling", false)? {
             return Err(value_error(
                 "scf.SpinOrbit.Coupling",
                 "only off is supported",
+            ));
+        }
+        if !raw.switch("scf.partialcorecorrection", true)? {
+            return Err(value_error(
+                "scf.partialCoreCorrection",
+                "only on is supported",
             ));
         }
         let restart = raw.word("scf.restart")?.unwrap_or("off");

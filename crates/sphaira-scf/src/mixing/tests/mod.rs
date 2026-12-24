@@ -471,3 +471,180 @@ fn kerker_and_rmm_diisk_solve_a_reciprocal_linear_model_and_agree_across_ranks()
         }
     }
 }
+
+#[test]
+fn two_spin_density_and_hamiltonian_mixing_sum_both_channels_in_norm() {
+    let cell = [[20.0, 0.0, 0.0], [0.0, 20.0, 0.0], [0.0, 0.0, 20.0]];
+    let structure = Structure::new(
+        cell,
+        vec![[0.0; 3]],
+        vec![SpeciesId::new(0)],
+        vec![[0.6, 0.4]],
+    )
+    .unwrap();
+    let layout = Arc::new(OrbitalLayout::from_counts(vec![1]));
+    let graph = Arc::new(PairGraph::from_atom_cutoffs(&structure, &[1.0]).unwrap());
+    let partition = Arc::new(AtomPartition::new(&structure, &layout, &graph, 1).unwrap());
+    let make = |u: f64, d: f64| {
+        let mut m = BlockMatrix::zeros(
+            Arc::clone(&graph),
+            Arc::clone(&layout),
+            Arc::clone(&partition),
+            0,
+            2,
+        )
+        .unwrap();
+        m.spin_values_mut(Spin::new(0))[0] = u;
+        m.spin_values_mut(Spin::new(1))[0] = d;
+        m
+    };
+
+    let mut mixer = Mixer::new(MixingParams {
+        method: MixingMethod::Simple,
+        ..MixingParams::default()
+    })
+    .unwrap();
+    let _ = mixer.mix_density(1, &make(1.0, 2.0), &SelfComm).unwrap();
+    let _ = mixer.mix_density(2, &make(4.0, 6.0), &SelfComm).unwrap();
+    // Residual is (3, 4) -> squared norm = 9 + 16 = 25.
+    assert!((mixer.norm() - 25.0).abs() < 1e-14);
+
+    // Hamiltonian stage of RMM-DIIS sums both spin channels and divides by N_atom (= 1).
+    let mut h_mixer = Mixer::new(MixingParams {
+        method: MixingMethod::RmmDiis,
+        start_pulay: 5,
+        ..MixingParams::default()
+    })
+    .unwrap();
+    let mut h1 = make(1.0, 2.0);
+    h_mixer.mix_hamiltonian(1, &mut h1, &SelfComm).unwrap();
+    let mut h2 = make(4.0, 6.0);
+    h_mixer.mix_hamiltonian(2, &mut h2, &SelfComm).unwrap();
+    assert!((h_mixer.norm() - 25.0).abs() < 1e-14);
+}
+
+#[test]
+fn kerker_and_rmm_diisk_two_spin_converge_and_agree_across_ranks() {
+    let cell = [[10.0, 0.0, 0.0], [0.0, 10.0, 0.0], [0.0, 0.0, 10.0]];
+    let structure = Structure::new(
+        cell,
+        vec![[0.0; 3]],
+        vec![SpeciesId::new(0)],
+        vec![[0.6, 0.4]],
+    )
+    .unwrap();
+    let divs = [4, 4, 4];
+    let spec = Arc::new(GridSpec::from_divisions(&structure, divs, None).unwrap());
+    let ng = spec.n_points();
+    let target_u: Vec<f64> = (0..ng)
+        .map(|i| 0.2 + 0.05 * (i as f64 * 0.3).sin())
+        .collect();
+    let target_d: Vec<f64> = (0..ng)
+        .map(|i| 0.1 + 0.04 * (i as f64 * 0.5).cos())
+        .collect();
+    let init_u = vec![0.15; ng];
+    let init_d = vec![0.15; ng];
+
+    let run_method = |p: usize, method: MixingMethod, every_pulay: usize| {
+        SimComm::run(p, |comm| {
+            let part = Arc::new(GridPartition::new(divs, p).unwrap());
+            let mut solver =
+                LocalPoissonSolver::new(Arc::clone(&spec), PoissonConfig::default()).unwrap();
+            let target = RealField::scatter_from_full(
+                Arc::clone(&spec),
+                Arc::clone(&part),
+                comm.rank(),
+                &[&target_u, &target_d],
+            )
+            .unwrap();
+            let target_g = solver.forward_fft(comm, &target).unwrap();
+            let init = RealField::scatter_from_full(
+                Arc::clone(&spec),
+                Arc::clone(&part),
+                comm.rank(),
+                &[&init_u, &init_d],
+            )
+            .unwrap();
+            let mut input_g = solver.forward_fft(comm, &init).unwrap();
+            let start_pulay = 4;
+            let mut mixer = Mixer::new(MixingParams {
+                method,
+                init_weight: 0.2,
+                min_weight: 0.01,
+                max_weight: 0.5,
+                history: 10,
+                start_pulay,
+                every_pulay,
+                kerker_factor: None,
+            })
+            .unwrap();
+            // Linear fixed-point map in reciprocal space: n_out = n* - 0.5 (n_in - n*).
+            for n in 1..=25 {
+                let mut out_g = target_g.clone();
+                let mut diff = input_g.clone();
+                diff.axpy_mut(-1.0, &target_g).unwrap();
+                out_g.axpy_mut(-0.5, &diff).unwrap();
+                input_g = mixer.mix_recip_density(n, &input_g, &out_g, comm).unwrap();
+                let expect_pulay = method == MixingMethod::RmmDiisk
+                    && n >= start_pulay
+                    && (n - start_pulay).is_multiple_of(every_pulay);
+                assert_eq!(
+                    mixer.last_pulay_coefficients().is_some(),
+                    expect_pulay,
+                    "{method:?} E={every_pulay} n={n}"
+                );
+            }
+            let back = solver.inverse_fft(comm, &input_g, part).unwrap();
+            let g0 = back.gather_full(comm, Spin::new(0)).unwrap();
+            let g1 = back.gather_full(comm, Spin::new(1)).unwrap();
+            (mixer.norm(), g0, g1)
+        })
+    };
+
+    for &(method, every_pulay, tol) in &[
+        (MixingMethod::RmmDiisk, 1, 1e-10),
+        (MixingMethod::RmmDiisk, 2, 1e-8),
+        (MixingMethod::Kerker, 1, 1e-4),
+    ] {
+        let ref_run = &run_method(1, method, every_pulay)[0];
+        let err_u = ref_run
+            .1
+            .iter()
+            .zip(&target_u)
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0, f64::max);
+        let err_d = ref_run
+            .2
+            .iter()
+            .zip(&target_d)
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0, f64::max);
+        assert!(
+            err_u < tol && err_d < tol,
+            "{method:?} E={every_pulay}: err_u={err_u:.3e} err_d={err_d:.3e}"
+        );
+        for p in [2, 3, 5] {
+            for (norm, g0, g1) in run_method(p, method, every_pulay) {
+                assert!(
+                    (norm - ref_run.0).abs() <= 1e-12 * ref_run.0.max(1.0),
+                    "{method:?} P={p}: norm {norm} vs {}",
+                    ref_run.0
+                );
+                let du = g0
+                    .iter()
+                    .zip(&ref_run.1)
+                    .map(|(a, b)| (a - b).abs())
+                    .fold(0.0, f64::max);
+                let dd = g1
+                    .iter()
+                    .zip(&ref_run.2)
+                    .map(|(a, b)| (a - b).abs())
+                    .fold(0.0, f64::max);
+                assert!(
+                    du < 1e-12 && dd < 1e-12,
+                    "{method:?} P={p}: du={du} dd={dd}"
+                );
+            }
+        }
+    }
+}

@@ -73,7 +73,9 @@ Atoms.UnitVectors.Unit AU
  0 0 6
 Atoms.UnitVectors>
 scf.XcType LDA
+scf.Hubbard.U off
 scf.SpinOrbit.Coupling off
+scf.partialCoreCorrection on
 scf.EigenvalueSolver Band
 scf.Generation.Kpoint Regular
 scf.Mixing.Type RMM-DIISK
@@ -97,6 +99,13 @@ scf.Kerker.factor 0.45
     .unwrap();
     assert_eq!(kerker.mixing.method, MixingMethod::Kerker);
     assert_eq!(kerker.kgrid, [5, 5, 1]);
+
+    // EveryPulay == 0 is rejected for RMM-DIISK.
+    let bad_every = band_deck.replace("scf.Mixing.EveryPulay 2", "scf.Mixing.EveryPulay 0");
+    assert!(matches!(
+        Input::parse(&bad_every),
+        Err(InputError::Value { .. })
+    ));
 }
 
 #[test]
@@ -119,7 +128,9 @@ fn keywords_outside_the_scope_are_errors() {
     );
     for bad in [
         "scf.SpinPolarization on",
+        "scf.Hubbard.U on",
         "scf.SpinOrbit.Coupling on",
+        "scf.partialCoreCorrection off",
         "scf.restart on",
         "scf.Kgrid 2 2 2",
         "scf.Mixing.EveryPulay 2",
