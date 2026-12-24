@@ -680,8 +680,7 @@ impl Mixer {
                     })
                     .collect();
                 // Precondition the Pulay correction by 1/sqrt(K_{0.1}) only when N > 1.
-                let mixed =
-                    self.pulay_step(&pairs, pulay_beta_diisk(norm), norm > 1.0, comm)?;
+                let mixed = self.pulay_step(&pairs, pulay_beta_diisk(norm), norm > 1.0, comm)?;
                 self.weight = (0.1 * self.params.max_weight).max(self.params.min_weight);
                 mixed.field
             } else {

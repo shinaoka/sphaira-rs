@@ -91,3 +91,62 @@ fn exits_with_2_when_the_scf_does_not_converge() {
         "{stdout}"
     );
 }
+
+#[test]
+fn reports_spin_moment_for_collinear_spin_polarized_run() {
+    let deck = Path::new(env!("CARGO_TARGET_TMPDIR")).join("h_spin.dat");
+    std::fs::write(
+        &deck,
+        "
+System.Name H_atom
+Species.Number 1
+<Definition.of.Atomic.Species
+  H H5.0-s1 H_PBE19
+Definition.of.Atomic.Species>
+Atoms.Number 1
+Atoms.SpeciesAndCoordinates.Unit AU
+<Atoms.SpeciesAndCoordinates
+ 1 H 0.0 0.0 0.0 1.0 0.0
+Atoms.SpeciesAndCoordinates>
+Atoms.UnitVectors.Unit AU
+<Atoms.UnitVectors
+ 10 0 0
+ 0 10 0
+ 0 0 10
+Atoms.UnitVectors>
+scf.XcType GGA-PBE
+scf.SpinPolarization on
+scf.energycutoff 40.0
+scf.maxIter 30
+scf.EigenvalueSolver cluster
+scf.Mixing.Type rmm-diisk
+scf.Mixing.StartPulay 4
+scf.criterion 1.0e-9
+",
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_sphaira-cli"))
+        .arg(&deck)
+        .arg("--data")
+        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/DFT_DATA19"))
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        output.status.success(),
+        "{stdout}{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(stdout.contains("Total spin moment (muB)"), "{stdout}");
+    let moment: f64 = stdout
+        .lines()
+        .find_map(|line| {
+            line.trim()
+                .strip_prefix("Total spin moment (muB)")?
+                .trim()
+                .parse()
+                .ok()
+        })
+        .expect("Total spin moment line");
+    assert!((moment - 1.0).abs() < 1e-6, "moment = {moment}");
+}

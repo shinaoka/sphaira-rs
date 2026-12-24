@@ -27,7 +27,10 @@ use sphaira_twocenter::{
 };
 
 mod common;
-use common::{block_matrix_from_scfout_map, data_dir, fixtures_root, read_scfout};
+use common::{
+    block_matrix_from_scfout_map, block_matrix_from_scfout_maps, data_dir, fixtures_root,
+    read_scfout,
+};
 
 /// Acceptance gate of `shinaoka/sphaira-rs#30` (Ha).
 const ENERGY_GATE: f64 = 1e-7;
@@ -92,7 +95,11 @@ fn grid_energies(
 ) -> GridEnergies {
     let dir = root.join("#2").join(name);
     let scf = read_scfout(&dir.join(format!("{name}.scfout")));
-    assert_eq!(scf.spin_p, 0);
+    let n_spin = match scf.spin_p {
+        0 => 1,
+        1 => 2,
+        other => panic!("{name}: unsupported spin_p = {other}"),
+    };
     assert_eq!(scf.n_atoms, species_ids.len());
     let init_electrons = species_ids
         .iter()
@@ -111,13 +118,23 @@ fn grid_energies(
     let atom_part = Arc::new(AtomPartition::new(&structure, &layout, &graph, 1).unwrap());
     let spec = Arc::new(GridSpec::from_energy_cutoff(&structure, cutoff_ry, None).unwrap());
     let gpart = Arc::new(GridPartition::new(spec.divisions(), 1).unwrap());
-    let dm = block_matrix_from_scfout_map(
-        &scf.dm_spin0,
-        Arc::clone(&graph),
-        Arc::clone(&layout),
-        Arc::clone(&atom_part),
-        0,
-    );
+    let dm = if n_spin == 1 {
+        block_matrix_from_scfout_map(
+            &scf.dm_spin0,
+            Arc::clone(&graph),
+            Arc::clone(&layout),
+            Arc::clone(&atom_part),
+            0,
+        )
+    } else {
+        block_matrix_from_scfout_maps(
+            &[&scf.dm_spin0, scf.dm_spin1.as_ref().unwrap()],
+            Arc::clone(&graph),
+            Arc::clone(&layout),
+            Arc::clone(&atom_part),
+            0,
+        )
+    };
     let overlap = block_matrix_from_scfout_map(
         &scf.overlap,
         Arc::clone(&graph),
@@ -125,10 +142,19 @@ fn grid_energies(
         Arc::clone(&atom_part),
         0,
     );
-    let n_dm = 2.0 * dm.inner_product(&overlap, &SelfComm).unwrap();
+    let n_dm = if n_spin == 1 {
+        2.0 * dm.inner_product(&overlap, &SelfComm).unwrap()
+    } else {
+        dm.spin_values(Spin::new(0))
+            .iter()
+            .zip(dm.spin_values(Spin::new(1)))
+            .zip(overlap.spin_values(Spin::new(0)))
+            .map(|((&u, &d), &s)| (u + d) * s)
+            .sum()
+    };
     assert!(
         (n_dm - scf.n_valence_electrons).abs() < 1e-10,
-        "{name}: 2 Tr(DM*S) = {n_dm}"
+        "{name}: g_s Tr(DM*S) = {n_dm}"
     );
     let tables: Vec<_> = species
         .iter()
@@ -149,14 +175,25 @@ fn grid_energies(
     let density =
         build_electron_density(&SelfComm, &structure, species, &spheres, &plan, &dm).unwrap();
     let fields = ConstantFields::build(
-        &SelfComm, &structure, &tables, &open_core, &spheres, &plan, 1, false,
+        &SelfComm, &structure, &tables, &open_core, &spheres, &plan, n_spin, false,
     )
     .unwrap();
 
-    // δn = n - n^a, with `density` holding the per-spin n / 2.
+    // δn = n - n^a.
     let mut delta_n = fields.atomic_density.clone();
     delta_n.scale_mut(-1.0);
-    delta_n.axpy_mut(2.0, &density).unwrap();
+    if n_spin == 1 {
+        delta_n.axpy_mut(2.0, &density).unwrap();
+    } else {
+        for ((d, &u), &v) in delta_n
+            .spin_slice_mut(Spin::new(0))
+            .iter_mut()
+            .zip(density.spin_slice(Spin::new(0)))
+            .zip(density.spin_slice(Spin::new(1)))
+        {
+            *d += u + v;
+        }
+    }
     let mut solver = LocalPoissonSolver::new(Arc::clone(&spec), PoissonConfig::default()).unwrap();
     let hartree = solver.solve(&SelfComm, &delta_n).unwrap();
     let u_h1 = compute_u_h1(
@@ -318,6 +355,82 @@ fn fixture_ndia2_u_h1() {
 #[test]
 fn fixture_ndia2_u_xc() {
     with_fixture(ndia2, GridEnergies::assert_u_xc);
+}
+
+fn fixture_species(root: &Path, basis_spec: &str, vps_name: &str) -> SpeciesData {
+    let data = root.join("DFT_DATA19");
+    SpeciesData::from_files(
+        basis_spec,
+        false,
+        &data.join("PAO"),
+        &data.join("VPS").join(format!("{vps_name}.vps")),
+    )
+    .unwrap()
+}
+
+fn cr2() -> Option<GridEnergies> {
+    let root = fixtures_root()?;
+    let cr = fixture_species(&root, "Cr8.0-s2p1d1", "Cr_CA19");
+    Some(grid_energies(
+        &root,
+        "Cr2",
+        &[cr],
+        &[0, 0],
+        180.0,
+        XcFunctional::LsdaCaPz,
+    ))
+}
+
+fn mol_mno() -> Option<GridEnergies> {
+    let root = fixtures_root()?;
+    let mn = fixture_species(&root, "Mn8.0-s2p2d2", "Mn_PBE19");
+    let o = fixture_species(&root, "O5.0-s2p2d1", "O_PBE19");
+    Some(grid_energies(
+        &root,
+        "Mol_MnO",
+        &[mn, o],
+        &[0, 1],
+        150.0,
+        XcFunctional::GgaPbe,
+    ))
+}
+
+fn hmn() -> Option<GridEnergies> {
+    let root = fixtures_root()?;
+    let mn = fixture_species(&root, "Mn8.0-s2p1d1f1", "Mn_PBE19");
+    let h = fixture_species(&root, "H5.0-s1", "H_PBE19");
+    Some(grid_energies(
+        &root,
+        "HMn",
+        &[mn, h],
+        &[0, 1],
+        230.0,
+        XcFunctional::GgaPbe,
+    ))
+}
+
+#[test]
+fn fixture_cr2_u_h1_and_u_xc() {
+    with_fixture(cr2, |e| {
+        e.assert_u_h1();
+        e.assert_u_xc();
+    });
+}
+
+#[test]
+fn fixture_mol_mno_u_h1_and_u_xc() {
+    with_fixture(mol_mno, |e| {
+        e.assert_u_h1();
+        e.assert_u_xc();
+    });
+}
+
+#[test]
+fn fixture_hmn_u_h1_and_u_xc() {
+    with_fixture(hmn, |e| {
+        e.assert_u_h1();
+        e.assert_u_xc();
+    });
 }
 
 /// All non-zero energy components entering `Utot` for unpolarized, zero-field systems

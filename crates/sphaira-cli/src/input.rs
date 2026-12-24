@@ -391,10 +391,7 @@ impl Input {
         }
         let every_pulay = raw.parsed("scf.mixing.everypulay", 1usize)?;
         if every_pulay == 0 {
-            return Err(value_error(
-                "scf.Mixing.EveryPulay",
-                "must be at least 1",
-            ));
+            return Err(value_error("scf.Mixing.EveryPulay", "must be at least 1"));
         }
         let kerker_factor = match raw.word("scf.kerker.factor")? {
             None => None,
@@ -503,8 +500,8 @@ impl Input {
                 let code: i32 = code_str
                     .parse()
                     .map_err(|_| value_error(key, format!("cannot read `{code_str}`")))?;
-                let oc = PccOpenCore::from_code(code)
-                    .map_err(|e| value_error(key, e.to_string()))?;
+                let oc =
+                    PccOpenCore::from_code(code).map_err(|e| value_error(key, e.to_string()))?;
                 if !spin_polarized && oc != PccOpenCore::Balanced {
                     return Err(value_error(
                         key,

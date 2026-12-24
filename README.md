@@ -9,8 +9,9 @@ sphaira-rs is **not** OpenMX and not an official successor of OpenMX. It is impl
 
 ## Status
 
-Early development. A non-spin-polarized Cluster SCF runs from an input file; its total energies do not yet all agree
-with the reference at the target accuracy. The plan is tracked in the issues (`#1`). What exists:
+Early development. A non-spin-polarized and collinear spin-polarized Cluster SCF runs from an input file; its total
+energies do not yet all agree with the reference at the target accuracy. The plan is tracked in the issues (`#1`). What
+exists:
 
 - `sphaira-comm`: the `Comm` trait with `SelfComm`, `SimComm` (ranks as threads) and `MpiComm` (feature `mpi`).
 - `sphaira-atomdata`: PAO and VPS readers, radial tables, spherical Bessel transforms, real spherical harmonics.
@@ -18,9 +19,9 @@ with the reference at the target accuracy. The plan is tracked in the issues (`#
 - `sphaira-twocenter`: `S`, `T`, `V_NL`, `V_NA` (projector expansion), `H0` and the screened pair energies
   `Ucore`, `UH0`.
 - `sphaira-grid`: grid specification, partition, fields, atom spheres, communication plans and constant fields.
-- `sphaira-scf`: Bloch sums, eigenproblem, occupations, density matrix, simple and RMM-DIIS mixing, total energy and
-  the Cluster SCF driver.
-- `sphaira-cli`: reads an input file and runs one single-point Cluster SCF.
+- `sphaira-scf`: Bloch sums, eigenproblem, occupations, density matrix, `Simple`, `RMM-DIIS`, `Kerker` and `RMM-DIISK`
+  mixing, total energy and the collinear Cluster SCF driver.
+- `sphaira-cli`: reads an input file and runs one single-point Cluster SCF (reporting energies and spin moments).
 
 ```
 cargo run --release -p sphaira-cli -- input.dat --data data/DFT_DATA19
@@ -44,8 +45,12 @@ SPHAIRA_REQUIRE_FIXTURES=1 cargo test -p sphaira-twocenter --test m0_fixtures --
 
 with `sphaira-fixtures` checked out next to this repository (or `SPHAIRA_FIXTURES_DIR` set).
 
-The grid energies of the same systems are compared by
-`cargo test -p sphaira-grid --test grid_energies -- --nocapture`. `UH1` and `Uxc` of all three agree at `1e-7` Ha.
+The grid energies of H2, methane, diamond (Ndia2), Cr2, Mol_MnO and HMn are compared by
+`cargo test -p sphaira-grid --test grid_energies -- --nocapture`. `UH1`, `Uxc0` and `Uxc1` of all six agree at `1e-7`
+Ha. For the collinear spin-polarized Cluster SCF fixtures of [sphaira-rs#8](https://github.com/shinaoka/sphaira-rs/issues/8),
+the spin moments agree (`Cr2`: `0.000`, `Mol_MnO`: `5.000`, `HMn`: `4.000` μB), while `Utot` differs from the reference
+by `-8.70e-7` Ha (`Cr2`), `-1.94e-7` Ha (`Mol_MnO`) and `-4.77e-7` Ha (`HMn`) in `--orbital-precision f32`, originating
+from the two-center `S`/`Ukin` terms of `Cr8.0` and `Mn8.0`.
 
 First goal: a self-consistent field (SCF) calculation (Cluster and Band, non-spin-polarized and collinear spin,
 LDA and GGA-PBE) whose total energy agrees with the reference implementation on small systems.

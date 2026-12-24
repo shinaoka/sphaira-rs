@@ -124,17 +124,13 @@ pub(crate) fn atom_spin_populations<C: Comm>(
     }
     let mut total = vec![0.0; 2 * n_atoms];
     comm.allreduce_ordered(&local, &mut total);
-    Ok(total.chunks_exact(2).map(|c| [c[0], c[1]]).collect())
+    Ok(total.as_chunks::<2>().0.to_vec())
 }
 
 /// `ΔV Σ_p n(r_p) f(r_p)` for a spin-independent field `f` (`f.n_spin() == 1`), where
 /// `n = 2 n_0` when `density.n_spin() == 1` and `n = n_↑ + n_↓` when `density.n_spin() == 2`
 /// (ordered reduction). Collective.
-pub(crate) fn total_density_integral<C: Comm>(
-    density: &RealField,
-    f: &RealField,
-    comm: &C,
-) -> f64 {
+pub(crate) fn total_density_integral<C: Comm>(density: &RealField, f: &RealField, comm: &C) -> f64 {
     debug_assert_eq!(f.n_spin(), 1);
     let pot = f.spin_slice(Spin::new(0));
     let local: f64 = if density.n_spin() == 1 {
@@ -161,11 +157,7 @@ pub(crate) fn total_density_integral<C: Comm>(
 /// `ΔV Σ_p g_s Σ_σ n_σ(r_p) f_σ(r_p)` for a spin-resolved field `f` (`f.n_spin() == density.n_spin()`),
 /// such as `v_{xc,σ}` in the Harris double-counting term (`energy-force.md`, "Band energy and
 /// double counting"). Collective.
-pub(crate) fn spin_density_integral<C: Comm>(
-    density: &RealField,
-    f: &RealField,
-    comm: &C,
-) -> f64 {
+pub(crate) fn spin_density_integral<C: Comm>(density: &RealField, f: &RealField, comm: &C) -> f64 {
     debug_assert_eq!(density.n_spin(), f.n_spin());
     let local: f64 = if density.n_spin() == 1 {
         density

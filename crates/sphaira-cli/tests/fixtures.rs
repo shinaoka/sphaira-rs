@@ -50,8 +50,8 @@ fn run(
     if let Some(n) = max_iterations {
         input.max_iterations = n;
     }
-    // The LDA (CA19) and H6.0 files of H2O and benzene exist only in the fixtures.
-    let data = if matches!(name, "H2O" | "Benzene") {
+    // The LDA (CA19), H6.0, Cr, Mn, and O files exist only in the fixtures.
+    let data = if matches!(name, "H2O" | "Benzene" | "Cr2" | "Mol_MnO" | "HMn") {
         root.join("DFT_DATA19")
     } else {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/DFT_DATA19")
@@ -339,4 +339,44 @@ fn fixture_h2o_acceptance_utot_f32() {
 #[test]
 fn fixture_benzene_acceptance_utot_f32() {
     check_acceptance("Benzene");
+}
+
+/// Collinear spin-polarized acceptance checks (`sphaira-rs#8`): converged `Utot` in `f32` orbital
+/// precision and total spin moment against the reference `.out`.
+fn check_spin_acceptance(name: &str, expected_spin_moment: f64) {
+    let Some(root) = fixtures() else {
+        return;
+    };
+    let reference = read(&root.join(format!("#2/{name}/{name}.out")));
+    let result = run(&root, name, None, OrbitalPrecision::F32);
+    assert!(result.converged, "{name} did not converge");
+    let last = result.history.last().unwrap();
+    assert!(
+        (last.total_spin_moment - expected_spin_moment).abs() < 1e-5,
+        "{name}: spin moment {} ref {expected_spin_moment}",
+        last.total_spin_moment
+    );
+    let mut terms: Vec<_> = last
+        .energy
+        .labeled()
+        .iter()
+        .map(|&(term, got)| (term, got, converged_value(&reference, term)))
+        .collect();
+    terms.reverse();
+    assert_terms(name, &terms);
+}
+
+#[test]
+fn fixture_cr2_spin_moment_and_acceptance_f32() {
+    check_spin_acceptance("Cr2", 0.0);
+}
+
+#[test]
+fn fixture_mol_mno_spin_moment_and_acceptance_f32() {
+    check_spin_acceptance("Mol_MnO", 5.0);
+}
+
+#[test]
+fn fixture_hmn_spin_moment_and_acceptance_f32() {
+    check_spin_acceptance("HMn", 4.0);
 }
