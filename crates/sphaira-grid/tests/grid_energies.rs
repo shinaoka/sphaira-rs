@@ -357,17 +357,6 @@ fn fixture_ndia2_u_xc() {
     with_fixture(ndia2, GridEnergies::assert_u_xc);
 }
 
-fn fixture_species(root: &Path, basis_spec: &str, vps_name: &str) -> SpeciesData {
-    let data = root.join("DFT_DATA19");
-    SpeciesData::from_files(
-        basis_spec,
-        false,
-        &data.join("PAO"),
-        &data.join("VPS").join(format!("{vps_name}.vps")),
-    )
-    .unwrap()
-}
-
 fn cr2() -> Option<GridEnergies> {
     let root = fixtures_root()?;
     let cr = fixture_species(&root, "Cr8.0-s2p1d1", "Cr_CA19");

@@ -9,7 +9,7 @@ sphaira-rs is **not** OpenMX and not an official successor of OpenMX. It is impl
 
 ## Status
 
-Early development. Non-spin-polarized `Cluster` and `Band` SCF runs from an input file; some energy terms do not yet
+Early development. Collinear `Cluster` and non-spin-polarized `Band` SCF run from an input file; some energy terms do not yet
 agree with the reference at the target accuracy. The plan is tracked in the issues (`#1`). What exists:
 
 - `sphaira-comm`: the `Comm` trait with `SelfComm`, `SimComm` (ranks as threads) and `MpiComm` (feature `mpi`).
@@ -20,7 +20,7 @@ agree with the reference at the target accuracy. The plan is tracked in the issu
 - `sphaira-grid`: grid specification, partition, fields, atom spheres, communication plans and constant fields.
 - `sphaira-scf`: Bloch sums, eigenproblem (real `Cluster` and complex `Band`), occupations, density matrix,
   `Simple`, `RMM-DIIS`, `Kerker` and `RMM-DIISK` mixing, total energy and the `Scf` driver.
-- `sphaira-cli`: reads an input file and runs one single-point `Cluster` or `Band` SCF.
+- `sphaira-cli`: reads an input file and runs one single-point `Cluster` or `Band` SCF and reports spin moments for spin-polarized runs.
 
 ```
 cargo run --release -p sphaira-cli -- input.dat --data data/DFT_DATA19

@@ -380,9 +380,7 @@ fn fixture_benzene_acceptance_utot_f32() {
 /// Collinear spin-polarized acceptance checks (`sphaira-rs#8`): converged `Utot` in `f32` orbital
 /// precision and total spin moment against the reference `.out`.
 fn check_spin_acceptance(name: &str, expected_spin_moment: f64) {
-    let Some(root) = fixtures() else {
-        return;
-    };
+    let root = fixtures();
     let reference = read(&root.join(format!("#2/{name}/{name}.out")));
     let result = run(&root, name, None, OrbitalPrecision::F32);
     assert!(result.converged, "{name} did not converge");
@@ -403,16 +401,19 @@ fn check_spin_acceptance(name: &str, expected_spin_moment: f64) {
 }
 
 #[test]
+#[ignore = "requires private sphaira-fixtures"]
 fn fixture_cr2_spin_moment_and_acceptance_f32() {
     check_spin_acceptance("Cr2", 0.0);
 }
 
 #[test]
+#[ignore = "requires private sphaira-fixtures"]
 fn fixture_mol_mno_spin_moment_and_acceptance_f32() {
     check_spin_acceptance("Mol_MnO", 5.0);
 }
 
 #[test]
+#[ignore = "requires private sphaira-fixtures"]
 fn fixture_hmn_spin_moment_and_acceptance_f32() {
     check_spin_acceptance("HMn", 4.0);
 }
