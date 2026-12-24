@@ -26,12 +26,12 @@ with the reference at the target accuracy. The plan is tracked in the issues (`#
 cargo run --release -p sphaira-cli -- input.dat --data data/DFT_DATA19
 ```
 
-The total energy of H2 agrees with the reference output at `1e-7` Ha. Methane differs by `6e-7` Ha, mostly in `Uxc`
+The total energy of H2 agrees with the reference output at `1e-7` Ha. Methane differs by `7e-7` Ha, from `Uxc`
 ([sphaira-rs#30](https://github.com/shinaoka/sphaira-rs/issues/30)); its test is ignored. Both comparisons need the
 private fixtures: `cargo test -p sphaira-cli --test fixtures --profile ci`.
 
 The fixture tests of `sphaira-twocenter` compare H2, methane and diamond (Ndia2) with the reference output at `1e-7`
-Ha (`UH0` of diamond at `5e-7` Ha). The fixtures repository is private, so public CI skips them; run them with
+Ha. The fixtures repository is private, so public CI skips them; run them with
 
 ```
 SPHAIRA_REQUIRE_FIXTURES=1 cargo test -p sphaira-twocenter --test m0_fixtures -- --nocapture

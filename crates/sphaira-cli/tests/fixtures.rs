@@ -80,7 +80,7 @@ fn fixture_h2_total_energy() {
 }
 
 #[test]
-#[ignore = "Utot differs from the reference by -6.0e-7 Ha (gate 1e-7): Uxc -7.5e-7 (sphaira-rs#30), UH0 +9.6e-8; 15 iterations, reference 14"]
+#[ignore = "Utot differs from the reference by -6.9e-7 Ha (gate 1e-7): Uxc -7.5e-7 (sphaira-rs#30); 15 iterations, reference 14"]
 fn fixture_methane_total_energy() {
     check("Methane");
 }
