@@ -91,4 +91,26 @@ Its comparison with the local solver is run with
 
 ## License
 
-Licensed under either of [Apache License 2.0](LICENSE-APACHE) or [MIT license](LICENSE-MIT), at your option.
+`sphaira-rs` is licensed under either of [Apache License 2.0](LICENSE-APACHE) or [MIT license](LICENSE-MIT), at your
+option.
+
+### PAO and VPS data (`data/DFT_DATA19/`)
+
+The six `.pao` and `.vps` files bundled in [`data/DFT_DATA19/`](data/DFT_DATA19/README.md) (`PAO/H5.0.pao`,
+`PAO/C5.0.pao`, `PAO/O6.0.pao`, `VPS/H_PBE19.vps`, `VPS/C_PBE19.vps`, `VPS/O_PBE19.vps`) are **input data distributed
+with OpenMX (not OpenMX source code)**. They are unmodified `.pao` and `.vps` data tables from the OpenMX `DFT_DATA19`
+database (T. Ozaki and co-workers, <https://www.openmx-square.org/>), as distributed in OpenMX 4.0
+([`dc1394/openmx4.0_gpu`](https://github.com/dc1394/openmx4.0_gpu) at commit
+`3871b1f0fb880aa1ee3b3201e7f51d6bdf6c6e96`). No OpenMX source code, headers, manuals, or binaries are included or
+inspected.
+
+**Redistribution terms:** As documented in
+[`shinaoka/ab-initio-common-rust-substrate`](https://github.com/shinaoka/ab-initio-common-rust-substrate/blob/34c1c3c/src/process/license.md)
+at commit `34c1c3c` (`src/process/license.md`, confirmed with OpenMX principal author T. Ozaki in November 2026), the
+OpenMX PAO and VPS databases may be incorporated and redistributed provided their origin (OpenMX, T. Ozaki and
+co-workers, <https://www.openmx-square.org/>) is stated and related OpenMX papers are cited when results are
+published.
+
+`sphaira-rs` does not fetch `DFT_DATA19` automatically: tests that need additional elements or cutoffs read them from a
+local checkout of `shinaoka/sphaira-fixtures` (`DFT_DATA19/`), and users running `sphaira-cli` for other species pass a
+local `DFT_DATA19` directory via `--data`.
