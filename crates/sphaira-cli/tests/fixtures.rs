@@ -41,7 +41,12 @@ fn run(root: &Path, name: &str, max_iterations: Option<usize>) -> ScfResult {
     if let Some(n) = max_iterations {
         input.max_iterations = n;
     }
-    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/DFT_DATA19");
+    // The LDA (CA19) and H6.0 files of H2O and benzene exist only in the fixtures.
+    let data = if matches!(name, "H2O" | "Benzene") {
+        root.join("DFT_DATA19")
+    } else {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/DFT_DATA19")
+    };
     run_scf(
         &input,
         &data,
@@ -116,15 +121,18 @@ fn assert_terms(name: &str, terms: &[(&str, f64, f64)]) {
     assert!(wrong.is_empty(), "{name}: {wrong:#?}");
 }
 
-fn check(name: &str) {
+/// The converged energy terms and, if `count_iterations`, the number of iterations.
+fn check(name: &str, count_iterations: bool) {
     let Some(root) = fixtures() else {
         return;
     };
     let reference = read(&root.join(format!("#2/{name}/{name}.out")));
-    let iterations = reference.lines().filter(|l| l.contains("SCF= ")).count();
     let result = run(&root, name, None);
     assert!(result.converged);
-    assert_eq!(result.history.len(), iterations, "{name}: iteration count");
+    if count_iterations {
+        let iterations = reference.lines().filter(|l| l.contains("SCF= ")).count();
+        assert_eq!(result.history.len(), iterations, "{name}: iteration count");
+    }
     // `Utot` first: the other terms only break its difference down.
     let mut terms: Vec<_> = result
         .history
@@ -273,11 +281,26 @@ fn fixture_methane_mixing_history() {
 
 #[test]
 fn fixture_h2_total_energy() {
-    check("H2");
+    check("H2", true);
 }
 
 #[test]
-#[ignore = "Utot differs from the reference by -6.9e-7 Ha (gate 1e-7): Uxc -7.5e-7 (sphaira-rs#30); 18 iterations, reference 14"]
 fn fixture_methane_total_energy() {
-    check("Methane");
+    check("Methane", false);
+}
+
+#[test]
+#[ignore = "19 SCF iterations, reference 14: |dUele| stays above scf.criterion 1e-10 in the Pulay stage (sphaira-rs#6)"]
+fn fixture_methane_iteration_count() {
+    check("Methane", true);
+}
+
+#[test]
+fn fixture_h2o_total_energy() {
+    check("H2O", true);
+}
+
+#[test]
+fn fixture_benzene_total_energy() {
+    check("Benzene", true);
 }

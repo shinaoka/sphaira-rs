@@ -26,8 +26,10 @@ with the reference at the target accuracy. The plan is tracked in the issues (`#
 cargo run --release -p sphaira-cli -- input.dat --data data/DFT_DATA19
 ```
 
-The total energy of H2 agrees with the reference output at `1e-7` Ha. Methane differs by `7e-7` Ha, from `Uxc`
-([sphaira-rs#30](https://github.com/shinaoka/sphaira-rs/issues/30)); its test is ignored. Both comparisons need the
+On one rank with f64 orbitals, every energy term of H2 and methane agrees with the reference output at `1e-7` Ha.
+Water and benzene do not yet: water differs in `Una` and `Unl` (its total energy agrees), benzene in `Uele`, `Una` and
+the total energy (`+1.1e-7` Ha), so those two tests fail. Methane takes 19 SCF iterations where the reference takes 14;
+that check is ignored ([sphaira-rs#6](https://github.com/shinaoka/sphaira-rs/issues/6)). The comparisons need the
 private fixtures: `cargo test -p sphaira-cli --test fixtures --profile ci`.
 
 The fixture tests of `sphaira-twocenter` compare H2, methane and diamond (Ndia2) with the reference output at `1e-7`
@@ -40,9 +42,7 @@ SPHAIRA_REQUIRE_FIXTURES=1 cargo test -p sphaira-twocenter --test m0_fixtures --
 with `sphaira-fixtures` checked out next to this repository (or `SPHAIRA_FIXTURES_DIR` set).
 
 The grid energies of the same systems are compared by
-`cargo test -p sphaira-grid --test grid_energies -- --nocapture`. `UH1` of all three and `Uxc` of H2 agree at
-`1e-7` Ha; `Uxc` of methane and diamond does not yet, and those two tests are ignored
-([sphaira-rs#30](https://github.com/shinaoka/sphaira-rs/issues/30)).
+`cargo test -p sphaira-grid --test grid_energies -- --nocapture`. `UH1` and `Uxc` of all three agree at `1e-7` Ha.
 
 First goal: a self-consistent field (SCF) calculation (Cluster and Band, non-spin-polarized and collinear spin,
 LDA and GGA-PBE) whose total energy agrees with the reference implementation on small systems.
