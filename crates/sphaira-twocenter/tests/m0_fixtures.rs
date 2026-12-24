@@ -5,7 +5,7 @@
 //! * Energy traces `Ukin = 2 Tr[DM * T]`, `Unl = 2 Tr[DM * V_NL]`, `Una = 2 Tr[DM * V_NA]`,
 //!   their sum `2 Tr[DM * H0]`, `Ucore` and `UH0` against `.out` for `H2`, `Methane` and `Ndia2`.
 //!
-//! Tolerances are `1e-7` Ha, except `UH0` of `Ndia2` (`5e-7` Ha, `neutral-atom.md` §1.5).
+//! All energy and overlap tolerances are `1e-7` Ha (dimensionless for `S`).
 //!
 //! Locates fixtures via `SPHAIRA_FIXTURES_DIR` if set, otherwise the sibling checkout
 //! `../../../sphaira-fixtures` relative to `CARGO_MANIFEST_DIR`. The fixtures repository is
@@ -752,8 +752,7 @@ fn m0_fixture_ndia2_overlap_h0_traces_and_core_energy() {
         ("Una", una, ref_una, 1e-7),
         ("Tr(DM*H0)", u_h0_tr, ref_h0_tr, 1e-7),
         ("Ucore", pe.u_core, ref_ucore, 1e-7),
-        // `neutral-atom.md` §1.5: 1e-9 of the value, origin not identified.
-        ("UH0", pe.u_h0, ref_uh0, 5e-7),
+        ("UH0", pe.u_h0, ref_uh0, 1e-7),
     ] {
         assert!(
             (got - reference).abs() <= tol,

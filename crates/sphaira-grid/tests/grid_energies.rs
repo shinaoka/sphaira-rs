@@ -1,22 +1,30 @@
-//! Grid energies `UH1` and `Uxc` from the converged fixture density matrix against the reference
-//! `.out` files (`shinaoka/sphaira-rs#30`; `energy-force.md`, "Terms evaluated on the grid" and
-//! "Atomic-density correction to exchange-correlation"; `grid-poisson-xc.md` §3, §4).
+//! Grid energies `UH1` and `Uxc`, and fixed-input total energy `Utot`, from the converged fixture
+//! density matrix against the reference `.out` files (`shinaoka/sphaira-rs#30`; `energy-force.md`,
+//! "Output energy components", "Terms evaluated on the grid", "Atomic-density correction to
+//! exchange-correlation", and "Screened interatomic terms: Ucore and UH0"; `grid-poisson-xc.md`
+//! §3, §4).
 //!
 //! The private fixtures (`H2`, `Methane`, `Ndia2`) run locally when `SPHAIRA_FIXTURES_DIR` is set
-//! (or `../../../sphaira-fixtures` exists) and skip in public CI.
+//! (or `../../../sphaira-fixtures` exists) and skip in public CI (unless
+//! `SPHAIRA_REQUIRE_FIXTURES=1` is set). `fixed_input_h2_u_tot` uses only the public `DFT_DATA19`
+//! files and runs everywhere, including public CI.
 
 use std::path::Path;
 use std::sync::Arc;
 
-use sphaira_atomdata::{BasisSpec, PaoFile, SpeciesData, VpsFile};
-use sphaira_comm::{SelfComm, SpeciesId, Spin};
+use sphaira_atomdata::{BasisSpec, GlobalTables, PaoFile, SpeciesData, VpsFile};
+use sphaira_blocks::BlockMatrix;
+use sphaira_comm::{AtomId, Cell, SelfComm, SpeciesId, Spin};
 use sphaira_grid::{
     AtomSpheres, AtomicXcQuadrature, ConstantFields, GradFit27, GridPartition, GridSpec, HaloPlan,
     LocalPoissonSolver, OrbitalPrecision, PccOpenCore, PoissonConfig, PoissonSolver,
     SpeciesGridTables, SpherePlan, XcFunctional, build_electron_density,
     compute_atomic_xc_correction, compute_u_h1, compute_xc_grid,
 };
-use sphaira_structure::{AtomPartition, OrbitalLayout, PairGraph, Structure};
+use sphaira_structure::{AtomPartition, FrozenSettings, OrbitalLayout, PairGraph, Structure};
+use sphaira_twocenter::{
+    TwoCenterTables, compute_h0, compute_pair_energy, compute_screening_factors,
+};
 
 mod common;
 use common::{block_matrix_from_scfout_map, data_dir, fixtures_root, read_scfout};
@@ -310,4 +318,404 @@ fn fixture_ndia2_u_h1() {
 #[test]
 fn fixture_ndia2_u_xc() {
     with_fixture(ndia2, GridEnergies::assert_u_xc);
+}
+
+/// All non-zero energy components entering `Utot` for unpolarized, zero-field systems
+/// (`energy-force.md`, "Output energy components"):
+/// `Utot = Ukin + UH0 + UH1 + Una + Unl + Uxc0 + Uxc1 + Ucore`.
+#[derive(Clone, Copy, Debug)]
+struct EnergyComponents {
+    u_kin: f64,
+    u_h0: f64,
+    u_h1: f64,
+    u_na: f64,
+    u_nl: f64,
+    u_xc0: f64,
+    u_xc1: f64,
+    u_core: f64,
+    u_tot: f64,
+}
+
+impl EnergyComponents {
+    fn from_out(path: &Path) -> Self {
+        Self {
+            u_kin: out_energy(path, "Ukin."),
+            u_h0: out_energy(path, "UH0."),
+            u_h1: out_energy(path, "UH1."),
+            u_na: out_energy(path, "Una."),
+            u_nl: out_energy(path, "Unl."),
+            u_xc0: out_energy(path, "Uxc0."),
+            u_xc1: out_energy(path, "Uxc1."),
+            u_core: out_energy(path, "Ucore."),
+            u_tot: out_energy(path, "Utot."),
+        }
+    }
+
+    fn format_breakdown(&self, reference: &Self) -> String {
+        let rows = [
+            ("Ukin ", self.u_kin, reference.u_kin),
+            ("UH0  ", self.u_h0, reference.u_h0),
+            ("UH1  ", self.u_h1, reference.u_h1),
+            ("Una  ", self.u_na, reference.u_na),
+            ("Unl  ", self.u_nl, reference.u_nl),
+            ("Uxc0 ", self.u_xc0, reference.u_xc0),
+            ("Uxc1 ", self.u_xc1, reference.u_xc1),
+            (
+                "Uxc  ",
+                self.u_xc0 + self.u_xc1,
+                reference.u_xc0 + reference.u_xc1,
+            ),
+            ("Ucore", self.u_core, reference.u_core),
+            ("Utot ", self.u_tot, reference.u_tot),
+        ];
+        let mut out = String::new();
+        for (label, got, expected) in rows {
+            out.push_str(&format!(
+                "  {label}: got={got:+.12} ref={expected:+.12} diff={:+.3e}\n",
+                got - expected
+            ));
+        }
+        out
+    }
+
+    fn assert_within_gate(&self, name: &str, reference: &Self) {
+        let breakdown = self.format_breakdown(reference);
+        eprintln!("{name} total-energy breakdown (Ha):\n{breakdown}");
+        let terms = [
+            ("Ukin", self.u_kin, reference.u_kin),
+            ("UH0", self.u_h0, reference.u_h0),
+            ("UH1", self.u_h1, reference.u_h1),
+            ("Una", self.u_na, reference.u_na),
+            ("Unl", self.u_nl, reference.u_nl),
+            ("Uxc0", self.u_xc0, reference.u_xc0),
+            ("Uxc1", self.u_xc1, reference.u_xc1),
+            (
+                "Uxc",
+                self.u_xc0 + self.u_xc1,
+                reference.u_xc0 + reference.u_xc1,
+            ),
+            ("Ucore", self.u_core, reference.u_core),
+            ("Utot", self.u_tot, reference.u_tot),
+        ];
+        for (label, got, expected) in terms {
+            let diff = got - expected;
+            assert!(
+                diff.abs() < ENERGY_GATE,
+                "{name}: {label} diff {diff:+.3e} exceeds {ENERGY_GATE:.1e} Ha\n{breakdown}"
+            );
+        }
+    }
+}
+
+struct FixedEnergyInput<'a> {
+    structure: &'a Structure,
+    species: &'a [SpeciesData],
+    graph: Arc<PairGraph>,
+    layout: Arc<OrbitalLayout>,
+    atom_part: Arc<AtomPartition>,
+    dm: &'a BlockMatrix<f64>,
+}
+
+/// Evaluates all terms of `Utot` from a fixed structure, species tables, and spin-unpolarized
+/// density matrix (`energy-force.md`, "Output energy components").
+fn compute_total_energy(
+    input: &FixedEnergyInput<'_>,
+    cutoff_ry: f64,
+    functional: XcFunctional,
+    precision: OrbitalPrecision,
+) -> EnergyComponents {
+    let global = GlobalTables::new(input.species);
+    let tc_tables = TwoCenterTables::build(input.species, &global).unwrap();
+    let h0 = compute_h0(
+        input.structure,
+        Arc::clone(&input.graph),
+        Arc::clone(&input.layout),
+        Arc::clone(&input.atom_part),
+        0,
+        1,
+        &tc_tables,
+    )
+    .unwrap();
+    let u_kin = 2.0 * input.dm.inner_product(&h0.kinetic, &SelfComm).unwrap();
+    let u_nl = 2.0 * input.dm.inner_product(&h0.v_nl, &SelfComm).unwrap();
+    let u_na = 2.0 * input.dm.inner_product(&h0.v_na, &SelfComm).unwrap();
+
+    let s_ij = compute_screening_factors(&tc_tables.electrostatics).unwrap();
+    let frozen = FrozenSettings::new(None, None, input.species.len(), Some(s_ij)).unwrap();
+    let pe = compute_pair_energy(
+        input.structure,
+        &input.graph,
+        &input.atom_part,
+        &tc_tables.electrostatics,
+        &frozen,
+        &SelfComm,
+    )
+    .unwrap();
+
+    let spec = Arc::new(GridSpec::from_energy_cutoff(input.structure, cutoff_ry, None).unwrap());
+    let gpart = Arc::new(GridPartition::new(spec.divisions(), 1).unwrap());
+    let grid_tables: Vec<_> = input
+        .species
+        .iter()
+        .map(|s| SpeciesGridTables::from_species(s).unwrap())
+        .collect();
+    let open_core = vec![PccOpenCore::Balanced; input.species.len()];
+    let spheres = AtomSpheres::new(
+        Arc::clone(&spec),
+        input.structure,
+        input.species,
+        Arc::clone(&input.atom_part),
+        0,
+        precision,
+    )
+    .unwrap();
+    let plan = SpherePlan::build(&SelfComm, Arc::clone(&gpart), &spheres).unwrap();
+    let density = build_electron_density(
+        &SelfComm,
+        input.structure,
+        input.species,
+        &spheres,
+        &plan,
+        input.dm,
+    )
+    .unwrap();
+    let fields = ConstantFields::build(
+        &SelfComm,
+        input.structure,
+        &grid_tables,
+        &open_core,
+        &spheres,
+        &plan,
+        1,
+        false,
+    )
+    .unwrap();
+
+    let mut delta_n = fields.atomic_density.clone();
+    delta_n.scale_mut(-1.0);
+    delta_n.axpy_mut(2.0, &density).unwrap();
+    let mut solver = LocalPoissonSolver::new(Arc::clone(&spec), PoissonConfig::default()).unwrap();
+    let hartree = solver.solve(&SelfComm, &delta_n).unwrap();
+    let u_h1 = compute_u_h1(
+        &SelfComm,
+        &density,
+        &fields.atomic_density,
+        &hartree.potential,
+    )
+    .unwrap();
+
+    let halo = HaloPlan::build(&SelfComm, Arc::clone(&gpart)).unwrap();
+    let fit = GradFit27::from_grid_spec(&spec).unwrap();
+    let xc = compute_xc_grid(
+        &SelfComm,
+        functional,
+        &density,
+        &fields.pcc_density,
+        Some((&halo, &fit)),
+    )
+    .unwrap();
+    let correction = compute_atomic_xc_correction(
+        &SelfComm,
+        input.structure,
+        &input.graph,
+        &input.atom_part,
+        &grid_tables,
+        &fields.atomic_density,
+        &fields.pcc_density,
+        AtomicXcQuadrature::default(),
+    )
+    .unwrap();
+    let u_xc = xc.grid_energy.with_correction(Some(&correction));
+
+    EnergyComponents {
+        u_kin,
+        u_h0: pe.u_h0,
+        u_h1,
+        u_na,
+        u_nl,
+        u_xc0: u_xc.u_xc0,
+        u_xc1: u_xc.u_xc1,
+        u_core: pe.u_core,
+        u_tot: u_kin + pe.u_h0 + u_h1 + u_na + u_nl + u_xc.u_xc0 + u_xc.u_xc1 + pe.u_core,
+    }
+}
+
+fn assert_fixture_u_tot(
+    name: &'static str,
+    species: &[SpeciesData],
+    species_ids: &[usize],
+    cutoff_ry: f64,
+    functional: XcFunctional,
+    pinned_ref_u_tot: f64,
+) {
+    let Some(root) = fixtures_root() else {
+        eprintln!("skipping {name} Utot (sphaira-fixtures not present)");
+        return;
+    };
+    let dir = root.join("#2").join(name);
+    let scf = read_scfout(&dir.join(format!("{name}.scfout")));
+    assert_eq!(scf.spin_p, 0);
+    assert_eq!(scf.n_atoms, species_ids.len());
+    let init_electrons = species_ids
+        .iter()
+        .map(|&s| [0.5 * species[s].valence_charge(); 2])
+        .collect();
+    let structure = Structure::new(
+        scf.lattice,
+        scf.positions.clone(),
+        species_ids.iter().map(|&s| SpeciesId::new(s)).collect(),
+        init_electrons,
+    )
+    .unwrap();
+    let layout = Arc::new(OrbitalLayout::new(&structure, species).unwrap());
+    assert_eq!(layout.counts(), scf.atom_n_orbitals.as_slice());
+    let graph = Arc::new(PairGraph::from_species(&structure, species).unwrap());
+    let atom_part = Arc::new(AtomPartition::new(&structure, &layout, &graph, 1).unwrap());
+    let dm = block_matrix_from_scfout_map(
+        &scf.dm_spin0,
+        Arc::clone(&graph),
+        Arc::clone(&layout),
+        Arc::clone(&atom_part),
+        0,
+    );
+
+    let input = FixedEnergyInput {
+        structure: &structure,
+        species,
+        graph,
+        layout,
+        atom_part,
+        dm: &dm,
+    };
+    let computed = compute_total_energy(&input, cutoff_ry, functional, OrbitalPrecision::F32);
+    let reference = EnergyComponents::from_out(&dir.join(format!("{name}.out")));
+    assert_eq!(
+        reference.u_tot, pinned_ref_u_tot,
+        "{name}: .out Utot changed from pinned fixture value"
+    );
+    computed.assert_within_gate(name, &reference);
+}
+
+#[test]
+fn fixture_h2_u_tot() {
+    let h = species("H5.0-s1", &data_dir().join("VPS/H_PBE19.vps"));
+    assert_fixture_u_tot(
+        "H2",
+        &[h],
+        &[0, 0],
+        100.0,
+        XcFunctional::GgaPbe,
+        -1.115_639_676_461,
+    );
+}
+
+#[test]
+fn fixture_methane_u_tot() {
+    let c = species("C5.0-s1p1", &data_dir().join("VPS/C_PBE19.vps"));
+    let h = species("H5.0-s1", &data_dir().join("VPS/H_PBE19.vps"));
+    assert_fixture_u_tot(
+        "Methane",
+        &[c, h],
+        &[0, 1, 1, 1, 1],
+        120.0,
+        XcFunctional::GgaPbe,
+        -8.033_540_953_067,
+    );
+}
+
+#[test]
+fn fixture_ndia2_u_tot() {
+    let Some(root) = fixtures_root() else {
+        eprintln!("skipping Ndia2 Utot (sphaira-fixtures not present)");
+        return;
+    };
+    let c = species("C5.0-s1p1", &root.join("DFT_DATA19/VPS/C_CA19.vps"));
+    assert_fixture_u_tot(
+        "Ndia2",
+        &[c],
+        &[0, 0],
+        100.0,
+        XcFunctional::LdaCaPz,
+        -11.571_668_609_584,
+    );
+}
+
+/// Fixed-input `Utot` test for H2 using only the public `data/DFT_DATA19` files, so public CI
+/// exercises the full total-energy assembly without requiring the private fixtures checkout.
+///
+/// With a minimal single-s basis (`H5.0-s1`) and inversion symmetry, the doubly-occupied bonding
+/// orbital determines the spin-0 density matrix uniquely from the overlap `S_{01}`:
+/// `rho_{IJ} = 1 / (2 (1 + S_{01}))`.
+#[test]
+fn fixed_input_h2_u_tot() {
+    const BOHR_TO_ANG: f64 = 0.529_177_249;
+    let ang = |x: f64| x / BOHR_TO_ANG;
+    let h = species("H5.0-s1", &data_dir().join("VPS/H_PBE19.vps"));
+    let species = [h];
+    let cell_len = ang(10.0);
+    let structure = Structure::new(
+        [
+            [cell_len, 0.0, 0.0],
+            [0.0, cell_len, 0.0],
+            [0.0, 0.0, cell_len],
+        ],
+        vec![[0.0, 0.0, 0.0], [ang(0.4), ang(0.3), ang(-0.5)]],
+        vec![SpeciesId::new(0), SpeciesId::new(0)],
+        vec![[0.5, 0.5], [0.5, 0.5]],
+    )
+    .unwrap();
+    let layout = Arc::new(OrbitalLayout::new(&structure, &species).unwrap());
+    let graph = Arc::new(PairGraph::from_species(&structure, &species).unwrap());
+    let atom_part = Arc::new(AtomPartition::new(&structure, &layout, &graph, 1).unwrap());
+
+    let global = GlobalTables::new(&species);
+    let tc_tables = TwoCenterTables::build(&species, &global).unwrap();
+    let h0 = compute_h0(
+        &structure,
+        Arc::clone(&graph),
+        Arc::clone(&layout),
+        Arc::clone(&atom_part),
+        0,
+        1,
+        &tc_tables,
+    )
+    .unwrap();
+    let p01 = graph
+        .find_pair(AtomId::new(0), AtomId::new(1), Cell::new([0, 0, 0]))
+        .unwrap();
+    let s01 = h0.overlap.block(Spin::new(0), p01).unwrap()[0];
+    let rho_val = 1.0 / (2.0 * (1.0 + s01));
+    let mut dm = BlockMatrix::<f64>::zeros(
+        Arc::clone(&graph),
+        Arc::clone(&layout),
+        Arc::clone(&atom_part),
+        0,
+        1,
+    )
+    .unwrap();
+    for li in 0..dm.n_local_pairs() {
+        dm.local_block_mut(Spin::new(0), li).fill(rho_val);
+    }
+
+    let input = FixedEnergyInput {
+        structure: &structure,
+        species: &species,
+        graph,
+        layout,
+        atom_part,
+        dm: &dm,
+    };
+    let computed = compute_total_energy(&input, 100.0, XcFunctional::GgaPbe, OrbitalPrecision::F32);
+    let reference = EnergyComponents {
+        u_kin: 0.867_294_836_322,
+        u_h0: -1.126_625_449_090,
+        u_h1: 0.002_131_083_521,
+        u_na: -1.143_874_576_146,
+        u_nl: 0.153_174_653_961,
+        u_xc0: -0.308_054_933_731,
+        u_xc1: -0.308_054_933_731,
+        u_core: 0.748_369_642_435,
+        u_tot: -1.115_639_676_461,
+    };
+    computed.assert_within_gate("H2 (fixed-input)", &reference);
 }
