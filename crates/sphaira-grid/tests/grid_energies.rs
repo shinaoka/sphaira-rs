@@ -4,10 +4,6 @@
 //!
 //! The private fixtures (`H2`, `Methane`, `Ndia2`) run locally when `SPHAIRA_FIXTURES_DIR` is set
 //! (or `../../../sphaira-fixtures` exists) and skip in public CI.
-//!
-//! `Uxc` of `Methane` and `Ndia2` does not yet meet the gate (about `-7e-7` Ha per carbon atom,
-//! the species with a partial core density); those two tests are ignored and the numbers are in
-//! `shinaoka/sphaira-rs#30`. The gate itself is unchanged.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -302,7 +298,6 @@ fn fixture_methane_u_h1() {
 }
 
 #[test]
-#[ignore = "Uxc differs from the reference by -7.3e-7 Ha (gate 1e-7); see sphaira-rs#30"]
 fn fixture_methane_u_xc() {
     with_fixture(methane, GridEnergies::assert_u_xc);
 }
@@ -313,7 +308,6 @@ fn fixture_ndia2_u_h1() {
 }
 
 #[test]
-#[ignore = "Uxc differs from the reference by -1.4e-6 Ha (gate 1e-7); see sphaira-rs#30"]
 fn fixture_ndia2_u_xc() {
     with_fixture(ndia2, GridEnergies::assert_u_xc);
 }

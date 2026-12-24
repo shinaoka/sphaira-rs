@@ -1,6 +1,6 @@
 //! Atomic-density correction to the exchange-correlation energy `ΔE_xc^(0)`
 //! (`grid-poisson-xc.md` §4.7; `energy-force.md`, "Atomic-density correction to
-//! exchange-correlation", book commit `34c1c3c`).
+//! exchange-correlation", book commit `6626e0e5`).
 //!
 //! Computes:
 //! ```text
@@ -12,6 +12,10 @@
 //! where `n̂_I = n^a_I + n^pcc_I` enters the atom-centered term **both as weight and inside
 //! `ε^CA_xc`**, and `ε^CA_xc` is always the unpolarized Ceperley–Alder PZ81 LDA (threshold
 //! `1e-15` bohr⁻³) regardless of `scf.XcType`.
+//!
+//! The `n^pcc_I` of the atom-centered term is tabulated on the PAO radial grid
+//! ([`SpeciesGridTables::eval_atom_centered_pcc_density`]); the grid term interpolates the VPS
+//! table directly.
 
 use sphaira_comm::{Cell, Comm, Spin};
 use sphaira_structure::{AtomPartition, PairGraph, Structure};
@@ -270,7 +274,7 @@ pub fn compute_atomic_xc_quadrature_term<C: Comm>(
 
         for (&t_q, &w_q) in gl_rule.nodes().iter().zip(gl_rule.weights()) {
             let r = half_rc * (1.0 + t_q);
-            let n_hat_i = tab_i.eval_atomic_density(r) + tab_i.eval_pcc_density(r);
+            let n_hat_i = tab_i.eval_atomic_density(r) + tab_i.eval_atom_centered_pcc_density(r);
             if n_hat_i == 0.0 {
                 continue;
             }
@@ -297,7 +301,8 @@ pub fn compute_atomic_xc_quadrature_term<C: Comm>(
                     if dist_sq < rc_j_sq {
                         let dist = dist_sq.sqrt();
                         let tab_j = &tables[sp_j];
-                        n_hat_tot += tab_j.eval_atomic_density(dist) + tab_j.eval_pcc_density(dist);
+                        n_hat_tot += tab_j.eval_atomic_density(dist)
+                            + tab_j.eval_atom_centered_pcc_density(dist);
                     }
                 }
                 let pt = eval_lda_ca_pz(n_hat_tot);
