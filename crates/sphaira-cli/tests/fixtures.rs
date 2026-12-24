@@ -1,0 +1,342 @@
+//! The command-line driver against the reference outputs (`sphaira-rs#6`): converged energy terms
+//! and iteration counts (`.out`), the energy terms of iteration 1 and the mixing history
+//! (`.stdout`). Needs the private fixtures (`SPHAIRA_FIXTURES_DIR`, or the sibling checkout
+//! `sphaira-fixtures`); without them the tests report the skip.
+//!
+//! The acceptance of `#6` is `Utot` with the grid orbital values stored in single precision, as
+//! the reference stores them (`grid-poisson-xc.md` §5.2). The other tests run in double precision
+//! and compare every term.
+
+use std::path::{Path, PathBuf};
+
+use sphaira_cli::{Input, run_scf};
+use sphaira_comm::SelfComm;
+use sphaira_grid::OrbitalPrecision;
+use sphaira_scf::ScfResult;
+
+/// Gate on every compared energy (Ha).
+const GATE: f64 = 1e-7;
+
+fn fixtures() -> Option<PathBuf> {
+    let root = std::env::var_os("SPHAIRA_FIXTURES_DIR").map_or_else(
+        || Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../sphaira-fixtures"),
+        PathBuf::from,
+    );
+    if root.is_dir() {
+        return Some(root);
+    }
+    assert!(
+        std::env::var("SPHAIRA_REQUIRE_FIXTURES").as_deref() != Ok("1"),
+        "SPHAIRA_REQUIRE_FIXTURES=1 but {} does not exist",
+        root.display()
+    );
+    eprintln!("SKIPPED: sphaira-fixtures not present, nothing was compared");
+    None
+}
+
+fn read(path: &Path) -> String {
+    std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+}
+
+/// Runs the deck of `name`, stopped after `max_iterations` if given.
+fn run(
+    root: &Path,
+    name: &str,
+    max_iterations: Option<usize>,
+    precision: OrbitalPrecision,
+) -> ScfResult {
+    let deck = read(&root.join(format!("#2/{name}/{name}.dat")));
+    let mut input = Input::parse(&deck).unwrap();
+    if let Some(n) = max_iterations {
+        input.max_iterations = n;
+    }
+    // The LDA (CA19) and H6.0 files of H2O and benzene exist only in the fixtures.
+    let data = if matches!(name, "H2O" | "Benzene") {
+        root.join("DFT_DATA19")
+    } else {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/DFT_DATA19")
+    };
+    run_scf(&input, &data, precision, &SelfComm, &mut std::io::sink()).unwrap()
+}
+
+/// The `Name.  value` line of the converged energy decomposition in a `.out` file.
+fn converged_value(out: &str, name: &str) -> f64 {
+    out.lines()
+        .find_map(|l| {
+            let rest = l.trim().strip_prefix(name)?.strip_prefix('.')?;
+            rest.trim().parse().ok()
+        })
+        .unwrap_or_else(|| panic!("{name} is not in the reference output"))
+}
+
+/// What the reference prints for one SCF iteration on standard output.
+struct Printed {
+    weight: f64,
+    u_ele: f64,
+    norm_rd: f64,
+    /// Mulliken population of each atom, both spins (4 decimals).
+    populations: Vec<f64>,
+}
+
+fn printed_history(stdout: &str) -> Vec<Printed> {
+    let number = |line: &str, key: &str| -> f64 {
+        let rest = line.split_once(key).unwrap().1;
+        rest.split_whitespace().next().unwrap().parse().unwrap()
+    };
+    let mut history: Vec<Printed> = Vec::new();
+    for line in stdout.lines() {
+        if line.contains("SCF=") && line.contains("MD=") {
+            history.push(Printed {
+                weight: f64::NAN,
+                u_ele: f64::NAN,
+                norm_rd: f64::NAN,
+                populations: Vec::new(),
+            });
+        }
+        let Some(current) = history.last_mut() else {
+            continue;
+        };
+        if line.contains("MulP") && line.contains(" sum ") {
+            current.populations.push(number(line, " sum "));
+        } else if line.contains("Mixing_weight=") {
+            current.weight = number(line, "Mixing_weight=");
+        } else if line.contains("<DFT>  Uele") {
+            current.u_ele = number(line, "=");
+        } else if line.contains("<DFT>  NormRD") {
+            current.norm_rd = number(line, "=");
+        }
+    }
+    history
+}
+
+fn assert_terms(name: &str, terms: &[(&str, f64, f64)]) {
+    let wrong: Vec<String> = terms
+        .iter()
+        .filter(|(_, got, expected)| got.is_nan() || (got - expected).abs() >= GATE)
+        .map(|(term, got, expected)| {
+            format!(
+                "{term} {got:.12} ref {expected:.12} diff {:+.3e}",
+                got - expected
+            )
+        })
+        .collect();
+    assert!(wrong.is_empty(), "{name}: {wrong:#?}");
+}
+
+/// The converged energy terms and, if `count_iterations`, the number of iterations.
+fn check(name: &str, count_iterations: bool) {
+    let Some(root) = fixtures() else {
+        return;
+    };
+    let reference = read(&root.join(format!("#2/{name}/{name}.out")));
+    let result = run(&root, name, None, OrbitalPrecision::F64);
+    assert!(result.converged);
+    if count_iterations {
+        let iterations = reference.lines().filter(|l| l.contains("SCF= ")).count();
+        assert_eq!(result.history.len(), iterations, "{name}: iteration count");
+    }
+    // `Utot` first: the other terms only break its difference down.
+    let mut terms: Vec<_> = result
+        .history
+        .last()
+        .unwrap()
+        .energy
+        .labeled()
+        .iter()
+        .map(|&(term, got)| (term, got, converged_value(&reference, term)))
+        .collect();
+    terms.reverse();
+    assert_terms(name, &terms);
+}
+
+/// Energy terms of iteration 1.
+///
+/// The reference prints only `Uele` for a single iteration. The other references come from the
+/// converged block of `.out` where they hold at iteration 1 too:
+///
+/// - `UH0` and `Ucore` do not depend on the density.
+/// - H2 has one `s` orbital on each of two equivalent atoms, so symmetry and the electron number
+///   fix the output density matrix: it is the converged one from iteration 1 on, and so is every
+///   term evaluated with it.
+///
+/// For Methane no reference exists for the remaining terms at iteration 1.
+fn check_first_iteration(name: &str, from_converged: &[&str]) {
+    let Some(root) = fixtures() else {
+        return;
+    };
+    let out = read(&root.join(format!("#2/{name}/{name}.out")));
+    let printed = printed_history(&read(&root.join(format!("#2/dump/{name}/{name}.stdout"))));
+    let result = run(&root, name, Some(1), OrbitalPrecision::F64);
+    let energy = result.history[0].energy;
+    let mut terms = vec![("Uele", energy.u_ele, printed[0].u_ele)];
+    terms.extend(
+        energy
+            .labeled()
+            .iter()
+            .filter(|(term, _)| from_converged.contains(term))
+            .map(|&(term, got)| (term, got, converged_value(&out, term))),
+    );
+    assert_eq!(terms.len(), 1 + from_converged.len());
+    assert_terms(name, &terms);
+}
+
+/// The mixing history of iterations `1..=last`.
+///
+/// Neither output prints the Pulay coefficients or the stored residuals. What the reference does
+/// print per iteration fixes them indirectly and is compared here: NormRD (norm of the newest
+/// residual), the mixing weight, and `Uele` and the atomic Mulliken populations of the output
+/// density matrix, which follows from the input that the previous mixing step built. A wrong
+/// Pulay coefficient at step `n` therefore shows at iteration `n + 1`. This is the strongest
+/// check the fixtures allow without a patched reference (`sphaira-rs#2`).
+///
+/// The fixtures hold two reference runs of each deck (`.out` and `dump/.stdout`). Where their
+/// NormRD differ by more than the gate, the reference does not reproduce itself and NormRD is not
+/// compared; `unreproducible` lists those iterations. For Methane they differ at iteration 10
+/// (relative 8e-6) and by 15 % at iteration 11, where `Uele` differs too, so the comparison ends at
+/// iteration 10.
+///
+/// `with_final` is false when `last` is the converged iteration: the reference prints the weight
+/// and NormRD of one more mixing step there, while the book leaves the loop before mixing
+/// (`density-mixing.md`, "Overview of the SCF loop", step 4).
+fn check_history(name: &str, last: usize, with_final: bool, unreproducible: &[usize]) {
+    let Some(root) = fixtures() else {
+        return;
+    };
+    let printed = printed_history(&read(&root.join(format!("#2/dump/{name}/{name}.stdout"))));
+    let second: Vec<f64> = read(&root.join(format!("#2/{name}/{name}.out")))
+        .lines()
+        .filter(|l| l.contains("SCF= "))
+        .map(|l| {
+            let rest = l.split_once("NormRD=").unwrap().1;
+            rest.split_whitespace().next().unwrap().parse().unwrap()
+        })
+        .collect();
+    let mut skipped = Vec::new();
+    let result = run(&root, name, Some(last), OrbitalPrecision::F64);
+    assert_eq!(result.history.len(), last, "{name}: iteration count");
+    let mut wrong = Vec::new();
+    // Weight and NormRD are not energies and have no gate in the fixtures' tolerance table:
+    // relative 1e-6, with an absolute floor for residuals that print as zero.
+    let close = |got: f64, expected: f64| (got - expected).abs() <= (1e-6 * expected).max(1e-9);
+    for ((ours, reference), &other) in result.history.iter().zip(&printed).zip(&second) {
+        let n = ours.iteration;
+        let mut compare = |what: &str, ok: bool, got: f64, expected: f64| {
+            if !ok {
+                wrong.push(format!("SCF={n} {what} {got:.12} ref {expected:.12}"));
+            }
+        };
+        let u_ele = ours.energy.u_ele;
+        compare(
+            "Uele",
+            (u_ele - reference.u_ele).abs() < GATE,
+            u_ele,
+            reference.u_ele,
+        );
+        if with_final || n < last {
+            let (w, r) = (ours.mixing_weight, ours.norm_rd);
+            compare("weight", close(w, reference.weight), w, reference.weight);
+            if close(other, reference.norm_rd) {
+                compare("NormRD", close(r, reference.norm_rd), r, reference.norm_rd);
+            } else {
+                skipped.push(n);
+            }
+        }
+        assert_eq!(ours.populations.len(), reference.populations.len());
+        for (&got, &expected) in ours.populations.iter().zip(&reference.populations) {
+            // Half a unit of the last printed digit.
+            compare("MulP", (got - expected).abs() <= 5e-5, got, expected);
+        }
+    }
+    assert!(wrong.is_empty(), "{name}: {wrong:#?}");
+    assert_eq!(
+        skipped, unreproducible,
+        "{name}: reference runs that differ"
+    );
+}
+
+#[test]
+fn fixture_h2_first_iteration_energy() {
+    check_first_iteration(
+        "H2",
+        &[
+            "Ukin", "UH0", "UH1", "Una", "Unl", "Uxc0", "Uxc1", "Ucore", "Utot",
+        ],
+    );
+}
+
+#[test]
+fn fixture_methane_first_iteration_energy() {
+    check_first_iteration("Methane", &["UH0", "Ucore"]);
+}
+
+/// H2 converges before the Pulay stage (4 iterations, `StartPulay` 5).
+#[test]
+fn fixture_h2_mixing_history() {
+    check_history("H2", 4, false, &[]);
+}
+
+/// Covers Hamiltonian mixing, simple mixing and the Pulay steps 6 to 9 (in iterations 7 to 10).
+#[test]
+fn fixture_methane_mixing_history() {
+    check_history("Methane", 10, true, &[10]);
+}
+
+#[test]
+fn fixture_h2_total_energy() {
+    check("H2", true);
+}
+
+#[test]
+fn fixture_methane_total_energy() {
+    check("Methane", false);
+}
+
+#[test]
+fn fixture_methane_iteration_count() {
+    check("Methane", true);
+}
+
+#[test]
+fn fixture_h2o_total_energy() {
+    check("H2O", true);
+}
+
+#[test]
+fn fixture_benzene_total_energy() {
+    check("Benzene", true);
+}
+
+/// The acceptance of `#6`: converged `Utot` in the reference's storage convention.
+fn check_acceptance(name: &str) {
+    let Some(root) = fixtures() else {
+        return;
+    };
+    let reference = read(&root.join(format!("#2/{name}/{name}.out")));
+    let result = run(&root, name, None, OrbitalPrecision::F32);
+    assert!(result.converged);
+    let got = result.history.last().unwrap().energy.total();
+    assert_terms(name, &[("Utot", got, converged_value(&reference, "Utot"))]);
+}
+
+// "ours - reference" of `Utot` in double precision (Ha): H2 -8.1e-9, methane +3.5e-8,
+// H2O +7.0e-12, benzene +1.07e-7.
+
+#[test]
+fn fixture_h2_acceptance_utot_f32() {
+    check_acceptance("H2");
+}
+
+#[test]
+fn fixture_methane_acceptance_utot_f32() {
+    check_acceptance("Methane");
+}
+
+#[test]
+fn fixture_h2o_acceptance_utot_f32() {
+    check_acceptance("H2O");
+}
+
+#[test]
+fn fixture_benzene_acceptance_utot_f32() {
+    check_acceptance("Benzene");
+}

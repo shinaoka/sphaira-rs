@@ -9,7 +9,8 @@ sphaira-rs is **not** OpenMX and not an official successor of OpenMX. It is impl
 
 ## Status
 
-Early development; no self-consistent calculation runs yet. The plan is tracked in the issues (`#1`). What exists:
+Early development. A non-spin-polarized Cluster SCF runs from an input file; its total energies do not yet all agree
+with the reference at the target accuracy. The plan is tracked in the issues (`#1`). What exists:
 
 - `sphaira-comm`: the `Comm` trait with `SelfComm`, `SimComm` (ranks as threads) and `MpiComm` (feature `mpi`).
 - `sphaira-atomdata`: PAO and VPS readers, radial tables, spherical Bessel transforms, real spherical harmonics.
@@ -17,10 +18,25 @@ Early development; no self-consistent calculation runs yet. The plan is tracked 
 - `sphaira-twocenter`: `S`, `T`, `V_NL`, `V_NA` (projector expansion), `H0` and the screened pair energies
   `Ucore`, `UH0`.
 - `sphaira-grid`: grid specification, partition, fields, atom spheres, communication plans and constant fields.
-- `sphaira-scf`, `sphaira-cli`: placeholders.
+- `sphaira-scf`: Bloch sums, eigenproblem, occupations, density matrix, simple and RMM-DIIS mixing, total energy and
+  the Cluster SCF driver.
+- `sphaira-cli`: reads an input file and runs one single-point Cluster SCF.
+
+```
+cargo run --release -p sphaira-cli -- input.dat --data data/DFT_DATA19
+```
+
+The acceptance of [sphaira-rs#6](https://github.com/shinaoka/sphaira-rs/issues/6) is the total energy `Utot` within
+`1e-7` Ha with the reference's storage convention, grid orbital values in single precision
+(`--orbital-precision f32`). H2, methane, water and benzene meet it on one rank. The single terms are compared in
+double precision: H2 and methane agree at `1e-7` Ha; water differs in `Una` and `Unl`, benzene in `Uele`, `Una` and
+`Utot` (`+1.1e-7` Ha), so those two tests fail
+([ab-initio-common-rust-substrate#6](https://github.com/shinaoka/ab-initio-common-rust-substrate/issues/6)). The SCF
+iteration counts match the reference. The comparisons need the private fixtures:
+`cargo test -p sphaira-cli --test fixtures --profile ci`.
 
 The fixture tests of `sphaira-twocenter` compare H2, methane and diamond (Ndia2) with the reference output at `1e-7`
-Ha (`UH0` of diamond at `5e-7` Ha). The fixtures repository is private, so public CI skips them; run them with
+Ha. The fixtures repository is private, so public CI skips them; run them with
 
 ```
 SPHAIRA_REQUIRE_FIXTURES=1 cargo test -p sphaira-twocenter --test m0_fixtures -- --nocapture
@@ -29,9 +45,7 @@ SPHAIRA_REQUIRE_FIXTURES=1 cargo test -p sphaira-twocenter --test m0_fixtures --
 with `sphaira-fixtures` checked out next to this repository (or `SPHAIRA_FIXTURES_DIR` set).
 
 The grid energies of the same systems are compared by
-`cargo test -p sphaira-grid --test grid_energies -- --nocapture`. `UH1` of all three and `Uxc` of H2 agree at
-`1e-7` Ha; `Uxc` of methane and diamond does not yet, and those two tests are ignored
-([sphaira-rs#30](https://github.com/shinaoka/sphaira-rs/issues/30)).
+`cargo test -p sphaira-grid --test grid_energies -- --nocapture`. `UH1` and `Uxc` of all three agree at `1e-7` Ha.
 
 First goal: a self-consistent field (SCF) calculation (Cluster and Band, non-spin-polarized and collinear spin,
 LDA and GGA-PBE) whose total energy agrees with the reference implementation on small systems.

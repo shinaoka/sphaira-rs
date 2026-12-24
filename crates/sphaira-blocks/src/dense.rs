@@ -7,7 +7,7 @@ use num_complex::Complex;
 use sphaira_comm::Cell;
 use tenferro_cpu::CpuEngine;
 use tenferro_linalg::{LinalgOps, TriangularSolveOptions};
-use tenferro_tensor::{DotGeneralConfig, Tensor, TensorDot, TensorRead};
+use tenferro_tensor::{DotGeneralConfig, ErrorKind, Tensor, TensorDot, TensorRead};
 
 use crate::error::BlocksError;
 use crate::scalar::BlockScalar;
@@ -139,6 +139,18 @@ pub trait KScalar: BlockScalar + Copy {
         a: &DenseMatrix<Self>,
     ) -> Result<(Vec<f64>, DenseMatrix<Self>), BlocksError>;
 
+    /// Solution `x` of `a x = b` for a square `a`, by LU factorization with partial pivoting.
+    /// `None` if the factorization reports a numerical failure (a singular `a`).
+    ///
+    /// # Errors
+    ///
+    /// [`BlocksError::Backend`] for any other backend failure, including mismatched shapes.
+    fn solve(
+        engine: &mut CpuEngine,
+        a: &DenseMatrix<Self>,
+        b: &[Self],
+    ) -> Result<Option<Vec<Self>>, BlocksError>;
+
     /// `L^{-†}` of the Cholesky factorization `a = L L^†`; fails if `a` is not positive definite.
     ///
     /// # Errors
@@ -204,6 +216,24 @@ macro_rules! dense_ops {
             let values = out.values.as_slice::<f64>().map_err(backend)?.to_vec();
             let vectors = out.vectors.as_slice::<Self>().map_err(backend)?.to_vec();
             Ok((values, DenseMatrix::from_vec(n, n, vectors)))
+        }
+
+        fn solve(
+            engine: &mut CpuEngine,
+            a: &DenseMatrix<Self>,
+            b: &[Self],
+        ) -> Result<Option<Vec<Self>>, BlocksError> {
+            if a.n_rows() == 0 && b.is_empty() {
+                return Ok(Some(Vec::new()));
+            }
+            let lhs = Tensor::from_vec_col_major(vec![a.n_rows(), a.n_cols()], a.data().to_vec())
+                .map_err(backend)?;
+            let rhs = Tensor::from_vec_col_major(vec![b.len(), 1], b.to_vec()).map_err(backend)?;
+            match lhs.solve(&rhs, engine) {
+                Ok(x) => Ok(Some(x.as_slice::<Self>().map_err(backend)?.to_vec())),
+                Err(e) if e.kind() == ErrorKind::NumericalFailure => Ok(None),
+                Err(e) => Err(backend(e)),
+            }
         }
 
         fn cholesky_inverse_adjoint(
