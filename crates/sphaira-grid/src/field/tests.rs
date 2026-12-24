@@ -264,3 +264,92 @@ fn real_field_gather_and_inner_product_identical_across_rank_counts() {
         }
     }
 }
+
+#[test]
+fn apply_real_multiplier_half_spectrum_matches_full_spectrum_after_ifft() {
+    use crate::poisson::{LocalPoissonSolver, PoissonConfig, PoissonSolver};
+
+    let multiplier = |k: [isize; 3], g: [f64; 3]| {
+        if k == [0, 0, 0] {
+            0.5
+        } else {
+            let g2 = g[0] * g[0] + g[1] * g[1] + g[2] * g[2];
+            ((g2 + 0.01) / (g2 + 0.25)).sqrt()
+        }
+    };
+
+    for divs in [[4, 3, 4], [3, 4, 5]] {
+        let spec = test_spec(divs);
+        let ng = spec.n_points();
+        let s0: Vec<f64> = (0..ng).map(|i| ((i as f64) * 0.41).sin() + 0.3).collect();
+        let s1: Vec<f64> = (0..ng).map(|i| ((i as f64) * 0.27).cos() - 0.2).collect();
+
+        for conv in [GIndexConvention::OpenMx, GIndexConvention::Symmetric] {
+            let cfg = PoissonConfig {
+                g_convention: conv,
+                ..PoissonConfig::default()
+            };
+            let part1 = Arc::new(GridPartition::new(divs, 1).unwrap());
+            let real1 =
+                RealField::scatter_from_full(Arc::clone(&spec), Arc::clone(&part1), 0, &[&s0, &s1])
+                    .unwrap();
+            let mut full_solver =
+                LocalPoissonSolver::with_spectrum(Arc::clone(&spec), cfg, SpectrumKind::Full)
+                    .unwrap();
+            let mut full_recip = full_solver.forward_fft(&SelfComm, &real1).unwrap();
+            full_recip.apply_real_multiplier_mut(multiplier);
+            let full_back = full_solver
+                .inverse_fft(&SelfComm, &full_recip, Arc::clone(&part1))
+                .unwrap();
+
+            for p in [1, 2, 3, 5] {
+                let results = SimComm::run(p, |comm| {
+                    let part = Arc::new(GridPartition::new(divs, p).unwrap());
+                    let real = RealField::scatter_from_full(
+                        Arc::clone(&spec),
+                        Arc::clone(&part),
+                        comm.rank(),
+                        &[&s0, &s1],
+                    )
+                    .unwrap();
+                    let mut half_solver = LocalPoissonSolver::with_spectrum(
+                        Arc::clone(&spec),
+                        cfg,
+                        SpectrumKind::HalfLastAxis,
+                    )
+                    .unwrap();
+                    let mut mix_recip = half_solver
+                        .forward_fft(comm, &real)
+                        .unwrap()
+                        .into_mixing_unnormalized();
+                    // Exercise two-spin MixingRecipField linear ops: (2 * x - x) == x.
+                    let orig = mix_recip.clone();
+                    mix_recip.scale_mut(2.0);
+                    mix_recip.axpy_mut(-1.0, &orig).unwrap();
+                    mix_recip.apply_real_multiplier_mut(multiplier);
+                    let half_back = half_solver
+                        .inverse_fft(comm, &mix_recip.into_normalized(), Arc::clone(&part))
+                        .unwrap();
+                    (
+                        half_back.gather_full(comm, Spin::new(0)).unwrap(),
+                        half_back.gather_full(comm, Spin::new(1)).unwrap(),
+                    )
+                });
+                for (got0, got1) in results {
+                    for (got, expected) in [
+                        (got0.as_slice(), full_back.spin_slice(Spin::new(0))),
+                        (got1.as_slice(), full_back.spin_slice(Spin::new(1))),
+                    ] {
+                        let max_err = max_finite_residual(
+                            got.iter().zip(expected).map(|(a, b)| (a - b).abs()),
+                        );
+                        assert!(
+                            max_err < 1e-12,
+                            "divs={divs:?}, conv={conv:?}, P={p}: max_err={max_err:e}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}

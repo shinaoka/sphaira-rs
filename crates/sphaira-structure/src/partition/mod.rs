@@ -243,6 +243,7 @@ pub struct KTaskPartition {
     n_k: usize,
     n_spin: usize,
     n_ranks: usize,
+    k_owners: Vec<usize>,
     local_k: Vec<Vec<KIndex>>,
     local_tasks: Vec<Vec<KTask>>,
 }
@@ -256,6 +257,29 @@ impl KTaskPartition {
     /// * [`StructureError::InvalidSpinCount`] if `n_spin` is not `1` or `2`.
     /// * [`StructureError::ZeroRanks`] if `n_ranks == 0`.
     pub fn new(n_k: usize, n_spin: usize, n_ranks: usize) -> Result<Self, StructureError> {
+        if n_ranks == 0 {
+            return Err(StructureError::ZeroRanks);
+        }
+        let k_owners = (0..n_k).map(|ik| ik % n_ranks).collect();
+        Self::from_k_owners(k_owners, n_spin, n_ranks)
+    }
+
+    /// Builds a [`KTaskPartition`] from an explicit owner rank for each k point
+    /// (`data-structures.md` §5, §6.4).
+    ///
+    /// Both spin channels of k point `k` are assigned to `k_owners[k]` so `S(k)` is decomposed
+    /// once. Local lists are stored in strictly increasing [`KIndex`] / [`KTask`] order.
+    ///
+    /// # Errors
+    ///
+    /// * [`StructureError::InvalidSpinCount`] if `n_spin` is not `1` or `2`.
+    /// * [`StructureError::ZeroRanks`] if `n_ranks == 0`.
+    /// * [`StructureError::RankOutOfRange`] if any owner in `k_owners` is `>= n_ranks`.
+    pub fn from_k_owners(
+        k_owners: Vec<usize>,
+        n_spin: usize,
+        n_ranks: usize,
+    ) -> Result<Self, StructureError> {
         if n_spin != 1 && n_spin != 2 {
             return Err(StructureError::InvalidSpinCount { n_spin });
         }
@@ -263,10 +287,16 @@ impl KTaskPartition {
             return Err(StructureError::ZeroRanks);
         }
 
+        let n_k = k_owners.len();
         let mut local_k = vec![Vec::new(); n_ranks];
         let mut local_tasks = vec![Vec::new(); n_ranks];
-        for ik in 0..n_k {
-            let owner = ik % n_ranks;
+        for (ik, &owner) in k_owners.iter().enumerate() {
+            if owner >= n_ranks {
+                return Err(StructureError::RankOutOfRange {
+                    rank: owner,
+                    n_ranks,
+                });
+            }
             local_k[owner].push(KIndex::new(ik));
             for s in 0..n_spin {
                 local_tasks[owner].push(KTask::new(ik * n_spin + s));
@@ -277,6 +307,7 @@ impl KTaskPartition {
             n_k,
             n_spin,
             n_ranks,
+            k_owners,
             local_k,
             local_tasks,
         })
@@ -332,8 +363,7 @@ impl KTaskPartition {
     ///
     /// If `k.index() >= self.n_k()`.
     pub fn k_owner(&self, k: KIndex) -> usize {
-        assert!(k.index() < self.n_k, "KIndex out of range");
-        k.index() % self.n_ranks
+        self.k_owners[k.index()]
     }
 
     /// Owning rank of `task`.

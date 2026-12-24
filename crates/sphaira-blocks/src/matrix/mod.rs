@@ -532,8 +532,8 @@ impl<T: BlockScalar> BlockMatrix<T> {
 
         let mut local = [T::zero(); 2];
         let mut global = [T::zero(); 2];
-        for s in 0..self.n_spin {
-            local[s] = local_spin_inner_product(&self.values[s], &other.values[s]);
+        for (s, slot) in local.iter_mut().enumerate().take(self.n_spin) {
+            *slot = local_spin_inner_product(&self.values[s], &other.values[s]);
         }
         comm.allreduce_ordered(&local[..self.n_spin], &mut global[..self.n_spin]);
         let mut total = global[0];

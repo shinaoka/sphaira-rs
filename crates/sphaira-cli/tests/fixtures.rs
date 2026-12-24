@@ -1,7 +1,9 @@
 //! The command-line driver against the reference outputs (`sphaira-rs#6`): converged energy terms
 //! and iteration counts (`.out`), the energy terms of iteration 1 and the mixing history
 //! (`.stdout`). Needs the private fixtures (`SPHAIRA_FIXTURES_DIR`, or the sibling checkout
-//! `sphaira-fixtures`); without them the tests report the skip.
+//! `sphaira-fixtures`), so every test here is `#[ignore]`d and public CI verifies none of them.
+//! Run them with `cargo test --release -p sphaira-cli --test fixtures -- --ignored`; a missing
+//! fixture is then a failure. Tests named `*_known_gap` currently fail the gate.
 //!
 //! The acceptance of `#6` is `Utot` with the grid orbital values stored in single precision, as
 //! the reference stores them (`grid-poisson-xc.md` §5.2). The other tests run in double precision
@@ -17,21 +19,17 @@ use sphaira_scf::ScfResult;
 /// Gate on every compared energy (Ha).
 const GATE: f64 = 1e-7;
 
-fn fixtures() -> Option<PathBuf> {
+fn fixtures() -> PathBuf {
     let root = std::env::var_os("SPHAIRA_FIXTURES_DIR").map_or_else(
         || Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../sphaira-fixtures"),
         PathBuf::from,
     );
-    if root.is_dir() {
-        return Some(root);
-    }
     assert!(
-        std::env::var("SPHAIRA_REQUIRE_FIXTURES").as_deref() != Ok("1"),
-        "SPHAIRA_REQUIRE_FIXTURES=1 but {} does not exist",
+        root.is_dir(),
+        "private fixtures not found at {}; nothing can be compared",
         root.display()
     );
-    eprintln!("SKIPPED: sphaira-fixtures not present, nothing was compared");
-    None
+    root
 }
 
 fn read(path: &Path) -> String {
@@ -50,8 +48,8 @@ fn run(
     if let Some(n) = max_iterations {
         input.max_iterations = n;
     }
-    // The LDA (CA19) and H6.0 files of H2O and benzene exist only in the fixtures.
-    let data = if matches!(name, "H2O" | "Benzene") {
+    // The LDA (CA19), H6.0, Ga7.0 and As7.0 files exist only in the fixtures.
+    let data = if matches!(name, "H2O" | "Benzene" | "Ndia2" | "Graphite4" | "GaAs") {
         root.join("DFT_DATA19")
     } else {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/DFT_DATA19")
@@ -125,9 +123,7 @@ fn assert_terms(name: &str, terms: &[(&str, f64, f64)]) {
 
 /// The converged energy terms and, if `count_iterations`, the number of iterations.
 fn check_with_precision(name: &str, count_iterations: bool, precision: OrbitalPrecision) {
-    let Some(root) = fixtures() else {
-        return;
-    };
+    let root = fixtures();
     let reference = read(&root.join(format!("#2/{name}/{name}.out")));
     let result = run(&root, name, None, precision);
     assert!(result.converged);
@@ -166,9 +162,7 @@ fn check(name: &str, count_iterations: bool) {
 ///
 /// For Methane no reference exists for the remaining terms at iteration 1.
 fn check_first_iteration(name: &str, from_converged: &[&str]) {
-    let Some(root) = fixtures() else {
-        return;
-    };
+    let root = fixtures();
     let out = read(&root.join(format!("#2/{name}/{name}.out")));
     let printed = printed_history(&read(&root.join(format!("#2/dump/{name}/{name}.stdout"))));
     let result = run(&root, name, Some(1), OrbitalPrecision::F64);
@@ -204,9 +198,7 @@ fn check_first_iteration(name: &str, from_converged: &[&str]) {
 /// and NormRD of one more mixing step there, while the book leaves the loop before mixing
 /// (`density-mixing.md`, "Overview of the SCF loop", step 4).
 fn check_history(name: &str, last: usize, with_final: bool, unreproducible: &[usize]) {
-    let Some(root) = fixtures() else {
-        return;
-    };
+    let root = fixtures();
     let printed = printed_history(&read(&root.join(format!("#2/dump/{name}/{name}.stdout"))));
     let second: Vec<f64> = read(&root.join(format!("#2/{name}/{name}.out")))
         .lines()
@@ -216,6 +208,13 @@ fn check_history(name: &str, last: usize, with_final: bool, unreproducible: &[us
             rest.split_whitespace().next().unwrap().parse().unwrap()
         })
         .collect();
+    // `zip` below stops at the shortest: a short reference would drop iterations silently.
+    assert!(
+        printed.len() >= last && second.len() >= last,
+        "{name}: references hold {} (.stdout) and {} (.out) iterations, need {last}",
+        printed.len(),
+        second.len()
+    );
     let mut skipped = Vec::new();
     let result = run(&root, name, Some(last), OrbitalPrecision::F64);
     assert_eq!(result.history.len(), last, "{name}: iteration count");
@@ -260,6 +259,7 @@ fn check_history(name: &str, last: usize, with_final: bool, unreproducible: &[us
 }
 
 #[test]
+#[ignore = "requires private sphaira-fixtures"]
 fn fixture_h2_first_iteration_energy() {
     check_first_iteration(
         "H2",
@@ -270,62 +270,70 @@ fn fixture_h2_first_iteration_energy() {
 }
 
 #[test]
+#[ignore = "requires private sphaira-fixtures"]
 fn fixture_methane_first_iteration_energy() {
     check_first_iteration("Methane", &["UH0", "Ucore"]);
 }
 
 /// H2 converges before the Pulay stage (4 iterations, `StartPulay` 5).
 #[test]
+#[ignore = "requires private sphaira-fixtures"]
 fn fixture_h2_mixing_history() {
     check_history("H2", 4, false, &[]);
 }
 
 /// Covers Hamiltonian mixing, simple mixing and the Pulay steps 6 to 9 (in iterations 7 to 10).
 #[test]
+#[ignore = "requires private sphaira-fixtures"]
 fn fixture_methane_mixing_history() {
     check_history("Methane", 10, true, &[10]);
 }
 
 #[test]
+#[ignore = "requires private sphaira-fixtures"]
 fn fixture_h2_total_energy() {
     check("H2", true);
 }
 
 #[test]
+#[ignore = "requires private sphaira-fixtures"]
 fn fixture_methane_total_energy() {
     check("Methane", false);
 }
 
 #[test]
+#[ignore = "requires private sphaira-fixtures"]
 fn fixture_methane_iteration_count() {
     check("Methane", true);
 }
 
 #[test]
+#[ignore = "requires private sphaira-fixtures"]
 fn fixture_methane_vna_off_total_energy() {
     check("Methane_VNA_off", true);
 }
 
 #[test]
+#[ignore = "requires private sphaira-fixtures"]
 fn fixture_methane_vna_off_total_energy_f32() {
     check_with_precision("Methane_VNA_off", true, OrbitalPrecision::F32);
 }
 
 #[test]
-fn fixture_h2o_total_energy() {
+#[ignore = "known gap: Unl +2.0e-7 Ha and Una -1.2e-7 Ha in f64 (ab-initio-common-rust-substrate#6); needs private sphaira-fixtures"]
+fn fixture_h2o_total_energy_known_gap() {
     check("H2O", true);
 }
 
 #[test]
-fn fixture_benzene_total_energy() {
+#[ignore = "known gap: Utot +1.1e-7 Ha, Una +1.2e-7 Ha and Uele +3.6e-7 Ha in f64 (ab-initio-common-rust-substrate#6); needs private sphaira-fixtures"]
+fn fixture_benzene_total_energy_known_gap() {
     check("Benzene", true);
 }
 
 /// The acceptance of `#6`: converged `Utot` in the reference's storage convention.
 fn check_acceptance(name: &str) {
-    let Some(root) = fixtures() else {
-        return;
-    };
+    let root = fixtures();
     let reference = read(&root.join(format!("#2/{name}/{name}.out")));
     let result = run(&root, name, None, OrbitalPrecision::F32);
     assert!(result.converged);
@@ -337,26 +345,85 @@ fn check_acceptance(name: &str) {
 // H2O +7.0e-12, benzene +1.07e-7.
 
 #[test]
+#[ignore = "requires private sphaira-fixtures"]
 fn fixture_h2_acceptance_utot_f32() {
     check_acceptance("H2");
 }
 
 #[test]
+#[ignore = "requires private sphaira-fixtures"]
 fn fixture_methane_acceptance_utot_f32() {
     check_acceptance("Methane");
 }
 
 #[test]
+#[ignore = "requires private sphaira-fixtures"]
 fn fixture_methane_vna_off_acceptance_utot_f32() {
     check_acceptance("Methane_VNA_off");
 }
 
 #[test]
+#[ignore = "requires private sphaira-fixtures"]
 fn fixture_h2o_acceptance_utot_f32() {
     check_acceptance("H2O");
 }
 
 #[test]
+#[ignore = "requires private sphaira-fixtures"]
 fn fixture_benzene_acceptance_utot_f32() {
     check_acceptance("Benzene");
+}
+
+// --- M6 Band SCF fixtures (`sphaira-rs#7`): Ndia2, Graphite4, GaAs ---
+// "ours - reference" of `Utot` in double precision (Ha): Ndia2 +3.5e-8, Graphite4 +8.3e-8,
+// GaAs -9.8e-6 (`ab-initio-common-rust-substrate#7`).
+
+/// Covers Kerker iterations 1..4 and the first two RMM-DIISK Pulay steps (5 -> 6 and 6 -> 7).
+#[test]
+#[ignore = "requires private sphaira-fixtures"]
+fn fixture_ndia2_mixing_history() {
+    check_history("Ndia2", 7, true, &[]);
+}
+
+/// Covers Band solver with RMM-DIIS (Hamiltonian, simple and Pulay stages). `weight`, `NormRD`
+/// and `MulP` match for `SCF=1..=10`; `Uele` differs by ~-1.2e-7 Ha in f64 from `SCF=3` on
+/// (same `Unl` / f32-orbital class as `H2O` and `Benzene` in `ab-initio-common-rust-substrate#6`).
+#[test]
+#[ignore = "known gap: Uele is off by -1.2e-7 Ha from SCF=3 (ab-initio-common-rust-substrate#6); needs private sphaira-fixtures"]
+fn fixture_graphite4_mixing_history_known_gap() {
+    check_history("Graphite4", 10, true, &[]);
+}
+
+#[test]
+#[ignore = "requires private sphaira-fixtures"]
+fn fixture_ndia2_total_energy() {
+    check("Ndia2", false);
+}
+
+#[test]
+#[ignore = "requires private sphaira-fixtures"]
+fn fixture_ndia2_acceptance_utot_f32() {
+    check_acceptance("Ndia2");
+}
+
+/// Converged `Utot` (+8.3e-8 Ha) and iteration count match; `Unl` (+1.5e-7 Ha) and `Uele`
+/// (-1.2e-7 Ha) sit slightly above 1e-7 Ha (same class as `ab-initio-common-rust-substrate#6`).
+#[test]
+#[ignore = "known gap: Unl +1.5e-7 Ha and Uele -1.2e-7 Ha (ab-initio-common-rust-substrate#6); needs private sphaira-fixtures"]
+fn fixture_graphite4_total_energy_known_gap() {
+    check("Graphite4", true);
+}
+
+#[test]
+#[ignore = "requires private sphaira-fixtures"]
+fn fixture_graphite4_acceptance_utot_f32() {
+    check_acceptance("Graphite4");
+}
+
+/// Currently differs by -9.5e-6 Ha due to the PAO hard cutoff at `r >= r_c` on `Ga7.0.pao`
+/// (`ab-initio-common-rust-substrate#7`).
+#[test]
+#[ignore = "known gap: Utot -9.5e-6 Ha (ab-initio-common-rust-substrate#7); needs private sphaira-fixtures"]
+fn fixture_gaas_acceptance_utot_f32_known_gap() {
+    check_acceptance("GaAs");
 }

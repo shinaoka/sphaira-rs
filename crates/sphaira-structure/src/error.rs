@@ -137,6 +137,14 @@ pub enum StructureError {
     /// Invalid number of ranks (must be at least 1).
     #[error("partition requires at least 1 rank, got 0; pass communicator size >= 1")]
     ZeroRanks,
+    /// A rank index in a partition assignment is out of range.
+    #[error("rank {rank} is out of range for {n_ranks} ranks; assign owners in 0..{n_ranks}")]
+    RankOutOfRange {
+        /// The offending rank.
+        rank: usize,
+        /// Total number of ranks.
+        n_ranks: usize,
+    },
     /// Invalid number of spin channels for `KTaskPartition` (must be 1 or 2).
     #[error("invalid spin count {n_spin}; collinear scope supports n_spin = 1 or 2")]
     InvalidSpinCount {

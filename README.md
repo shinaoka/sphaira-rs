@@ -9,8 +9,8 @@ sphaira-rs is **not** OpenMX and not an official successor of OpenMX. It is impl
 
 ## Status
 
-Early development. A non-spin-polarized Cluster SCF runs from an input file; its total energies do not yet all agree
-with the reference at the target accuracy. The plan is tracked in the issues (`#1`). What exists:
+Early development. Non-spin-polarized `Cluster` and `Band` SCF runs from an input file; some energy terms do not yet
+agree with the reference at the target accuracy. The plan is tracked in the issues (`#1`). What exists:
 
 - `sphaira-comm`: the `Comm` trait with `SelfComm`, `SimComm` (ranks as threads) and `MpiComm` (feature `mpi`).
 - `sphaira-atomdata`: PAO and VPS readers, radial tables, spherical Bessel transforms, real spherical harmonics.
@@ -18,22 +18,24 @@ with the reference at the target accuracy. The plan is tracked in the issues (`#
 - `sphaira-twocenter`: `S`, `T`, `V_NL`, `V_NA` (projector expansion), `H0` and the screened pair energies
   `Ucore`, `UH0`.
 - `sphaira-grid`: grid specification, partition, fields, atom spheres, communication plans and constant fields.
-- `sphaira-scf`: Bloch sums, eigenproblem, occupations, density matrix, simple and RMM-DIIS mixing, total energy and
-  the Cluster SCF driver.
-- `sphaira-cli`: reads an input file and runs one single-point Cluster SCF.
+- `sphaira-scf`: Bloch sums, eigenproblem (real `Cluster` and complex `Band`), occupations, density matrix,
+  `Simple`, `RMM-DIIS`, `Kerker` and `RMM-DIISK` mixing, total energy and the `Scf` driver.
+- `sphaira-cli`: reads an input file and runs one single-point `Cluster` or `Band` SCF.
 
 ```
 cargo run --release -p sphaira-cli -- input.dat --data data/DFT_DATA19
 ```
 
-The acceptance of [sphaira-rs#6](https://github.com/shinaoka/sphaira-rs/issues/6) is the total energy `Utot` within
-`1e-7` Ha with the reference's storage convention, grid orbital values in single precision
-(`--orbital-precision f32`). H2, methane, water and benzene meet it on one rank. The single terms are compared in
-double precision: H2 and methane agree at `1e-7` Ha; water differs in `Una` and `Unl`, benzene in `Uele`, `Una` and
-`Utot` (`+1.1e-7` Ha), so those two tests fail
-([ab-initio-common-rust-substrate#6](https://github.com/shinaoka/ab-initio-common-rust-substrate/issues/6)). The SCF
-iteration counts match the reference. The comparisons need the private fixtures:
-`cargo test -p sphaira-cli --test fixtures --profile ci`.
+The acceptance of [sphaira-rs#6](https://github.com/shinaoka/sphaira-rs/issues/6) (`Cluster`) and
+[sphaira-rs#7](https://github.com/shinaoka/sphaira-rs/issues/7) (`Band`) is the total energy `Utot` within `1e-7` Ha
+with the reference's storage convention, grid orbital values in single precision (`--orbital-precision f32`).
+H2, methane, water, benzene, diamond (Ndia2) and Graphite4 meet it on one rank. In double precision, H2, methane and
+Ndia2 agree across every energy term at `1e-7` Ha; water differs in `Una` and `Unl`, benzene in `Uele`, `Una` and
+`Utot` (`+1.1e-7` Ha), and Graphite4 in `Unl` (`+1.5e-7` Ha) and `Uele` (`-1.2e-7` Ha, while `Utot` is `+8.3e-8` Ha)
+([ab-initio-common-rust-substrate#6](https://github.com/shinaoka/ab-initio-common-rust-substrate/issues/6)).
+GaAs currently differs in `Utot` by `-9.5e-6` Ha (`f32`) because `Ga7.0.pao` is clipped at `r >= r_c` inside a log-grid
+interval ([ab-initio-common-rust-substrate#7](https://github.com/shinaoka/ab-initio-common-rust-substrate/issues/7)).
+The comparisons need the private fixtures: `cargo test -p sphaira-cli --test fixtures --profile ci -- --ignored`.
 
 The fixture tests of `sphaira-twocenter` compare H2, methane and diamond (Ndia2) with the reference output at `1e-7`
 Ha. The fixtures repository is private, so public CI skips them; run them with

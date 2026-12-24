@@ -179,6 +179,25 @@ impl<T: StageScalar> EigenStage<T> {
         regularization: Regularization,
         comm: &C,
     ) -> Result<Self, ScfError> {
+        let tasks = KTaskPartition::new(mesh.n_k(), n_spin, comm.size())?;
+        Self::with_partition(overlap, mesh, tasks, n_spin, regularization, comm)
+    }
+
+    /// Same as [`Self::new`], using an explicit [`KTaskPartition`] for the k points
+    /// (`data-structures.md` §5, §6.4).
+    ///
+    /// # Errors
+    ///
+    /// Same as [`Self::new`], plus [`ScfError::Input`] if `tasks` disagrees with `mesh`,
+    /// `n_spin` or `comm.size()`.
+    pub fn with_partition<C: Comm>(
+        overlap: &BlockMatrix<f64>,
+        mesh: KMesh,
+        tasks: KTaskPartition,
+        n_spin: usize,
+        regularization: Regularization,
+        comm: &C,
+    ) -> Result<Self, ScfError> {
         if overlap.n_spin() != 1 {
             return Err(ScfError::Input {
                 detail: "the overlap matrix has one spin channel".to_string(),
@@ -190,7 +209,19 @@ impl<T: StageScalar> EigenStage<T> {
                 detail: "the real path needs the Γ point only".to_string(),
             });
         }
-        let tasks = KTaskPartition::new(mesh.n_k(), n_spin, comm.size())?;
+        if tasks.n_k() != mesh.n_k() || tasks.n_spin() != n_spin || tasks.n_ranks() != comm.size() {
+            return Err(ScfError::Input {
+                detail: format!(
+                    "KTaskPartition (n_k={}, n_spin={}, n_ranks={}) does not match stage (n_k={}, n_spin={}, comm.size()={})",
+                    tasks.n_k(),
+                    tasks.n_spin(),
+                    tasks.n_ranks(),
+                    mesh.n_k(),
+                    n_spin,
+                    comm.size()
+                ),
+            });
+        }
         let gathered = GatheredBlocks::allgather(overlap, comm)?;
         let mut engine = CpuEngine::serial();
         let transforms = tasks
@@ -216,6 +247,11 @@ impl<T: StageScalar> EigenStage<T> {
     /// The k mesh.
     pub fn mesh(&self) -> &KMesh {
         &self.mesh
+    }
+
+    /// The k-task partition.
+    pub fn tasks(&self) -> &KTaskPartition {
+        &self.tasks
     }
 
     /// Regularization reports of the local k points, in increasing [`KIndex`] order.

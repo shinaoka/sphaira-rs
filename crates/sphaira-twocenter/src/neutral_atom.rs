@@ -370,8 +370,8 @@ pub fn vna_same_atom_neighbor_add_into(
             let la = shells[ia].l;
             let deg_a = 2 * la + 1;
             let mut off_b = 0usize;
-            for ib in 0..n_shells {
-                let lb = shells[ib].l;
+            for (ib, shell_b) in shells.iter().enumerate() {
+                let lb = shell_b.l;
                 let deg_b = 2 * lb + 1;
                 if la == lb {
                     // INVARIANT: for l_a == l_b the first entry of the list is L = 0.
@@ -416,8 +416,8 @@ pub fn vna_same_atom_neighbor_add_into(
         let la = shells[ia].l;
         let deg_a = 2 * la + 1;
         let mut off_b = 0usize;
-        for ib in 0..n_shells {
-            let lb = shells[ib].l;
+        for (ib, shell_b) in shells.iter().enumerate() {
+            let lb = shell_b.l;
             let deg_b = 2 * lb + 1;
             let p_list = &vna_i.same_atom_p_k[ia * n_shells + ib];
             for (big_l, pk) in p_list {
