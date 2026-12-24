@@ -151,6 +151,14 @@ fn pulay_coefficients_fall_back_for_vanishing_residuals() {
 }
 
 #[test]
+fn pulay_coefficients_fall_back_for_a_singular_system() {
+    // Two identical residuals: the bordered matrix has two equal rows.
+    let a = vec![vec![1.0, 1.0], vec![1.0, 1.0]];
+    let alpha = pulay_coefficients(&mut CpuEngine::serial(), &a).unwrap();
+    assert_eq!(alpha, vec![0.1, 0.9]);
+}
+
+#[test]
 fn beta_table_and_weight_bounds() {
     assert_eq!(
         [1.0, 0.05, 0.005, 5e-4, 5e-5].map(pulay_beta),

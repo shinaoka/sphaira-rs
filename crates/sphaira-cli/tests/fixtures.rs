@@ -290,7 +290,6 @@ fn fixture_methane_total_energy() {
 }
 
 #[test]
-#[ignore = "19 SCF iterations, reference 14: |dUele| stays above scf.criterion 1e-10 in the Pulay stage (sphaira-rs#6)"]
 fn fixture_methane_iteration_count() {
     check("Methane", true);
 }

@@ -134,7 +134,8 @@ pub fn pulay_beta(n: f64) -> f64 {
 /// Pulay coefficients for the Gram matrix `a` (`m × m`, ordered newest first): the minimum of
 /// `‖Σ α_m R_m‖` with `Σ α_m = 1`, from the bordered linear system (`density-mixing.md` §4,
 /// "Pulay-type coefficients"). `A` is divided by its largest diagonal element, which does not
-/// change `α`. A non-finite solution is replaced by `(0.1, 0.9)` for the newest two entries.
+/// change `α`. The system is solved by LU with partial pivoting; a singular system or a non-finite
+/// solution is replaced by `(0.1, 0.9)` for the newest two entries.
 ///
 /// # Errors
 ///
@@ -177,16 +178,14 @@ pub fn pulay_coefficients(engine: &mut CpuEngine, a: &[Vec<f64>]) -> Result<Vec<
         data[m * n + i] = 1.0;
         data[i * n + m] = 1.0;
     }
-    // The bordered matrix is symmetric: solve M y = e_m through its eigendecomposition.
-    let (lambda, u) = f64::eigh(engine, &DenseMatrix::from_vec(n, n, data))?;
-    let mut y = vec![0.0; m];
-    for (k, &l) in lambda.iter().enumerate() {
-        let column = u.column(k);
-        let c = column[m] / l;
-        for (yi, &ui) in y.iter_mut().zip(column) {
-            *yi += c * ui;
-        }
-    }
+    // The system is small: solve M y = e_m directly.
+    let mut rhs = vec![0.0; n];
+    rhs[m] = 1.0;
+    let Some(mut y) = f64::solve(engine, &DenseMatrix::from_vec(n, n, data), &rhs)? else {
+        return Ok(fallback());
+    };
+    // The last unknown is the Lagrange multiplier.
+    y.truncate(m);
     if y.iter().any(|v| !v.is_finite()) {
         return Ok(fallback());
     }

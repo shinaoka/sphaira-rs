@@ -28,9 +28,9 @@ cargo run --release -p sphaira-cli -- input.dat --data data/DFT_DATA19
 
 On one rank with f64 orbitals, every energy term of H2 and methane agrees with the reference output at `1e-7` Ha.
 Water and benzene do not yet: water differs in `Una` and `Unl` (its total energy agrees), benzene in `Uele`, `Una` and
-the total energy (`+1.1e-7` Ha), so those two tests fail. Methane takes 19 SCF iterations where the reference takes 14;
-that check is ignored ([sphaira-rs#6](https://github.com/shinaoka/sphaira-rs/issues/6)). The comparisons need the
-private fixtures: `cargo test -p sphaira-cli --test fixtures --profile ci`.
+the total energy (`+1.1e-7` Ha), so those two tests fail
+([sphaira-rs#6](https://github.com/shinaoka/sphaira-rs/issues/6)). The SCF iteration counts match the reference. The
+comparisons need the private fixtures: `cargo test -p sphaira-cli --test fixtures --profile ci`.
 
 The fixture tests of `sphaira-twocenter` compare H2, methane and diamond (Ndia2) with the reference output at `1e-7`
 Ha. The fixtures repository is private, so public CI skips them; run them with
