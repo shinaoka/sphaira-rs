@@ -50,8 +50,8 @@ fn run(
     if let Some(n) = max_iterations {
         input.max_iterations = n;
     }
-    // The LDA (CA19) and H6.0 files of H2O and benzene exist only in the fixtures.
-    let data = if matches!(name, "H2O" | "Benzene") {
+    // The LDA (CA19), H6.0, Ga7.0 and As7.0 files exist only in the fixtures.
+    let data = if matches!(name, "H2O" | "Benzene" | "Ndia2" | "Graphite4" | "GaAs") {
         root.join("DFT_DATA19")
     } else {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/DFT_DATA19")
@@ -339,4 +339,51 @@ fn fixture_h2o_acceptance_utot_f32() {
 #[test]
 fn fixture_benzene_acceptance_utot_f32() {
     check_acceptance("Benzene");
+}
+
+// --- M6 Band SCF fixtures (`sphaira-rs#7`): Ndia2, Graphite4, GaAs ---
+// "ours - reference" of `Utot` in double precision (Ha): Ndia2 +3.5e-8, Graphite4 +8.3e-8,
+// GaAs -9.8e-6 (`ab-initio-common-rust-substrate#7`).
+
+/// Covers Kerker iterations 1..4 and the first two RMM-DIISK Pulay steps (5 -> 6 and 6 -> 7).
+#[test]
+fn fixture_ndia2_mixing_history() {
+    check_history("Ndia2", 7, true, &[]);
+}
+
+/// Covers Band solver with RMM-DIIS (Hamiltonian, simple and Pulay stages). `weight`, `NormRD`
+/// and `MulP` match for `SCF=1..=10`; `Uele` differs by ~-1.2e-7 Ha in f64 from `SCF=3` on
+/// (same `Unl` / f32-orbital class as `H2O` and `Benzene` in `ab-initio-common-rust-substrate#6`).
+#[test]
+fn fixture_graphite4_mixing_history() {
+    check_history("Graphite4", 10, true, &[]);
+}
+
+#[test]
+fn fixture_ndia2_total_energy() {
+    check("Ndia2", false);
+}
+
+#[test]
+fn fixture_ndia2_acceptance_utot_f32() {
+    check_acceptance("Ndia2");
+}
+
+/// Converged `Utot` (+8.3e-8 Ha) and iteration count match; `Unl` (+1.5e-7 Ha) and `Uele`
+/// (-1.2e-7 Ha) sit slightly above 1e-7 Ha (same class as `ab-initio-common-rust-substrate#6`).
+#[test]
+fn fixture_graphite4_total_energy() {
+    check("Graphite4", true);
+}
+
+#[test]
+fn fixture_graphite4_acceptance_utot_f32() {
+    check_acceptance("Graphite4");
+}
+
+/// Currently differs by -9.5e-6 Ha due to the PAO hard cutoff at `r >= r_c` on `Ga7.0.pao`
+/// (`ab-initio-common-rust-substrate#7`).
+#[test]
+fn fixture_gaas_acceptance_utot_f32() {
+    check_acceptance("GaAs");
 }

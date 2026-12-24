@@ -180,6 +180,17 @@ impl RecipMetric {
         }
     }
 
+    /// Unit metric (`K(G) = 1` for all `G`, including `G = 0`), used for inner products of
+    /// residuals that already carry their `√K` weight.
+    pub fn unit() -> Self {
+        Self {
+            q0: 1.0,
+            eta: 1.0,
+            g0_weight: 1.0,
+            divide_by_n_spin: false,
+        }
+    }
+
     /// Per-`G` weight `K_η(G)` for integer wavenumbers `k` and Cartesian reciprocal vector `g`.
     pub fn weight(self, k: [isize; 3], g: [f64; 3]) -> f64 {
         let is_zero_g = k == [0, 0, 0];
@@ -227,8 +238,16 @@ impl RecipDensityVector {
         self.metric
     }
 
+    /// Multiplies every mode by `√K(G)` (the inverse of [`MixVector::precondition_mut`]).
+    pub fn apply_sqrt_metric_mut(&mut self) {
+        let metric = self.metric;
+        self.field
+            .apply_real_multiplier_mut(|k, g| metric.weight(k, g).sqrt());
+    }
+
     /// Divides every mode by the metric `K(G)` (used for Kerker-type steps between Pulay steps
-    /// when `scf.Mixing.EveryPulay > 1`, where `G = 0` gets `1 / 0.5 = 2`).
+    /// when `scf.Mixing.EveryPulay > 1`, where `G = 0` gets `1 / 0.5 = 2`, and for the `N > 1`
+    /// Pulay correction of `RMM-DIISK`).
     pub fn divide_by_metric_mut(&mut self) {
         let metric = self.metric;
         self.field
@@ -400,17 +419,14 @@ pub fn pulay_coefficients(engine: &mut CpuEngine, a: &[Vec<f64>]) -> Result<Vec<
     Ok(y)
 }
 
-/// Generic Pulay step over any [`MixVector`]: builds the Gram matrix via collective inner
-/// products, solves for `α` on rank 0 and broadcasts it, and forms
-/// `Σ α_m x_m + β P(Σ α_m R_m)` (`data-structures.md` §6.5).
-fn pulay_combine<V: MixVector, C: Comm>(
+/// Generic Pulay coefficient solver over any [`MixVector`]: builds the Gram matrix via collective
+/// inner products, solves on rank 0 and broadcasts `α` so all ranks use bitwise identical
+/// coefficients (`data-structures.md` §6.5).
+fn pulay_solve<V: MixVector, C: Comm>(
     engine: &mut CpuEngine,
-    xs: &[V],
     rs: &[V],
-    beta: f64,
-    precondition_residual: bool,
     comm: &C,
-) -> Result<(Vec<f64>, V), ScfError> {
+) -> Result<Vec<f64>, ScfError> {
     let used = rs.len();
     let mut gram = vec![vec![0.0; used]; used];
     for (i, a) in rs.iter().enumerate() {
@@ -438,20 +454,17 @@ fn pulay_combine<V: MixVector, C: Comm>(
         return Err(ScfError::RemoteFailure);
     }
     comm.bcast(0, &mut alpha);
+    Ok(alpha)
+}
 
-    let mut next = xs[0].clone();
-    next.scale_mut(alpha[0]);
-    let mut correction = rs[0].clone();
-    correction.scale_mut(alpha[0]);
-    for ((&a, x), r) in alpha.iter().zip(xs).zip(rs).skip(1) {
-        next.axpy_mut(a, x)?;
-        correction.axpy_mut(a, r)?;
+/// Linear combination `Σ α_m v_m` of non-empty slice `vs` with weights `alpha`.
+fn linear_combine<V: MixVector>(alpha: &[f64], vs: &[V]) -> Result<V, ScfError> {
+    let mut acc = vs[0].clone();
+    acc.scale_mut(alpha[0]);
+    for (&a, v) in alpha.iter().zip(vs).skip(1) {
+        acc.axpy_mut(a, v)?;
     }
-    if precondition_residual {
-        correction.precondition_mut();
-    }
-    next.axpy_mut(beta, &correction)?;
-    Ok((alpha, next))
+    Ok(acc)
 }
 
 /// Mixing method (`scf.Mixing.Type`, `density-mixing.md` §4).
@@ -711,10 +724,23 @@ impl Mixer {
         } else {
             // Two entries at the first Pulay iteration, one more per iteration.
             let used = (n - p + 1).min(self.history.len());
-            let xs: Vec<_> = self.history.iter().take(used).map(|h| h.0.clone()).collect();
-            let rs: Vec<_> = self.history.iter().take(used).map(|h| h.1.clone()).collect();
-            let (alpha, next) =
-                pulay_combine(&mut self.engine, &xs, &rs, pulay_beta(norm), true, comm)?;
+            let xs: Vec<_> = self
+                .history
+                .iter()
+                .take(used)
+                .map(|h| h.0.clone())
+                .collect();
+            let rs: Vec<_> = self
+                .history
+                .iter()
+                .take(used)
+                .map(|h| h.1.clone())
+                .collect();
+            let alpha = pulay_solve(&mut self.engine, &rs, comm)?;
+            let mut next = linear_combine(&alpha, &xs)?;
+            let mut correction = linear_combine(&alpha, &rs)?;
+            correction.precondition_mut();
+            next.axpy_mut(pulay_beta(norm), &correction)?;
             self.last_pulay_alpha = Some(alpha);
             next
         };
@@ -770,10 +796,16 @@ impl Mixer {
 
         if !in_pulay {
             let metric = RecipMetric::kerker(q0);
-            let mut residual = RecipDensityVector::new(res_mix.clone(), metric);
+            let mut residual = RecipDensityVector::new(res_mix, metric);
             let norm = residual.residual_norm(comm)?;
             if self.params.method == MixingMethod::RmmDiisk {
-                self.recip_history.push_front((in_mix.clone(), res_mix));
+                // Store `√K_{0.2} R~` in the history so the Pulay stage forms the Gram matrix
+                // directly and divides the combined residual back by `√K_{0.1}` (`density-mixing.md`
+                // §4, "RMM-DIISK").
+                let mut weighted_r = residual.clone();
+                weighted_r.apply_sqrt_metric_mut();
+                self.recip_history
+                    .push_front((in_mix.clone(), weighted_r.field));
                 self.recip_history.truncate(self.params.history);
             }
             self.adjust(norm);
@@ -786,9 +818,12 @@ impl Mixer {
         }
 
         let metric = RecipMetric::rmm_diisk(q0);
-        let mut residual = RecipDensityVector::new(res_mix.clone(), metric);
+        let mut residual = RecipDensityVector::new(res_mix, metric);
         let norm = residual.residual_norm(comm)?;
-        self.recip_history.push_front((in_mix.clone(), res_mix));
+        let mut weighted_r = residual.clone();
+        weighted_r.apply_sqrt_metric_mut();
+        self.recip_history
+            .push_front((in_mix.clone(), weighted_r.field));
         self.recip_history.truncate(self.params.history);
 
         let do_pulay = (n - p).is_multiple_of(self.params.every_pulay);
@@ -796,34 +831,44 @@ impl Mixer {
             // Each Pulay step resets `w` to `max(0.1 w_max, w_min)` for any subsequent Kerker
             // step (`density-mixing.md` §4, "RMM-DIISK").
             self.weight = (0.1 * self.params.max_weight).max(self.params.min_weight);
-            // Reference history-count convention (`density-mixing.md` §4, "RMM-DIISK"):
-            // on the first Pulay iteration use `min(P - 1, h)` when `P <= 6` or `2` when `P > 6`,
-            // then grow by 1 per iteration up to `h`.
-            let used = if n == p && p <= 6 {
-                (p - 1).min(self.recip_history.len())
+            // History count (`density-mixing.md` §4, "RMM-DIISK"): use all accumulated entries
+            // when `P <= 6` (starting at `min(P - 1, h)`), or start at 2 and grow by 1 per
+            // iteration when `P > 6`.
+            let used = if p <= 6 {
+                self.recip_history.len()
             } else {
                 (n - p + 2).min(self.recip_history.len())
             };
+            let unit = RecipMetric::unit();
+            let hat_rs: Vec<_> = self
+                .recip_history
+                .iter()
+                .take(used)
+                .map(|(_, r)| RecipDensityVector::new(r.clone(), unit))
+                .collect();
+            let alpha = pulay_solve(&mut self.engine, &hat_rs, comm)?;
             let xs: Vec<_> = self
                 .recip_history
                 .iter()
                 .take(used)
                 .map(|(x, _)| RecipDensityVector::new(x.clone(), metric))
                 .collect();
-            let rs: Vec<_> = self
+            let rs_as_metric: Vec<_> = self
                 .recip_history
                 .iter()
                 .take(used)
                 .map(|(_, r)| RecipDensityVector::new(r.clone(), metric))
                 .collect();
-            let (alpha, next) = pulay_combine(
-                &mut self.engine,
-                &xs,
-                &rs,
-                pulay_beta_recip(norm),
-                norm > 1.0,
-                comm,
-            )?;
+            let mut next = linear_combine(&alpha, &xs)?;
+            let mut correction = linear_combine(&alpha, &rs_as_metric)?;
+            // Divide the `√K`-weighted combined residual back by `√K_{0.1}` (`N <= 1`) or by
+            // `K_{0.1}` (`N > 1`, giving an extra `1 / √K_{0.1}` suppression of long wavelengths).
+            if norm > 1.0 {
+                correction.divide_by_metric_mut();
+            } else {
+                correction.precondition_mut();
+            }
+            next.axpy_mut(pulay_beta_recip(norm), &correction)?;
             self.last_pulay_alpha = Some(alpha);
             next
         } else {
