@@ -329,10 +329,12 @@ fn recip_mix_vector_matches_full_complex_spectrum_for_kerker_and_diisk() {
                         let pre_real = half_solver
                             .inverse_fft(comm, &pre.into_recip_field(), Arc::clone(&part))
                             .unwrap();
-                        let pre_s0 = pre_real.gather_full(comm, Spin::new(0)).unwrap();
-                        (ip, norm, pre_s0)
+                        let pre: Vec<Vec<f64>> = (0..n_spin)
+                            .map(|sp| pre_real.gather_full(comm, Spin::new(sp)).unwrap())
+                            .collect();
+                        (ip, norm, pre)
                     });
-                    for (ip, norm, pre_s0) in res {
+                    for (ip, norm, pre) in res {
                         assert!(
                             (ip - full_ip).abs() <= 1e-11 * full_ip.abs().max(1.0),
                             "divs={divs:?} n_spin={n_spin} P={p}: ip {ip} vs {full_ip}"
@@ -341,13 +343,134 @@ fn recip_mix_vector_matches_full_complex_spectrum_for_kerker_and_diisk() {
                             (norm - full_norm).abs() <= 1e-11 * full_norm.max(1.0),
                             "divs={divs:?} n_spin={n_spin} P={p}: norm {norm} vs {full_norm}"
                         );
-                        let max_pre_err = pre_s0
-                            .iter()
-                            .zip(full_pre_real.spin_slice(Spin::new(0)))
-                            .map(|(x, y)| (x - y).abs())
-                            .fold(0.0f64, f64::max);
-                        assert!(max_pre_err < 1e-11, "P={p}: max_pre_err={max_pre_err:e}");
+                        for (sp, pre_s) in pre.iter().enumerate() {
+                            let max_pre_err = pre_s
+                                .iter()
+                                .zip(full_pre_real.spin_slice(Spin::new(sp)))
+                                .map(|(x, y)| (x - y).abs())
+                                .fold(0.0f64, f64::max);
+                            assert!(
+                                max_pre_err < 1e-11,
+                                "P={p} spin={sp}: max_pre_err={max_pre_err:e}"
+                            );
+                        }
                     }
+                }
+            }
+        }
+    }
+}
+
+/// Half and full spectrum form the same Pulay metric where the two modes of a conjugate pair have
+/// different `K`: Nyquist planes of an even grid on a skew cell.
+#[test]
+fn rmm_diisk_half_spectrum_pulay_matches_full_spectrum_with_unequal_pair_weights() {
+    let s = Structure::new(
+        [[5.0, 0.6, 0.0], [0.3, 4.8, -0.4], [0.0, 0.5, 6.2]],
+        vec![[0.0; 3]],
+        vec![SpeciesId::new(0)],
+        vec![[0.5, 0.5]],
+    )
+    .unwrap();
+    let divs = [4, 4, 6];
+    let spec = Arc::new(GridSpec::from_divisions(&s, divs, None).unwrap());
+    let ng = spec.n_points();
+
+    // The premise: some conjugate pair has unequal weights.
+    let part1 = Arc::new(GridPartition::new(divs, 1).unwrap());
+    let zero = vec![0.0; ng];
+    let zero = RealField::scatter_from_full(Arc::clone(&spec), part1, 0, &[&zero]).unwrap();
+    let zero_g =
+        LocalPoissonSolver::with_spectrum(spec.clone(), Default::default(), SpectrumKind::Full)
+            .unwrap()
+            .forward_fft(&SelfComm, &zero)
+            .unwrap();
+    let metric = RecipMetric::rmm_diisk(kerker_q0(spec.reciprocal_lattice(), None));
+    let weight = |i: usize| metric.weight(zero_g.g_coords_of_local(i), zero_g.g_vector_of_local(i));
+    let unequal = (0..ng).any(|i| {
+        let [i0, i1, i2] = [i / (divs[1] * divs[2]), i / divs[2] % divs[1], i % divs[2]];
+        let conj = (((divs[0] - i0) % divs[0]) * divs[1] + (divs[1] - i1) % divs[1]) * divs[2]
+            + (divs[2] - i2) % divs[2];
+        (weight(i) - weight(conj)).abs() > 1e-3
+    });
+    assert!(unequal);
+
+    let params = MixingParams {
+        method: MixingMethod::RmmDiisk,
+        history: 6,
+        start_pulay: 4,
+        ..MixingParams::default()
+    };
+    // Prescribed outputs, so both runs see the same data and the Gram matrix is regular.
+    let data = |seed: usize, amplitude: f64| -> Vec<f64> {
+        (0..ng)
+            .map(|i| amplitude * ((((i + 1) * (seed + 2)) as f64) * 0.7).sin())
+            .collect()
+    };
+    // `N > 1` and `N <= 1` divide the combined residual by `K` and by `√K`.
+    for (amplitude, large) in [(1.0, true), (1e-3, false)] {
+        for n_spin in [1usize, 2] {
+            let run = |spectrum: SpectrumKind, p: usize| {
+                SimComm::run(p, |comm| {
+                    let part = Arc::new(GridPartition::new(divs, p).unwrap());
+                    let mut solver = LocalPoissonSolver::with_spectrum(
+                        Arc::clone(&spec),
+                        PoissonConfig::default(),
+                        spectrum,
+                    )
+                    .unwrap();
+                    let field = |seed: usize| {
+                        let channels: Vec<Vec<f64>> = (0..n_spin)
+                            .map(|sp| data(seed + 17 * sp, amplitude))
+                            .collect();
+                        let slices: Vec<&[f64]> = channels.iter().map(Vec::as_slice).collect();
+                        RealField::scatter_from_full(
+                            Arc::clone(&spec),
+                            Arc::clone(&part),
+                            comm.rank(),
+                            &slices,
+                        )
+                        .unwrap()
+                    };
+                    let mut mixer = Mixer::new(params).unwrap();
+                    let mut input = field(0);
+                    let mut steps = Vec::new();
+                    for n in 1..=7 {
+                        let input_g = solver.forward_fft(comm, &input).unwrap();
+                        let output_g = solver.forward_fft(comm, &field(n)).unwrap();
+                        let next = mixer
+                            .mix_recip_density(n, &input_g, &output_g, comm)
+                            .unwrap();
+                        input = solver.inverse_fft(comm, &next, Arc::clone(&part)).unwrap();
+                        if let Some(alpha) = mixer.last_pulay_coefficients() {
+                            let density: Vec<f64> = (0..n_spin)
+                                .flat_map(|sp| input.gather_full(comm, Spin::new(sp)).unwrap())
+                                .collect();
+                            steps.push((mixer.norm(), alpha.to_vec(), density));
+                        }
+                    }
+                    steps
+                })
+            };
+            let full = &run(SpectrumKind::Full, 1)[0];
+            assert_eq!(full.len(), 4);
+            assert!(full.iter().all(|step| (step.0 > 1.0) == large));
+            for p in [1, 2, 3] {
+                for half in run(SpectrumKind::HalfLastAxis, p) {
+                    for (i, (h, f)) in half.iter().zip(full).enumerate() {
+                        let what = format!("amplitude={amplitude} n_spin={n_spin} P={p} step={i}");
+                        assert_eq!(h.1.len(), f.1.len(), "{what}");
+                        for (a, b) in h.1.iter().zip(&f.1) {
+                            assert!((a - b).abs() < 1e-9, "{what}: alpha {:?} {:?}", h.1, f.1);
+                        }
+                        let error =
+                            h.2.iter()
+                                .zip(&f.2)
+                                .map(|(a, b)| (a - b).abs())
+                                .fold(0.0, f64::max);
+                        assert!(error < 1e-9 * amplitude, "{what}: density error {error:e}");
+                    }
+                    assert_eq!(half.len(), full.len());
                 }
             }
         }
