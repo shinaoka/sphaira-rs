@@ -333,8 +333,8 @@ fn check_acceptance(name: &str) {
     assert_terms(name, &[("Utot", got, converged_value(&reference, "Utot"))]);
 }
 
-// "ours - reference" of `Utot` in double precision (Ha): H2 -8.1e-9, methane +3.5e-8,
-// H2O +7.0e-12, benzene +1.07e-7.
+// "ours - reference" of `Utot` in double precision (Ha): H2 -2.0e-9, methane +3.2e-8,
+// H2O +1.2e-8, benzene +2.3e-8.
 
 #[test]
 fn fixture_h2_acceptance_utot_f32() {

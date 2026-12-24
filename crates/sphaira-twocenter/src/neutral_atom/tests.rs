@@ -71,6 +71,8 @@ fn vna_electrostatics_hermiticity_rotation_and_no_onsite_damping() {
         n_gl_radial: 120,
         n_gl_k: 120,
         c_threshold: 1e-15,
+        // Exact rotational invariance at `1e-9` tests the double-precision operator.
+        overlap_precision: VnaOverlapPrecision::F64,
     };
 
     let k_grid_u =
@@ -287,6 +289,7 @@ fn parseval_consistency_of_projector_overlaps_on_two_radial_grids() {
         n_gl_radial: 120,
         n_gl_k: 120,
         c_threshold: 1e-15,
+        ..VnaParams::default()
     };
     let k_grid_u =
         QuadratureGrid::uniform_trapezoid(K_MIN_DEFAULT, bessel.k_max(), bessel.num_grid_r)
@@ -422,5 +425,134 @@ fn parseval_consistency_of_projector_overlaps_on_two_radial_grids() {
     assert!(
         worst_diag_rel < 1e-5,
         "worst |⟨φ_a|β_a⟩ - c_a| = {worst_diag_abs:e} (rel {worst_diag_rel:e})"
+    );
+}
+
+#[test]
+fn vna_f32_projector_overlaps_hermitian_and_close_to_f64() {
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/DFT_DATA19");
+    let c = SpeciesData::from_files(
+        "C5.0-s1p1",
+        false,
+        &data.join("PAO"),
+        &data.join("VPS/C_PBE19.vps"),
+    )
+    .unwrap();
+    let h = SpeciesData::from_files(
+        "H5.0-s1",
+        false,
+        &data.join("PAO"),
+        &data.join("VPS/H_PBE19.vps"),
+    )
+    .unwrap();
+    let species = [c, h];
+
+    let bessel = BesselParams {
+        energy_cutoff_ry: 1600.0,
+        num_grid_k: 400,
+        num_grid_r: 400,
+    };
+    let k_grid_u =
+        QuadratureGrid::uniform_trapezoid(K_MIN_DEFAULT, bessel.k_max(), bessel.num_grid_r)
+            .unwrap();
+    let basis_tables: Vec<SpeciesBasisWaveTables> = species
+        .iter()
+        .map(|s| SpeciesBasisWaveTables::build(s, &bessel, &k_grid_u))
+        .collect();
+    let electro: Vec<AtomicElectrostatics> = species
+        .iter()
+        .map(|s| AtomicElectrostatics::build(s).unwrap())
+        .collect();
+
+    let build_tables = |overlap_precision| {
+        let vp = VnaParams {
+            buffer_l: 4,
+            n_rad: 8,
+            n_gl_radial: 120,
+            n_gl_k: 120,
+            c_threshold: 1e-15,
+            overlap_precision,
+        };
+        let k_grid_gl =
+            QuadratureGrid::gauss_legendre(K_MIN_DEFAULT, bessel.k_max(), vp.n_gl_k).unwrap();
+        let l_max_vna = 1 + vp.buffer_l;
+        let vna_tables: Vec<VnaSpeciesTable> = species
+            .iter()
+            .zip(&electro)
+            .zip(&basis_tables)
+            .map(|((s, e), b)| {
+                VnaSpeciesTable::build(s, e, b, &bessel, l_max_vna, &vp, &k_grid_gl).unwrap()
+            })
+            .collect();
+        (vna_tables, k_grid_gl, RealGauntTable::new(1, l_max_vna))
+    };
+
+    let (vna_f32_tbl, k_grid_gl, gaunt) = build_tables(VnaOverlapPrecision::F32);
+    let (vna_f64_tbl, _, _) = build_tables(VnaOverlapPrecision::F64);
+
+    let a = 1.19;
+    let lattice = [[30.0, 0.0, 0.0], [0.0, 30.0, 0.0], [0.0, 0.0, 30.0]];
+    let s = Structure::new(
+        lattice,
+        vec![[0.0, 0.0, 0.0], [a, a, a]],
+        vec![SpeciesId::new(0), SpeciesId::new(1)],
+        vec![[2.0, 2.0], [0.5, 0.5]],
+    )
+    .unwrap();
+    let layout = Arc::new(OrbitalLayout::new(&s, &species).unwrap());
+    let graph = Arc::new(PairGraph::from_species(&s, &species).unwrap());
+    let part = Arc::new(AtomPartition::new(&s, &layout, &graph, 1).unwrap());
+
+    let m32 = compute_vna(
+        &s,
+        Arc::clone(&graph),
+        Arc::clone(&layout),
+        Arc::clone(&part),
+        0,
+        1,
+        &basis_tables,
+        &vna_f32_tbl,
+        &k_grid_gl,
+        &gaunt,
+    )
+    .unwrap();
+    let m64 = compute_vna(
+        &s,
+        Arc::clone(&graph),
+        Arc::clone(&layout),
+        part,
+        0,
+        1,
+        &basis_tables,
+        &vna_f64_tbl,
+        &k_grid_gl,
+        &gaunt,
+    )
+    .unwrap();
+
+    // `F32` contraction preserves exact Hermiticity.
+    m32.check_hermitian(&SelfComm, 1e-14).unwrap();
+
+    // Same-atom blocks do not use the projector expansion and match bitwise.
+    let self0 = graph.self_pair(AtomId::new(0));
+    assert_eq!(
+        m32.block(Spin::new(0), self0).unwrap(),
+        m64.block(Spin::new(0), self0).unwrap()
+    );
+
+    // Off-site blocks differ only by single-precision rounding (~1e-8 to 1e-7 Ha).
+    let p01 = graph
+        .find_pair(AtomId::new(0), AtomId::new(1), Cell::new([0, 0, 0]))
+        .unwrap();
+    let b32 = m32.block(Spin::new(0), p01).unwrap();
+    let b64 = m64.block(Spin::new(0), p01).unwrap();
+    let max_diff = b32
+        .iter()
+        .zip(b64)
+        .map(|(x, y)| (x - y).abs())
+        .fold(0.0f64, f64::max);
+    assert!(
+        max_diff > 1e-10 && max_diff < 1e-6,
+        "expected f32 rounding difference in (1e-10, 1e-6), got {max_diff:e}"
     );
 }

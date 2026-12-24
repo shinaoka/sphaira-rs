@@ -87,10 +87,16 @@ fn out_of_grid_values() {
     let s = &f.radial[0][0];
     let p = &f.radial[1][0];
     let r_min = s.grid().r_min();
+    assert_eq!(s.cutoff(), None);
+    assert_eq!(p.cutoff(), None);
     assert_eq!(s.eval(0.1 * r_min), s.values()[0]);
     assert_eq!(p.eval(0.1 * r_min), 0.0);
     assert_eq!(s.eval(s.grid().r_last() * 1.01), 0.0);
-    assert_eq!(s.eval(f.cutoff_radius), 0.0);
+    // Beyond the first two zero knots outside `r_c`, the local cubic Hermite interpolant is zero.
+    let first_zero = (0..s.grid().len())
+        .find(|&i| s.grid().r(i) > f.cutoff_radius)
+        .unwrap();
+    assert_eq!(s.eval(s.grid().r(first_zero + 2)), 0.0);
     // interpolation reproduces the grid values
     let r10 = s.grid().r(10);
     assert!((s.eval(r10) - s.values()[10]).abs() < 1e-12 * s.values()[10].abs().max(1.0));

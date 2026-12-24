@@ -34,7 +34,7 @@ scf.criterion 1.0e-9
 
 /// `Utot` of [`DECK`] in Hartree as computed by this implementation (a regression value, not a
 /// reference output).
-const UTOT: f64 = -1.122089214190;
+const UTOT: f64 = -1.122089201465;
 
 fn run(name: &str, max_iterations: usize) -> Output {
     let deck = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
