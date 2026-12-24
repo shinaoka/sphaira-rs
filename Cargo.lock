@@ -1119,6 +1119,7 @@ name = "sphaira-atomdata"
 version = "0.0.0"
 dependencies = [
  "thiserror 2.0.21",
+ "tsci-specials",
 ]
 
 [[package]]

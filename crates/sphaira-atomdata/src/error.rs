@@ -241,6 +241,12 @@ pub enum AtomDataError {
         /// Found number of tokens.
         found: usize,
     },
+    /// Gauss–Legendre quadrature generation failed in `tsci-specials`.
+    #[error("Gauss–Legendre quadrature generation failed: {detail}")]
+    Quadrature {
+        /// Underlying failure message.
+        detail: String,
+    },
     /// Other inconsistency in file content.
     #[error("{file_kind} file: {detail}")]
     Inconsistent {

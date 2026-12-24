@@ -124,12 +124,12 @@ fn assert_terms(name: &str, terms: &[(&str, f64, f64)]) {
 }
 
 /// The converged energy terms and, if `count_iterations`, the number of iterations.
-fn check(name: &str, count_iterations: bool) {
+fn check_with_precision(name: &str, count_iterations: bool, precision: OrbitalPrecision) {
     let Some(root) = fixtures() else {
         return;
     };
     let reference = read(&root.join(format!("#2/{name}/{name}.out")));
-    let result = run(&root, name, None, OrbitalPrecision::F64);
+    let result = run(&root, name, None, precision);
     assert!(result.converged);
     if count_iterations {
         let iterations = reference.lines().filter(|l| l.contains("SCF= ")).count();
@@ -147,6 +147,11 @@ fn check(name: &str, count_iterations: bool) {
         .collect();
     terms.reverse();
     assert_terms(name, &terms);
+}
+
+/// The converged energy terms in double precision and, if `count_iterations`, the iteration count.
+fn check(name: &str, count_iterations: bool) {
+    check_with_precision(name, count_iterations, OrbitalPrecision::F64);
 }
 
 /// Energy terms of iteration 1.
@@ -297,6 +302,16 @@ fn fixture_methane_iteration_count() {
 }
 
 #[test]
+fn fixture_methane_vna_off_total_energy() {
+    check("Methane_VNA_off", true);
+}
+
+#[test]
+fn fixture_methane_vna_off_total_energy_f32() {
+    check_with_precision("Methane_VNA_off", true, OrbitalPrecision::F32);
+}
+
+#[test]
 fn fixture_h2o_total_energy() {
     check("H2O", true);
 }
@@ -329,6 +344,11 @@ fn fixture_h2_acceptance_utot_f32() {
 #[test]
 fn fixture_methane_acceptance_utot_f32() {
     check_acceptance("Methane");
+}
+
+#[test]
+fn fixture_methane_vna_off_acceptance_utot_f32() {
+    check_acceptance("Methane_VNA_off");
 }
 
 #[test]
