@@ -879,18 +879,18 @@ impl RecipField {
         }
     }
 
-    /// Multiplies each reciprocal mode across all spins by a real mode-dependent factor
+    /// Multiplies every local mode across all spin channels by a real diagonal factor
     /// `factor(k, G)` (`data-structures.md` §6.2, §6.5).
     ///
-    /// For [`SpectrumKind::HalfLastAxis`], conjugate pairs (weight `2.0`) are scaled by the
-    /// conjugate-averaged factor `0.5 * (factor(k, G) + factor(k_conj, G_conj))`, matching the
-    /// real part of the inverse transform of a full-spectrum mode multiplication even for odd
-    /// division numbers under [`GIndexConvention::OpenMx`].
-    pub fn scale_by_mode_mut<F>(&mut self, mut factor: F)
+    /// For [`SpectrumKind::HalfLastAxis`], conjugate pairs `(kappa, -kappa mod N)` use the
+    /// symmetrized multiplier `0.5 * (factor(k, G) + factor(k_conj, G_conj))` so the inverse
+    /// real-to-complex transform matches taking the real part of the inverse full-spectrum
+    /// transform even on skewed cells or odd grids under [`GIndexConvention::OpenMx`].
+    pub fn apply_real_multiplier_mut<F>(&mut self, mut factor: F)
     where
         F: FnMut([isize; 3], [f64; 3]) -> f64,
     {
-        scale_by_mode_local(
+        apply_real_multiplier_local(
             &self.spec,
             &self.partition,
             self.rank,
@@ -1110,32 +1110,14 @@ impl MixingRecipField {
         self.inner.rank()
     }
 
+    /// Number of locally owned reciprocal modes per spin channel.
+    pub fn local_len(&self) -> usize {
+        self.inner.local_len()
+    }
+
     /// Number of spin channels (`1` or `2`).
     pub fn n_spin(&self) -> usize {
         self.inner.n_spin()
-    }
-
-    /// Multiplies all entries by real scalar `alpha` in place.
-    pub fn scale_mut(&mut self, alpha: f64) {
-        self.inner.scale_mut(alpha);
-    }
-
-    /// Adds `alpha * other` to `self` in place (`self += alpha * other`).
-    ///
-    /// # Errors
-    ///
-    /// Same as [`RecipField::axpy_mut`].
-    pub fn axpy_mut(&mut self, alpha: f64, other: &Self) -> Result<(), GridError> {
-        self.inner.axpy_mut(alpha, &other.inner)
-    }
-
-    /// Multiplies each reciprocal mode across all spins by a real mode-dependent factor
-    /// `factor(k, G)` (`data-structures.md` §6.5, `density-mixing.md` §4).
-    pub fn scale_by_mode_mut<F>(&mut self, factor: F)
-    where
-        F: FnMut([isize; 3], [f64; 3]) -> f64,
-    {
-        self.inner.scale_by_mode_mut(factor);
     }
 
     /// Full vs half-spectrum layout.
@@ -1164,6 +1146,41 @@ impl MixingRecipField {
     /// If `spin.index() >= self.n_spin()`.
     pub fn spin_slice_mut(&mut self, spin: Spin) -> &mut [Complex<f64>] {
         self.inner.spin_slice_mut(spin)
+    }
+
+    /// Multiplies all entries by real scalar `alpha` in place.
+    pub fn scale_mut(&mut self, alpha: f64) {
+        self.inner.scale_mut(alpha);
+    }
+
+    /// Adds `alpha * other` to `self` in place (`self += alpha * other`).
+    ///
+    /// # Errors
+    ///
+    /// Same as [`RecipField::axpy_mut`].
+    pub fn axpy_mut(&mut self, alpha: f64, other: &Self) -> Result<(), GridError> {
+        self.inner.axpy_mut(alpha, &other.inner)
+    }
+
+    /// Multiplies every local mode across all spin channels by a real diagonal factor
+    /// `factor(k, G)` (`data-structures.md` §6.2, §6.5).
+    ///
+    /// Delegates to [`RecipField::apply_real_multiplier_mut`].
+    pub fn apply_real_multiplier_mut<F>(&mut self, factor: F)
+    where
+        F: FnMut([isize; 3], [f64; 3]) -> f64,
+    {
+        self.inner.apply_real_multiplier_mut(factor);
+    }
+
+    /// Deterministic conjugate-pair-weighted global inner product with unit metric
+    /// (`data-structures.md` §6.2).
+    ///
+    /// # Errors
+    ///
+    /// Same as [`RecipField::inner_product`].
+    pub fn inner_product<C: Comm>(&self, comm: &C, other: &Self) -> Result<f64, GridError> {
+        self.inner.inner_product(comm, &other.inner)
     }
 
     /// Deterministic conjugate-pair-weighted global inner product with diagonal metric
@@ -1275,8 +1292,8 @@ where
 }
 
 #[allow(clippy::too_many_arguments)]
-// INVARIANT: internal helper mirroring `weighted_inner_product_local` for mode-wise scaling.
-fn scale_by_mode_local<F>(
+// INVARIANT: internal helper sharing validated `RecipField` metadata to apply diagonal real multipliers.
+fn apply_real_multiplier_local<F>(
     spec: &GridSpec,
     partition: &GridPartition,
     rank: usize,
@@ -1300,8 +1317,8 @@ fn scale_by_mode_local<F>(
     for kappa0 in r0 {
         let k0 = g_convention.map_index(kappa0, n0);
         let f0 = k0 as f64;
-        let conj_kappa0 = if kappa0 == 0 { 0 } else { n0 - kappa0 };
-        let conj_k0 = g_convention.map_index(conj_kappa0, n0);
+        let ck0 = if kappa0 == 0 { 0 } else { n0 - kappa0 };
+        let conj_k0 = g_convention.map_index(ck0, n0);
         let cf0 = conj_k0 as f64;
         for kappa1 in r1.clone() {
             let k1 = g_convention.map_index(kappa1, n1);
@@ -1311,8 +1328,8 @@ fn scale_by_mode_local<F>(
                 f0 * b0[1] + f1 * b1[1],
                 f0 * b0[2] + f1 * b1[2],
             ];
-            let conj_kappa1 = if kappa1 == 0 { 0 } else { n1 - kappa1 };
-            let conj_k1 = g_convention.map_index(conj_kappa1, n1);
+            let ck1 = if kappa1 == 0 { 0 } else { n1 - kappa1 };
+            let conj_k1 = g_convention.map_index(ck1, n1);
             let cf1 = conj_k1 as f64;
             let cg01 = [
                 cf0 * b0[0] + cf1 * b1[0],
@@ -1327,19 +1344,24 @@ fn scale_by_mode_local<F>(
                     g01[1] + f2 * b2[1],
                     g01[2] + f2 * b2[2],
                 ];
-                let scale = if spectrum.conjugate_weight(kappa2, n2) == 2.0 {
-                    let conj_kappa2 = n2 - kappa2;
-                    let conj_k2 = g_convention.map_index(conj_kappa2, n2);
-                    let cf2 = conj_k2 as f64;
-                    let cg_vec = [
-                        cg01[0] + cf2 * b2[0],
-                        cg01[1] + cf2 * b2[1],
-                        cg01[2] + cf2 * b2[2],
-                    ];
-                    0.5 * (factor([k0, k1, k2], g_vec)
-                        + factor([conj_k0, conj_k1, conj_k2], cg_vec))
-                } else {
-                    factor([k0, k1, k2], g_vec)
+                let scale = match spectrum {
+                    SpectrumKind::Full => factor([k0, k1, k2], g_vec),
+                    SpectrumKind::HalfLastAxis => {
+                        let m_pos = factor([k0, k1, k2], g_vec);
+                        let ck2 = if kappa2 == 0 { 0 } else { n2 - kappa2 };
+                        if ck0 == kappa0 && ck1 == kappa1 && ck2 == kappa2 {
+                            m_pos
+                        } else {
+                            let conj_k2 = g_convention.map_index(ck2, n2);
+                            let cf2 = conj_k2 as f64;
+                            let cg_vec = [
+                                cg01[0] + cf2 * b2[0],
+                                cg01[1] + cf2 * b2[1],
+                                cg01[2] + cf2 * b2[2],
+                            ];
+                            0.5 * (m_pos + factor([conj_k0, conj_k1, conj_k2], cg_vec))
+                        }
+                    }
                 };
                 for s in 0..n_spin {
                     data[s * local_len + local_idx] *= scale;

@@ -14,8 +14,8 @@ use std::path::Path;
 use sphaira_atomdata::SpeciesData;
 use sphaira_comm::{Comm, SelfComm, SimComm, SpeciesId};
 use sphaira_grid::{OrbitalPrecision, PccOpenCore, XcFunctional};
-use sphaira_scf::{ClusterScf, IterationRecord, MixingMethod, MixingParams, ScfParams};
-use sphaira_structure::Structure;
+use sphaira_scf::{ClusterScf, IterationRecord, MixingMethod, MixingParams, ScfParams, SolverPath};
+use sphaira_structure::{KGridMethod, Structure};
 
 fn data_dir() -> std::path::PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/DFT_DATA19")
@@ -72,6 +72,9 @@ fn non_magnetic_h2_spin_on_reproduces_spin_off() {
         (XcFunctional::LsdaPw92, MixingMethod::RmmDiis),
     ] {
         let base = ScfParams {
+            solver: SolverPath::Cluster,
+            kgrid: [1, 1, 1],
+            kgrid_method: KGridMethod::GCenter,
             xc,
             spin_polarized: false,
             pcc_open_core: Vec::new(),
@@ -145,6 +148,9 @@ fn spin_flip_symmetry_hydrogen_atom_and_distributed_consistency() {
     // §4.3 specifies an asymmetric `ζ > 0.99 -> 0.99` vs `ζ < -1 -> -0.99` clamp for `LSDA-PW`
     // and `GGA-PBE`.
     let params = ScfParams {
+        solver: SolverPath::Cluster,
+        kgrid: [1, 1, 1],
+        kgrid_method: KGridMethod::GCenter,
         xc: XcFunctional::LsdaCaPz,
         spin_polarized: true,
         pcc_open_core: Vec::new(),
@@ -240,6 +246,9 @@ fn pcc_open_core_spin_flip_symmetry_and_distinct_from_balanced() {
         .unwrap()
     };
     let make_params = |oc: PccOpenCore| ScfParams {
+        solver: SolverPath::Cluster,
+        kgrid: [1, 1, 1],
+        kgrid_method: KGridMethod::GCenter,
         xc: XcFunctional::LsdaCaPz,
         spin_polarized: true,
         pcc_open_core: vec![oc],

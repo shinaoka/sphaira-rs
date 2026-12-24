@@ -338,8 +338,10 @@ pub fn overlap_and_kinetic_block_on_kgrid(
                         i2 += j4[q] * prod;
                     }
                 } else {
-                    for q in 0..nk {
-                        i0 += j2[q] * (sa.values[q] * sb.values[q]);
+                    for (&j2q, (&saq, &sbq)) in
+                        j2.iter().zip(sa.values.iter().zip(&sb.values)).take(nk)
+                    {
+                        i0 += j2q * (saq * sbq);
                     }
                 }
                 let s_rad = 8.0 * phase * i0;

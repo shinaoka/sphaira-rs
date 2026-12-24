@@ -5,9 +5,10 @@ use std::collections::HashMap;
 use std::f64::consts::PI;
 use std::sync::Arc;
 
+pub use sphaira_atomdata::{AtomicElectrostatics, HARTREE_GL_POINTS, atomic_hartree_at};
 use sphaira_atomdata::{
-    BesselParams, DEFAULT_BUFFER_L, InnerBehavior, Interpolation, LogGrid, OuterBehavior,
-    RadialTable, SpeciesData, real_ylm_into, spherical_bessel_j,
+    BesselParams, DEFAULT_BUFFER_L, InnerBehavior, RadialTable, SpeciesData, real_ylm_into,
+    spherical_bessel_j,
 };
 use sphaira_blocks::{BlockMatrix, col_major_index};
 use sphaira_comm::{Cell, PairId, Spin};
@@ -32,15 +33,31 @@ pub const DEFAULT_VNA_N_RAD: usize = 12;
 /// (`neutral-atom.md` §1.4, §1.5 (iv), §3.3, §8).
 pub const DEFAULT_VNA_GL_POINTS: usize = 300;
 
-/// Gauss–Legendre points of each of the two integrals of the atomic Hartree potential
-/// (`neutral-atom.md` §1.5 (ii)).
-pub const HARTREE_GL_POINTS: usize = 1500;
-
 /// Default threshold below which `|c_{lζ}|` projector terms are discarded (`neutral-atom.md` §3.3, §8).
 pub const DEFAULT_VNA_C_THRESHOLD: f64 = 1e-15;
 
+/// Storage and pair-product precision of the neutral-atom projector overlaps
+/// `A^K_{Iα,p} = ⟨φ_{Iα} | β^K_p⟩` (`neutral-atom.md` §1.5 (v), §3.5).
+///
+/// The reference implementation stores these overlaps in single precision (`f32`) and multiplies
+/// `A^K_{Iα,p} * A^K_{Jβ,p}` in `f32` before multiplying by `1 / c_{K,p}` in `f64`. On larger
+/// molecules (e.g. benzene) the `f64` vs `f32` difference in `Una` exceeds `1e-7` Ha because
+/// `τ = 0` single-precision rounding shifts add coherently across equivalent bonds.
+///
+/// Per `neutral-atom.md` §1.5 `[Design]`, [`Self::F32`] is the default so fixtures agree within
+/// `1e-7` Ha. [`Self::F64`] keeps overlaps and contractions in full `f64` (via `tenferro-einsum`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum VnaOverlapPrecision {
+    /// Store projector overlaps in `f32` and evaluate `(A_ik * A_jk)` in `f32` before multiplying
+    /// by `1 / c` in `f64` (`neutral-atom.md` §1.5 (v), default).
+    #[default]
+    F32,
+    /// Keep projector overlaps and contractions in full `f64`.
+    F64,
+}
+
 /// Numerical parameters for the neutral-atom potential and its projector expansion
-/// (`neutral-atom.md` §3.4, §8).
+/// (`neutral-atom.md` §3.4, §8, §1.5 (v)).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct VnaParams {
     /// `scf.BufferL.VNA` (default 6): `L_max = max_l_basis + buffer_l`.
@@ -53,6 +70,8 @@ pub struct VnaParams {
     pub n_gl_k: usize,
     /// Discard threshold for `|c_{lζ}|` (default `1e-15`).
     pub c_threshold: f64,
+    /// Precision of stored projector overlaps and pair products (`neutral-atom.md` §1.5 (v)).
+    pub overlap_precision: VnaOverlapPrecision,
 }
 
 impl Default for VnaParams {
@@ -63,204 +82,9 @@ impl Default for VnaParams {
             n_gl_radial: DEFAULT_VNA_GL_POINTS,
             n_gl_k: DEFAULT_VNA_GL_POINTS,
             c_threshold: DEFAULT_VNA_C_THRESHOLD,
+            overlap_precision: VnaOverlapPrecision::F32,
         }
     }
-}
-
-/// Renormalized atomic valence density `n^a_I`, atomic Hartree potential `V^a_{H,I}` (after
-/// asymptotic correction), and neutral-atom potential `V^{na}_I` for one species
-/// (`neutral-atom.md` §1.1–1.3).
-#[derive(Clone, Debug)]
-pub struct AtomicElectrostatics {
-    /// Valence charge `Z_v` (0 for empty atoms).
-    pub valence_charge: f64,
-    /// PAO cutoff radius `r_c` (bohr).
-    pub cutoff_radius: f64,
-    /// Asymptotic correction factor `s_I = -V_loc(r_*) / V_H^a(r_*)` (`1.0` for empty atoms).
-    pub asymptotic_scale: f64,
-    /// Renormalized atomic valence density `n^a_I(r)` (bohr^-3), not cut at `r_c`, `None` for
-    /// empty atoms.
-    pub renorm_density: Option<RadialTable>,
-    /// Atomic Hartree potential `s_I V^a_{H,I}(r)` on the VPS grid, `None` for empty atoms.
-    pub atomic_hartree: Option<RadialTable>,
-    /// Smoothly truncated neutral-atom potential `V^{na}_I(r)` on the VPS grid, `None` for empty
-    /// atoms.
-    pub v_na: Option<RadialTable>,
-}
-
-impl AtomicElectrostatics {
-    /// Builds `n^a`, `V^a_H` (with asymptotic correction), and `V^{na}` for `species`
-    /// (`neutral-atom.md` §1.1–1.3, with the quadrature and interpolation of §1.5 (i)–(iii)).
-    ///
-    /// # Errors
-    ///
-    /// [`TwoCenterError::AtomData`] or [`TwoCenterError::InvalidParameter`] if radial tables are
-    /// malformed.
-    pub fn build(species: &SpeciesData) -> Result<Self, TwoCenterError> {
-        let r_c = species.cutoff_radius();
-        let z_v = species.valence_charge();
-        let is_empty_atom = species.pao().atom_species == 0.0 || z_v == 0.0;
-        let raw_density = match species.pao().valence_density.as_ref() {
-            Some(d) if !is_empty_atom => d,
-            _ => {
-                return Ok(Self {
-                    valence_charge: 0.0,
-                    cutoff_radius: r_c,
-                    asymptotic_scale: 1.0,
-                    renorm_density: None,
-                    atomic_hartree: None,
-                    v_na: None,
-                });
-            }
-        };
-
-        // 1. Renormalize n^a so that the plain sum 4π Δ Σ r_i^3 n(r_i) over all table points
-        // equals Z_v (`neutral-atom.md` §1.2).
-        let q_raw = plain_sum_4pi_r2(raw_density);
-        if !q_raw.is_finite() || q_raw <= 0.0 {
-            return Err(TwoCenterError::InvalidParameter {
-                detail: format!("atomic valence density integral is non-positive ({q_raw})"),
-            });
-        }
-        let scale_n = z_v / q_raw;
-        let renorm_vals: Vec<f64> = raw_density.values().iter().map(|&v| v * scale_n).collect();
-        let renorm_density = RadialTable::new(
-            *raw_density.grid(),
-            renorm_vals,
-            InnerBehavior::EvenQuadratic,
-        )?
-        .with_outer(OuterBehavior::Constant)
-        .with_interpolation(Interpolation::CubicInLnR);
-
-        // 2. V^a_H at every point of the VPS grid (`neutral-atom.md` §1.3 step 1, §1.5 (ii)).
-        let vps_loc = &species.vps().local_potential;
-        let vps_grid = *vps_loc.grid();
-        let n_vps = vps_grid.len();
-        let radii: Vec<f64> = (0..n_vps).map(|i| vps_grid.r(i)).collect();
-        let mut vh_vps_vals = atomic_hartree_at(&renorm_density, &radii)?;
-
-        // 3. Asymptotic correction s_I = -V_loc(r_*) / V^a_H(r_*) at VPS point closest to r_c (§1.3).
-        let mut best_idx = 0usize;
-        let mut best_diff = f64::INFINITY;
-        for i in 0..n_vps {
-            let diff = (vps_grid.r(i) - r_c).abs();
-            if diff < best_diff {
-                best_diff = diff;
-                best_idx = i;
-            }
-        }
-        let vloc_rc = vps_loc.values()[best_idx];
-        let vh_rc = vh_vps_vals[best_idx];
-        let s_i = if vh_rc.abs() > 1e-30 {
-            -vloc_rc / vh_rc
-        } else {
-            1.0
-        };
-        for v in &mut vh_vps_vals {
-            *v *= s_i;
-        }
-        let atomic_hartree =
-            RadialTable::new(vps_grid, vh_vps_vals.clone(), InnerBehavior::EvenQuadratic)?
-                .with_interpolation(Interpolation::CubicInLnR);
-
-        // 4. Smooth Fermi-type truncation V^{na}_I(r) (`neutral-atom.md` §1.3 step 3).
-        let mut vna_vals = Vec::with_capacity(n_vps);
-        for (i, &vh_val) in vh_vps_vals.iter().enumerate() {
-            let r = vps_grid.r(i);
-            if r <= r_c {
-                let raw = vps_loc.values()[i] + vh_val;
-                let fermi = 1.0 / (1.0 + (20.0 * (r - r_c)).exp());
-                vna_vals.push(raw * fermi);
-            } else {
-                vna_vals.push(0.0);
-            }
-        }
-        let v_na =
-            RadialTable::new(vps_grid, vna_vals, InnerBehavior::EvenQuadratic)?.with_cutoff(r_c);
-
-        Ok(Self {
-            valence_charge: z_v,
-            cutoff_radius: r_c,
-            asymptotic_scale: s_i,
-            renorm_density: Some(renorm_density),
-            atomic_hartree: Some(atomic_hartree),
-            v_na: Some(v_na),
-        })
-    }
-
-    /// Evaluates the atomic Hartree potential `V^a_H(r)` (`Z_v / r` outside the VPS grid;
-    /// `energy-force.md`, "Screened interatomic terms").
-    pub fn eval_atomic_hartree(&self, r: f64) -> f64 {
-        match self.atomic_hartree.as_ref() {
-            None => 0.0,
-            Some(table) => {
-                if r <= table.grid().r_last() {
-                    table.eval(r)
-                } else {
-                    self.valence_charge / r
-                }
-            }
-        }
-    }
-
-    /// Evaluates the renormalized atomic density `n^a(r)` (not cut at `r_c`; beyond the table
-    /// it keeps the last value, `neutral-atom.md` §1.5 (i)).
-    pub fn eval_density(&self, r: f64) -> f64 {
-        match self.renorm_density.as_ref() {
-            None => 0.0,
-            Some(table) => table.eval(r),
-        }
-    }
-}
-
-/// `4π Δ Σ_i r_i^3 f(r_i)` over all points of the log grid, with no reduced end weights and no
-/// cut (`neutral-atom.md` §1.2).
-fn plain_sum_4pi_r2(table: &RadialTable) -> f64 {
-    let grid = table.grid();
-    let sum: f64 = table
-        .values()
-        .iter()
-        .enumerate()
-        .map(|(i, &v)| grid.r(i).powi(3) * v)
-        .sum();
-    4.0 * PI * grid.dx() * sum
-}
-
-/// Atomic Hartree potential at each radius `R` of `radii` (`neutral-atom.md` §1.5 (ii)):
-/// `V(R) = (4π/R) ∫_{x_1}^{ln R} e^{3x} n dx + 4π ∫_{ln R}^{x_N} e^{2x} n dx`, where `x_1`, `x_N`
-/// are the ends of the density table in `ln r`. Each integral has its own
-/// [`HARTREE_GL_POINTS`]-point Gauss–Legendre rule in `x`; the part inside the first grid point is
-/// dropped.
-///
-/// # Errors
-///
-/// [`TwoCenterError::Quadrature`] if the Gauss–Legendre rule cannot be built.
-pub fn atomic_hartree_at(density: &RadialTable, radii: &[f64]) -> Result<Vec<f64>, TwoCenterError> {
-    let rule = QuadratureGrid::gauss_legendre(-1.0, 1.0, HARTREE_GL_POINTS)?;
-    let grid: LogGrid = *density.grid();
-    let x_first = grid.x(0);
-    let x_last = grid.x(grid.len() - 1);
-    let integral = |a: f64, b: f64, power: f64| -> f64 {
-        let half = 0.5 * (b - a);
-        let mid = 0.5 * (a + b);
-        let sum: f64 = rule
-            .nodes
-            .iter()
-            .zip(&rule.weights)
-            .map(|(&t, &w)| {
-                let x = mid + half * t;
-                w * (power * x).exp() * density.eval(x.exp())
-            })
-            .sum();
-        half * sum
-    };
-    Ok(radii
-        .iter()
-        .map(|&r| {
-            let x = r.ln();
-            4.0 * PI * (integral(x_first, x, 3.0) / r + integral(x, x_last, 2.0))
-        })
-        .collect())
 }
 
 /// Precomputed neutral-atom tables (both projector expansion and direct same-atom tables) for one
@@ -280,6 +104,8 @@ pub struct VnaSpeciesTable {
     pub channel_inv_c: Vec<f64>,
     /// Same-atom `P~^{ab}_L(k_q)` tables indexed by `(ia * n_shells + ib)` -> Vec of `(L, Vec<f64>)`.
     pub same_atom_p_k: Vec<Vec<(usize, Vec<f64>)>>,
+    /// Projector-overlap storage and product precision (`neutral-atom.md` §1.5 (v)).
+    pub overlap_precision: VnaOverlapPrecision,
 }
 
 impl VnaSpeciesTable {
@@ -360,6 +186,7 @@ impl VnaSpeciesTable {
                 projector_shells_k: Vec::new(),
                 channel_inv_c: Vec::new(),
                 same_atom_p_k,
+                overlap_precision: params.overlap_precision,
             });
         };
 
@@ -397,6 +224,7 @@ impl VnaSpeciesTable {
             projector_shells_k,
             channel_inv_c,
             same_atom_p_k,
+            overlap_precision: params.overlap_precision,
         })
     }
 }
@@ -569,8 +397,8 @@ pub fn vna_same_atom_neighbor_add_into(
             let la = shells[ia].l;
             let deg_a = 2 * la + 1;
             let mut off_b = 0usize;
-            for ib in 0..n_shells {
-                let lb = shells[ib].l;
+            for (ib, shell_b) in shells.iter().enumerate() {
+                let lb = shell_b.l;
                 let deg_b = 2 * lb + 1;
                 if la == lb {
                     // INVARIANT: for l_a == l_b the first entry of the list is L = 0.
@@ -615,8 +443,8 @@ pub fn vna_same_atom_neighbor_add_into(
         let la = shells[ia].l;
         let deg_a = 2 * la + 1;
         let mut off_b = 0usize;
-        for ib in 0..n_shells {
-            let lb = shells[ib].l;
+        for (ib, shell_b) in shells.iter().enumerate() {
+            let lb = shell_b.l;
             let deg_b = 2 * lb + 1;
             let p_list = &vna_i.same_atom_p_k[ia * n_shells + ib];
             for (big_l, pk) in p_list {
@@ -714,7 +542,8 @@ pub fn compute_vna(
     }
 
     let mut vna = BlockMatrix::<f64>::zeros(graph, layout, partition, rank, n_spin)?;
-    let mut cache: HashMap<PairId, Vec<f64>> = HashMap::new();
+    let mut cache_f64: HashMap<PairId, Vec<f64>> = HashMap::new();
+    let mut cache_f32: HashMap<PairId, Vec<f32>> = HashMap::new();
     let mut batch = BatchedProjectorContractions::new();
     let spin0 = Spin::new(0);
     let zero_cell = Cell::new([0, 0, 0]);
@@ -751,36 +580,64 @@ pub fn compute_vna(
                     continue;
                 }
 
-                cache.entry(pair_ik).or_insert_with(|| {
-                    eval_pair_vna_overlap(
-                        structure,
-                        vna.graph(),
-                        pair_ik,
-                        species_vna,
-                        k_grid_gl,
-                        gaunt,
-                    )
-                });
-                cache.entry(pair_jk).or_insert_with(|| {
-                    eval_pair_vna_overlap(
-                        structure,
-                        vna.graph(),
-                        pair_jk,
-                        species_vna,
-                        k_grid_gl,
-                        gaunt,
-                    )
-                });
-
-                batch.push(
-                    local_idx,
-                    n_i,
-                    n_j,
-                    vna_k.channel_inv_c.len(),
-                    &cache[&pair_ik],
-                    &cache[&pair_jk],
-                    &vna_k.channel_inv_c,
-                );
+                match vna_k.overlap_precision {
+                    VnaOverlapPrecision::F32 => {
+                        for &pp in &[pair_ik, pair_jk] {
+                            cache_f32.entry(pp).or_insert_with(|| {
+                                eval_pair_vna_overlap(
+                                    structure,
+                                    vna.graph(),
+                                    pp,
+                                    species_vna,
+                                    k_grid_gl,
+                                    gaunt,
+                                )
+                                .into_iter()
+                                .map(|x| x as f32)
+                                .collect()
+                            });
+                        }
+                        let aik = &cache_f32[&pair_ik];
+                        let ajk = &cache_f32[&pair_jk];
+                        let dst = vna.local_block_mut(spin0, local_idx);
+                        // contraction-kernel-ok: mixed-precision `(f32 * f32) as f64 * f64`
+                        // projector contraction required by `neutral-atom.md` §1.5 (v) cannot be
+                        // represented as a homogeneous `f32` or `f64` `tenferro-einsum` GEMM.
+                        for (q, &w) in vna_k.channel_inv_c.iter().enumerate() {
+                            let col_i = &aik[q * n_i..(q + 1) * n_i];
+                            let col_j = &ajk[q * n_j..(q + 1) * n_j];
+                            for (j, &aj) in col_j.iter().enumerate() {
+                                let dst_col = &mut dst[j * n_i..(j + 1) * n_i];
+                                for (d, &ai) in dst_col.iter_mut().zip(col_i) {
+                                    *d += ((ai * aj) as f64) * w;
+                                }
+                            }
+                        }
+                    }
+                    VnaOverlapPrecision::F64 => {
+                        for &pp in &[pair_ik, pair_jk] {
+                            cache_f64.entry(pp).or_insert_with(|| {
+                                eval_pair_vna_overlap(
+                                    structure,
+                                    vna.graph(),
+                                    pp,
+                                    species_vna,
+                                    k_grid_gl,
+                                    gaunt,
+                                )
+                            });
+                        }
+                        batch.push(
+                            local_idx,
+                            n_i,
+                            n_j,
+                            vna_k.channel_inv_c.len(),
+                            &cache_f64[&pair_ik],
+                            &cache_f64[&pair_jk],
+                            &vna_k.channel_inv_c,
+                        );
+                    }
+                }
             }
         }
     }

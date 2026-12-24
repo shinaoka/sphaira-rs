@@ -4,9 +4,9 @@
 //!
 //! The `.scfout` files hold the **converged** matrices, so the step is compared with the converged
 //! output. The energy-weighted density matrix is not in the fixtures and is only checked by its
-//! sum rule. These tests are ignored by default. Set `SPHAIRA_FIXTURES_DIR` to the fixture checkout
-//! and run `cargo test -p sphaira-scf --test m4_fixtures -- --ignored --nocapture`.
-//! Missing fixtures print `SKIPPED` unless `SPHAIRA_REQUIRE_FIXTURES=1`, in which case the tests fail.
+//! sum rule. These tests are ignored by default. Set `SPHAIRA_FIXTURES_DIR` (or place the
+//! sibling checkout `sphaira-fixtures` next to this repository) and run
+//! `cargo test -p sphaira-scf --test m4_fixtures -- --ignored --nocapture`; missing fixtures fail.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -191,32 +191,42 @@ fn read_out(path: &Path) -> Reference {
     }
 }
 
-fn fixture_dir(test: &str, name: &str) -> Option<PathBuf> {
-    if let Some(root) = std::env::var_os("SPHAIRA_FIXTURES_DIR") {
-        let dir = PathBuf::from(root).join("#2").join(name);
-        if dir.join(format!("{name}.scfout")).is_file() && dir.join(format!("{name}.out")).is_file()
-        {
-            return Some(dir);
-        }
-    }
-    assert!(
-        std::env::var("SPHAIRA_REQUIRE_FIXTURES").as_deref() != Ok("1"),
-        "SPHAIRA_REQUIRE_FIXTURES=1 but fixtures for {name} were not found under SPHAIRA_FIXTURES_DIR"
+fn fixtures_root() -> PathBuf {
+    let root = std::env::var_os("SPHAIRA_FIXTURES_DIR").map_or_else(
+        || Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../sphaira-fixtures"),
+        PathBuf::from,
     );
-    eprintln!("SKIPPED {test}: fixtures for {name} not present, nothing was compared");
-    None
+    assert!(
+        root.is_dir(),
+        "private fixtures not found at {}; nothing can be compared",
+        root.display()
+    );
+    root
 }
 
-/// Species with the PAO basis of the calculation. Only the PAO cutoff radius and orbital count
-/// enter this test, so `C_PBE19.vps` also serves the Ndia2 deck (which used `C_CA19.vps`).
-fn species(basis: &str, pao: &str, vps: &str) -> SpeciesData {
-    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/DFT_DATA19");
+fn fixture_dir(root: &Path, name: &str) -> PathBuf {
+    let dir = root.join("#2").join(name);
+    assert!(
+        dir.join(format!("{name}.scfout")).is_file() && dir.join(format!("{name}.out")).is_file(),
+        "private fixtures for {name} not found under {}; nothing can be compared",
+        dir.display()
+    );
+    dir
+}
+
+/// Species with the PAO basis of the calculation, loaded from `data` (`DFT_DATA19`).
+fn species_from(data: &Path, basis: &str, pao: &str, vps: &str) -> SpeciesData {
     SpeciesData::new(
         BasisSpec::parse(basis, false).unwrap(),
         PaoFile::read(data.join("PAO").join(pao)).unwrap(),
         VpsFile::read(data.join("VPS").join(vps)).unwrap(),
     )
     .unwrap()
+}
+
+fn species(basis: &str, pao: &str, vps: &str) -> SpeciesData {
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/DFT_DATA19");
+    species_from(&data, basis, pao, vps)
 }
 
 struct System {
@@ -406,9 +416,7 @@ fn check_bloch_sums(name: &str, system: &System) {
 #[test]
 #[ignore = "requires private sphaira-fixtures"]
 fn m4_fixture_h2() {
-    let Some(dir) = fixture_dir("m4_fixture_h2", "H2") else {
-        return;
-    };
+    let dir = fixture_dir(&fixtures_root(), "H2");
     let species = [species("H5.0-s1", "H5.0.pao", "H_PBE19.vps")];
     let system = load(&dir, "H2", &species, &[0, 0]);
     compare::<f64>("H2", &system, KMesh::gamma());
@@ -417,9 +425,7 @@ fn m4_fixture_h2() {
 #[test]
 #[ignore = "requires private sphaira-fixtures"]
 fn m4_fixture_methane() {
-    let Some(dir) = fixture_dir("m4_fixture_methane", "Methane") else {
-        return;
-    };
+    let dir = fixture_dir(&fixtures_root(), "Methane");
     let species = [
         species("C5.0-s1p1", "C5.0.pao", "C_PBE19.vps"),
         species("H5.0-s1", "H5.0.pao", "H_PBE19.vps"),
@@ -431,9 +437,7 @@ fn m4_fixture_methane() {
 #[test]
 #[ignore = "requires private sphaira-fixtures"]
 fn m4_fixture_ndia2() {
-    let Some(dir) = fixture_dir("m4_fixture_ndia2", "Ndia2") else {
-        return;
-    };
+    let dir = fixture_dir(&fixtures_root(), "Ndia2");
     let species = [species("C5.0-s1p1", "C5.0.pao", "C_PBE19.vps")];
     let system = load(&dir, "Ndia2", &species, &[0, 0]);
     let mesh = KMesh::generate([7, 7, 7], KGridMethod::GCenter, true).unwrap();
@@ -442,4 +446,29 @@ fn m4_fixture_ndia2() {
         SolverPath::Band
     );
     compare::<Complex<f64>>("Ndia2", &system, mesh);
+}
+
+#[test]
+#[ignore = "requires private sphaira-fixtures"]
+fn m4_fixture_graphite4() {
+    let dir = fixture_dir(&fixtures_root(), "Graphite4");
+    let species = [species("C5.0-s2p2", "C5.0.pao", "C_PBE19.vps")];
+    let system = load(&dir, "Graphite4", &species, &[0, 0, 0, 0]);
+    let mesh = KMesh::generate([5, 5, 1], KGridMethod::GCenter, true).unwrap();
+    compare::<Complex<f64>>("Graphite4", &system, mesh);
+}
+
+#[test]
+#[ignore = "requires private sphaira-fixtures"]
+fn m4_fixture_gaas() {
+    let root = fixtures_root();
+    let dir = fixture_dir(&root, "GaAs");
+    let data = root.join("DFT_DATA19");
+    let species = [
+        species_from(&data, "Ga7.0-s2p2d1", "Ga7.0.pao", "Ga_PBE19.vps"),
+        species_from(&data, "As7.0-s2p2d1", "As7.0.pao", "As_PBE19.vps"),
+    ];
+    let system = load(&dir, "GaAs", &species, &[0, 1]);
+    let mesh = KMesh::generate([7, 7, 7], KGridMethod::GCenter, true).unwrap();
+    compare::<Complex<f64>>("GaAs", &system, mesh);
 }

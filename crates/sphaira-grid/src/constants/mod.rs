@@ -13,11 +13,11 @@
 //! - `V_NA`: neutral-atom potential on the grid (`n_spin = 1`, built only when
 //!   `scf.ProExpn.VNA off`).
 
-use std::f64::consts::PI;
 use std::sync::Arc;
 
 use sphaira_atomdata::{
-    InnerBehavior, Interpolation, LogGrid, OuterBehavior, RadialTable, SpeciesData,
+    AtomicElectrostatics, InnerBehavior, Interpolation, LogGrid, OuterBehavior, RadialTable,
+    SpeciesData,
 };
 use sphaira_comm::{Comm, Spin};
 use sphaira_structure::Structure;
@@ -91,14 +91,13 @@ pub struct SpeciesGridTables {
 
 impl SpeciesGridTables {
     /// Builds per-species constant-field radial tables from [`SpeciesData`]
-    /// (`neutral-atom.md` §1.1–§1.3, `grid-poisson-xc.md` §2.2–§2.3).
+    /// (`neutral-atom.md` §1.1–§1.3, §1.5 (i)–(iii), `grid-poisson-xc.md` §2.2–§2.3).
     ///
-    /// - Renormalizes `n^a(r)` so the plain sum `4π Δ Σ_i r_i^3 n^a(r_i)` over all table points
-    ///   equals `Z_v` (`neutral-atom.md` §1.2), interpolates it in `ln r` (§1.5 (i)), and
-    ///   evaluates to `0` for `r >= r_c` (`grid-poisson-xc.md` §2.2).
-    /// - Computes `V^a_H(r)`, applies the asymptotic correction `s_I = -V_loc(r_*) / V^a_H(r_*)`
-    ///   at the VPS point closest to `r_c`, and applies the smooth Fermi truncation
-    ///   `(V_loc + s_I V^a_H) / (1 + exp(20 (r - r_c)))` with `0` outside `r_c`.
+    /// Delegates the neutral-atom electrostatics (`n^a` renormalization, `V^a_H` on the VPS grid
+    /// via 1500-point Gauss–Legendre in `ln r`, asymptotic correction `s_I`, and smooth Fermi
+    /// truncation of `V^{na}`) to [`AtomicElectrostatics::build`], cutting `n^a` at `r_c` for the
+    /// real-space grid (`grid-poisson-xc.md` §2.2).
+    ///
     /// - Interpolates the VPS `n^pcc(r)` in `ln r` for the grid terms, and tabulates that
     ///   interpolant on the PAO radial grid for the atom-centred XC integral
     ///   (`grid-poisson-xc.md` §4.7, "Interpolation of the partial core density"). Both are `0`
@@ -110,9 +109,43 @@ impl SpeciesGridTables {
     /// [`GridError::AtomData`] or [`GridError::InvalidParameter`] if radial tables are malformed
     /// or `n^a` integrates to a non-positive value.
     pub fn from_species(species: &SpeciesData) -> Result<Self, GridError> {
+        let electro = AtomicElectrostatics::build(species)?;
+        Self::from_electrostatics(species, &electro)
+    }
+
+    /// Builds per-species constant-field radial tables reusing a precomputed
+    /// [`AtomicElectrostatics`] for `species` (`neutral-atom.md` §1.1–§1.3, §1.5 (i)–(iii),
+    /// `grid-poisson-xc.md` §2.2–§2.3, §4.7).
+    ///
+    /// This avoids repeating the 1500-point Gauss–Legendre atomic Hartree quadrature when a driver
+    /// has already built [`AtomicElectrostatics`] for the two-center tables, while guaranteeing
+    /// that the projector-expansion and grid `V^{na}` paths share the exact same radial potential.
+    ///
+    /// # Errors
+    ///
+    /// * [`GridError::InvalidParameter`] if `electro` disagrees with `species` on valence charge or
+    ///   cutoff radius.
+    /// * [`GridError::AtomData`] if the partial core density cannot be tabulated on the PAO grid.
+    pub fn from_electrostatics(
+        species: &SpeciesData,
+        electro: &AtomicElectrostatics,
+    ) -> Result<Self, GridError> {
         let r_c = species.cutoff_radius();
         let z_v = species.valence_charge();
-        let is_empty_atom = species.pao().atom_species == 0.0 || z_v == 0.0;
+        let is_empty_atom = species.pao().atom_species == 0.0
+            || z_v == 0.0
+            || species.pao().valence_density.is_none();
+        let expected_z = if is_empty_atom { 0.0 } else { z_v };
+        if (electro.cutoff_radius - r_c).abs() > 1e-12
+            || (electro.valence_charge - expected_z).abs() > 1e-12
+        {
+            return Err(GridError::InvalidParameter {
+                detail: format!(
+                    "AtomicElectrostatics (Z={}, r_c={}) does not match species (Z={expected_z}, r_c={r_c}); build both from the same SpeciesData",
+                    electro.valence_charge, electro.cutoff_radius
+                ),
+            });
+        }
 
         let pcc_uncut = species
             .vps()
@@ -129,105 +162,19 @@ impl SpeciesGridTables {
             .transpose()?;
         let pcc_density = pcc_uncut.map(|t| t.with_cutoff(r_c));
 
-        let raw_density = match species.pao().valence_density.as_ref() {
-            Some(d) if !is_empty_atom => d,
-            _ => {
-                return Ok(Self {
-                    valence_charge: 0.0,
-                    cutoff_radius: r_c,
-                    asymptotic_scale: 1.0,
-                    renorm_atomic_density: None,
-                    pcc_density,
-                    atom_centered_pcc_density,
-                    v_na: None,
-                });
-            }
-        };
-
-        // 1. Renormalize n^a so that the plain sum 4π Δ Σ r_i^3 n(r_i) over all table points
-        // equals Z_v (`neutral-atom.md` §1.2). On the grid it is interpolated in ln r (§1.5 (i))
-        // and placed only inside r_c (`grid-poisson-xc.md` §2.2).
-        let grid = *raw_density.grid();
-        let plain_sum: f64 = raw_density
-            .values()
-            .iter()
-            .enumerate()
-            .map(|(i, &v)| grid.r(i).powi(3) * v)
-            .sum();
-        let q_raw = 4.0 * PI * grid.dx() * plain_sum;
-        if !q_raw.is_finite() || q_raw <= 0.0 {
-            return Err(GridError::InvalidParameter {
-                detail: format!("atomic valence density integral is non-positive ({q_raw})"),
-            });
-        }
-        let scale_n = z_v / q_raw;
-        let renorm_vals: Vec<f64> = raw_density.values().iter().map(|&v| v * scale_n).collect();
-        let renorm_atomic_density =
-            RadialTable::new(grid, renorm_vals, InnerBehavior::EvenQuadratic)?
-                .with_outer(OuterBehavior::Constant)
-                .with_interpolation(Interpolation::CubicInLnR)
-                .with_cutoff(r_c);
-
-        // 2. Compute V^a_H(r) on the PAO log grid and map onto the VPS grid (`neutral-atom.md` §1.1).
-        let vh_on_pao = atomic_hartree_on_log_grid(&renorm_atomic_density, z_v)?;
-        let vps_loc = &species.vps().local_potential;
-        let vps_grid = *vps_loc.grid();
-        let n_vps = vps_grid.len();
-        let mut vh_vps_vals = Vec::with_capacity(n_vps);
-        for i in 0..n_vps {
-            let r = vps_grid.r(i);
-            let vh = if r >= r_c || r > vh_on_pao.grid().r_last() {
-                z_v / r
-            } else {
-                vh_on_pao.eval(r)
-            };
-            vh_vps_vals.push(vh);
-        }
-
-        // 3. Asymptotic correction s_I = -V_loc(r_*) / V^a_H(r_*) at VPS point closest to r_c (§1.3).
-        let mut best_idx = 0usize;
-        let mut best_diff = f64::INFINITY;
-        for i in 0..n_vps {
-            let diff = (vps_grid.r(i) - r_c).abs();
-            if diff < best_diff {
-                best_diff = diff;
-                best_idx = i;
-            }
-        }
-        let vloc_rc = vps_loc.values()[best_idx];
-        let vh_rc = vh_vps_vals[best_idx];
-        let s_i = if vh_rc.abs() > 1e-30 {
-            -vloc_rc / vh_rc
-        } else {
-            1.0
-        };
-        for v in &mut vh_vps_vals {
-            *v *= s_i;
-        }
-
-        // 4. Smooth Fermi truncation (`neutral-atom.md` §1.3 step 3).
-        let mut vna_vals = Vec::with_capacity(n_vps);
-        for (i, &vh_val) in vh_vps_vals.iter().enumerate() {
-            let r = vps_grid.r(i);
-            if r <= r_c {
-                let raw = vps_loc.values()[i] + vh_val;
-                let fermi = 1.0 / (1.0 + (20.0 * (r - r_c)).exp());
-                vna_vals.push(raw * fermi);
-            } else {
-                vna_vals.push(0.0);
-            }
-        }
-        let v_na =
-            RadialTable::new(vps_grid, vna_vals, InnerBehavior::EvenQuadratic)?.with_cutoff(r_c);
+        let renorm_atomic_density = electro
+            .renorm_density
+            .as_ref()
+            .map(|t| t.clone().with_cutoff(r_c));
 
         Ok(Self {
-            valence_charge: z_v,
+            valence_charge: electro.valence_charge,
             cutoff_radius: r_c,
-            asymptotic_scale: s_i,
-            renorm_atomic_density: Some(renorm_atomic_density),
+            asymptotic_scale: electro.asymptotic_scale,
+            renorm_atomic_density,
             pcc_density,
             atom_centered_pcc_density,
-            v_na: Some(v_na),
+            v_na: electro.v_na.clone(),
         })
     }
 
@@ -623,62 +570,4 @@ fn validate_constant_inputs(
         });
     }
     Ok(())
-}
-
-/// Computes `V^a_H(r) = (4π / r) ∫_0^r r'^2 n(r') dr' + 4π ∫_r^∞ r' n(r') dr'` on the log grid
-/// of `density` (`neutral-atom.md` §1.1) via 3-point Gauss–Legendre quadrature in `x = ln r`.
-fn atomic_hartree_on_log_grid(density: &RadialTable, z_v: f64) -> Result<RadialTable, GridError> {
-    const GL3_X: [f64; 3] = [-0.774_596_669_241_483_4, 0.0, 0.774_596_669_241_483_4];
-    const GL3_W: [f64; 3] = [
-        0.555_555_555_555_555_6,
-        0.888_888_888_888_888_8,
-        0.555_555_555_555_555_6,
-    ];
-
-    let grid = *density.grid();
-    let n = grid.len();
-    let half_dx = 0.5 * grid.dx();
-
-    let mut seg_inner = vec![0.0; n - 1];
-    let mut seg_outer = vec![0.0; n - 1];
-    for i in 0..(n - 1) {
-        let mid_x = grid.x(i) + half_dx;
-        let mut s_in = 0.0;
-        let mut s_out = 0.0;
-        for q in 0..3 {
-            let r = (mid_x + half_dx * GL3_X[q]).exp();
-            let nr = density.eval(r);
-            let w = half_dx * GL3_W[q];
-            let r2 = r * r;
-            s_in += w * r2 * r * nr;
-            s_out += w * r2 * nr;
-        }
-        seg_inner[i] = s_in;
-        seg_outer[i] = s_out;
-    }
-
-    let r0 = grid.r(0);
-    let mut inner = vec![0.0; n];
-    inner[0] = r0.powi(3) * density.eval(r0) / 3.0;
-    for i in 0..(n - 1) {
-        inner[i + 1] = inner[i] + seg_inner[i];
-    }
-
-    let mut outer = vec![0.0; n];
-    for i in (0..(n - 1)).rev() {
-        outer[i] = outer[i + 1] + seg_outer[i];
-    }
-
-    let mut vh = Vec::with_capacity(n);
-    for i in 0..n {
-        let r = grid.r(i);
-        if let Some(rc) = density.cutoff()
-            && r >= rc
-        {
-            vh.push(z_v / r);
-            continue;
-        }
-        vh.push(4.0 * PI * (inner[i] / r + outer[i]));
-    }
-    Ok(RadialTable::new(grid, vh, InnerBehavior::EvenQuadratic)?)
 }

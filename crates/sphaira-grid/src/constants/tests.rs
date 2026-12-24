@@ -399,3 +399,35 @@ fn partial_core_of_the_atom_centered_term_is_tabulated_on_the_pao_grid() {
     assert!(largest_gap > 1e-8, "largest gap {largest_gap:.3e}");
     assert_eq!(tables.eval_atom_centered_pcc_density(r_c), 0.0);
 }
+
+#[test]
+fn grid_v_na_matches_book_electrostatics_for_c_and_h() {
+    // Regression test for shinaoka/sphaira-rs#46: `SpeciesGridTables::from_species` must build the
+    // exact same radial `V^{na}_I(r)` (`neutral-atom.md` §1.3, §1.5 (i)-(iii)) as
+    // `AtomicElectrostatics::build`.
+    let data = dft_data_dir();
+    for (basis, vps) in [
+        ("C5.0-s1p1", "VPS/C_PBE19.vps"),
+        ("H5.0-s1", "VPS/H_PBE19.vps"),
+    ] {
+        let sp = SpeciesData::from_files(basis, false, &data.join("PAO"), &data.join(vps)).unwrap();
+        let grid_tbl = SpeciesGridTables::from_species(&sp).unwrap();
+        let electro = sphaira_twocenter::AtomicElectrostatics::build(&sp).unwrap();
+        let ds = grid_tbl.asymptotic_scale() - electro.asymptotic_scale;
+        assert!(
+            ds.abs() < 1e-14,
+            "{basis}: asymptotic_scale diff {ds:+.3e} (grid vs AtomicElectrostatics)"
+        );
+        let electro_vna = electro.v_na.as_ref().unwrap();
+        let rc = sp.cutoff_radius();
+        let max_diff = max_finite_residual((1..500).map(|k| {
+            let r = rc * (k as f64) / 500.0;
+            (grid_tbl.eval_v_na(r) - electro_vna.eval(r)).abs()
+        }));
+        assert!(
+            max_diff < 1e-14,
+            "{basis}: max|V_na(grid) - V_na(electro)| = {max_diff:.3e}"
+        );
+        assert_eq!(grid_tbl.eval_v_na(rc), 0.0);
+    }
+}

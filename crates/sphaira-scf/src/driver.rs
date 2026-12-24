@@ -1,29 +1,31 @@
-//! The collinear Cluster SCF (`density-mixing.md`, "Overview of the SCF loop";
-//! `data-structures.md` §8), supporting both non-spin-polarized (`n_spin = 1`) and collinear
-//! spin-polarized (`n_spin = 2`) calculations.
+//! Collinear `Cluster` and non-spin-polarized `Band` SCF driver (`density-mixing.md`, "Overview of the SCF
+//! loop"; `data-structures.md` §8).
 //!
 //! One iteration is the sequence of stages: Hamiltonian of the input density, Hamiltonian mixing
-//! (first stage of `RMM-DIIS`), eigenproblem and output density matrix, output density and energy
-//! terms, convergence check, mixing (density matrix or reciprocal-space density), next input
-//! density.
+//! (first stage of `RMM-DIIS`), eigenproblem and output density matrix (`f64` for `Cluster` or
+//! `1 1 1` k-grid, `Complex<f64>` for `Band`), output density and energy terms, convergence check,
+//! mixing (`ρ` for `Simple`/`RMM-DIIS`, or `n_out(r) -> FFT -> mix -> inverse FFT -> n_in` for
+//! `Kerker`/`RMM-DIISK`), next input density.
 //!
 //! The energy terms of an iteration are evaluated with the output density matrix: traces with
 //! `ρ_out`, grid terms with the density built from `ρ_out`.
 
 use std::sync::Arc;
 
+use num_complex::Complex;
 use sphaira_atomdata::{GlobalTables, SpeciesData};
 use sphaira_blocks::BlockMatrix;
 use sphaira_comm::{Comm, Spin};
 use sphaira_grid::{
     AtomSpheres, AtomicXcCorrection, AtomicXcQuadrature, ConstantFields, GradFit27, GridPartition,
     GridSpec, HaloPlan, LocalPoissonSolver, OrbitalPrecision, PccOpenCore, PoissonConfig,
-    PoissonSolver, RealField, SpeciesGridTables, SpherePlan, XcFunctional, XcGridOutput,
-    build_electron_density, build_grid_matrix_elements_add_into, compute_atomic_xc_correction,
-    compute_u_h1, compute_u_xc, compute_xc_grid,
+    PoissonSolver, RealField, RecipField, SpeciesGridTables, SpherePlan, XcFunctional,
+    XcGridOutput, build_electron_density, build_grid_matrix_elements_add_into,
+    compute_atomic_xc_correction, compute_u_h1, compute_u_xc, compute_xc_grid,
 };
 use sphaira_structure::{
-    AtomPartition, FrozenSettings, KMesh, OrbitalLayout, PairGraph, Structure,
+    AtomPartition, FrozenSettings, KGridMethod, KMesh, KTaskPartition, OrbitalLayout, PairGraph,
+    Structure,
 };
 use sphaira_twocenter::{
     H0Matrices, PairEnergy, TwoCenterTables, compute_h0, compute_pair_energy,
@@ -36,13 +38,20 @@ use crate::energy::{
 };
 use crate::error::ScfError;
 use crate::mixing::{Mixer, MixingParams};
-use crate::stage::{EigenStage, SolverPath, StepParams};
+use crate::stage::{EigenStage, SolverPath, StageScalar, StepParams};
 
-/// Run parameters of [`ClusterScf`].
+/// Run parameters of [`Scf`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct ScfParams {
     /// `scf.XcType`.
     pub xc: XcFunctional,
+    /// `scf.EigenvalueSolver` (`Cluster` or `Band`).
+    pub solver: SolverPath,
+    /// `scf.Kgrid`; ignored for `Cluster`, and `[1, 1, 1]` with `Band` switches to the real
+    /// `Cluster` path (`kpoints-bloch.md`).
+    pub kgrid: [usize; 3],
+    /// `scf.Generation.Kpoint` (`GCenter` or `Regular`).
+    pub kgrid_method: KGridMethod,
     /// `scf.SpinPolarization`: `false` for non-spin-polarized (`n_spin = 1`), `true` for collinear
     /// spin-polarized (`n_spin = 2`).
     pub spin_polarized: bool,
@@ -98,7 +107,7 @@ pub struct IterationRecord {
     pub energy: EnergyTerms,
 }
 
-/// Result of [`ClusterScf::run`].
+/// Result of [`Scf::run`].
 #[derive(Clone, Debug)]
 pub struct ScfResult {
     /// Whether the criterion was met within `scf.maxIter`.
@@ -109,13 +118,16 @@ pub struct ScfResult {
     pub density: BlockMatrix<f64>,
 }
 
-/// Structure-dependent data of a Cluster SCF, built once per geometry.
+/// Structure-dependent data of a collinear `Cluster` or non-spin-polarized `Band` SCF, built once per
+/// geometry.
 ///
 /// All methods taking a communicator are collective.
-pub struct ClusterScf<'a> {
+pub struct Scf<'a> {
     structure: &'a Structure,
     species: &'a [SpeciesData],
     params: ScfParams,
+    mesh: KMesh,
+    solver_path: SolverPath,
     n_electrons: f64,
     graph: Arc<PairGraph>,
     matrices: H0Matrices,
@@ -130,10 +142,15 @@ pub struct ClusterScf<'a> {
     poisson: LocalPoissonSolver,
 }
 
-impl std::fmt::Debug for ClusterScf<'_> {
+/// Compatibility alias for [`Scf`].
+pub type ClusterScf<'a> = Scf<'a>;
+
+impl std::fmt::Debug for Scf<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ClusterScf")
+        f.debug_struct("Scf")
             .field("params", &self.params)
+            .field("solver_path", &self.solver_path)
+            .field("n_k", &self.mesh.n_k())
             .field("n_electrons", &self.n_electrons)
             .field("n_pairs", &self.graph.n_pairs())
             .finish_non_exhaustive()
@@ -146,13 +163,13 @@ struct Potentials {
     xc: XcGridOutput,
 }
 
-impl<'a> ClusterScf<'a> {
-    /// Builds the pair graph, `S`, `H0`, the pair energies, the grid with its plans and constant
-    /// fields, and the atomic-density XC correction.
+impl<'a> Scf<'a> {
+    /// Builds the pair graph, k mesh, `S`, `H0`, the pair energies, the grid with its plans and
+    /// constant fields, and the atomic-density XC correction.
     ///
     /// # Errors
     ///
-    /// Errors of the structure, two-center and grid builders.
+    /// Errors of the structure, k-mesh, two-center and grid builders.
     pub fn new<C: Comm>(
         structure: &'a Structure,
         species: &'a [SpeciesData],
@@ -179,6 +196,17 @@ impl<'a> ClusterScf<'a> {
                 ),
             });
         };
+        let mesh = match params.solver {
+            SolverPath::Cluster => KMesh::gamma(),
+            SolverPath::Band => KMesh::generate(params.kgrid, params.kgrid_method, true)?,
+        };
+        let solver_path = SolverPath::select(params.solver, &mesh);
+        if params.spin_polarized && solver_path == SolverPath::Band {
+            return Err(ScfError::Input {
+                detail: "collinear spin polarization is only supported on the Cluster path".into(),
+            });
+        }
+
         let layout = Arc::new(OrbitalLayout::new(structure, species)?);
         let graph = Arc::new(PairGraph::from_species(structure, species)?);
         let atoms = Arc::new(AtomPartition::new(structure, &layout, &graph, comm.size())?);
@@ -220,7 +248,8 @@ impl<'a> ClusterScf<'a> {
         let plan = SpherePlan::build(comm, Arc::clone(&grid_partition), &spheres)?;
         let grid_tables = species
             .iter()
-            .map(SpeciesGridTables::from_species)
+            .zip(&tables.electrostatics)
+            .map(|(s, e)| SpeciesGridTables::from_electrostatics(s, e))
             .collect::<Result<Vec<_>, _>>()?;
         let fields = ConstantFields::build(
             comm,
@@ -256,6 +285,8 @@ impl<'a> ClusterScf<'a> {
             structure,
             species,
             params,
+            mesh,
+            solver_path,
             n_electrons,
             graph,
             matrices,
@@ -279,6 +310,17 @@ impl<'a> ClusterScf<'a> {
     /// Grid division numbers.
     pub fn grid_divisions(&self) -> [usize; 3] {
         self.spheres.spec().divisions()
+    }
+
+    /// Irreducible k-point mesh.
+    pub fn kmesh(&self) -> &KMesh {
+        &self.mesh
+    }
+
+    /// Active solver path (`Cluster` for real Γ-point arithmetic, `Band` for complex k-point
+    /// arithmetic).
+    pub fn solver_path(&self) -> SolverPath {
+        self.solver_path
     }
 
     fn potentials<C: Comm>(
@@ -400,7 +442,8 @@ impl<'a> ClusterScf<'a> {
         })
     }
 
-    /// Runs the SCF from the atomic densities, calling `report` after every iteration.
+    /// Runs the SCF from the atomic densities with the default round-robin [`KTaskPartition`],
+    /// calling `report` after every iteration.
     ///
     /// Convergence (`density-mixing.md` §5): `n >= 2`, `|ΔU_ele| < c` and `N < 10 c`, checked
     /// before mixing with the most recent squared norm `N`.
@@ -411,22 +454,64 @@ impl<'a> ClusterScf<'a> {
     pub fn run<C: Comm>(
         &mut self,
         comm: &C,
+        report: impl FnMut(&IterationRecord),
+    ) -> Result<ScfResult, ScfError> {
+        let tasks = KTaskPartition::new(self.mesh.n_k(), self.params.n_spin(), comm.size())?;
+        self.run_with_k_partition(tasks, comm, report)
+    }
+
+    /// Runs the SCF using an explicit [`KTaskPartition`] for distributing k points over ranks.
+    ///
+    /// # Errors
+    ///
+    /// Errors of the stages, including [`ScfError::Input`] if `tasks` does not match the k mesh
+    /// or communicator size.
+    pub fn run_with_k_partition<C: Comm>(
+        &mut self,
+        tasks: KTaskPartition,
+        comm: &C,
+        report: impl FnMut(&IterationRecord),
+    ) -> Result<ScfResult, ScfError> {
+        match self.solver_path {
+            SolverPath::Cluster => {
+                let stage = EigenStage::<f64>::with_partition(
+                    &self.matrices.overlap,
+                    self.mesh.clone(),
+                    tasks,
+                    self.params.n_spin(),
+                    Regularization::RULE_A,
+                    comm,
+                )?;
+                self.run_stage(stage, comm, report)
+            }
+            SolverPath::Band => {
+                let stage = EigenStage::<Complex<f64>>::with_partition(
+                    &self.matrices.overlap,
+                    self.mesh.clone(),
+                    tasks,
+                    self.params.n_spin(),
+                    Regularization::RULE_A,
+                    comm,
+                )?;
+                self.run_stage(stage, comm, report)
+            }
+        }
+    }
+
+    fn run_stage<T: StageScalar, C: Comm>(
+        &mut self,
+        mut stage: EigenStage<T>,
+        comm: &C,
         mut report: impl FnMut(&IterationRecord),
     ) -> Result<ScfResult, ScfError> {
-        let n_spin = self.params.n_spin();
         let mut mixer = Mixer::new(self.params.mixing)?;
-        let mut stage = EigenStage::<f64>::new(
-            &self.matrices.overlap,
-            KMesh::gamma(),
-            n_spin,
-            Regularization::RULE_A,
-            comm,
-        )?;
         let n_orbitals: usize = self.structure.species_ids().iter().fold(0, |acc, s| {
             acc + self.species[s.index()].num_basis_functions()
         });
 
         let mut input = self.fields.initial_density.clone();
+        let mut input_recip: Option<RecipField> = None;
+
         let mut history: Vec<IterationRecord> = Vec::new();
         let mut density = self.matrices.h0.zeros_like();
         let mut converged = false;
@@ -439,11 +524,7 @@ impl<'a> ClusterScf<'a> {
                 &StepParams {
                     n_electrons: self.n_electrons,
                     temperature: self.params.temperature,
-                    n_states: SolverPath::Cluster.number_of_states(
-                        self.n_electrons,
-                        n_orbitals,
-                        n == 1,
-                    ),
+                    n_states: T::PATH.number_of_states(self.n_electrons, n_orbitals, n == 1),
                 },
                 comm,
             )?;
@@ -460,25 +541,21 @@ impl<'a> ClusterScf<'a> {
                     .is_some_and(|p| (u_ele - p.energy.u_ele).abs() < self.params.criterion)
                 && mixer.norm() < 10.0 * self.params.criterion;
             if !converged {
-                if mixer.method().is_reciprocal_density() {
-                    let n_in_g = self
-                        .poisson
-                        .forward_fft(comm, &input)?
-                        .into_mixing_unnormalized();
-                    let n_out_g = self
-                        .poisson
-                        .forward_fft(comm, &out)?
-                        .into_mixing_unnormalized();
-                    let next_g = mixer.mix_recip_density(n, &n_in_g, &n_out_g, comm)?;
-                    input = if n == 1 {
-                        input
-                    } else {
-                        self.poisson.inverse_fft(
-                            comm,
-                            &next_g.into_normalized(),
-                            Arc::clone(&self.grid_partition),
-                        )?
+                if mixer.mixes_recip_density() {
+                    let in_g = match input_recip.take() {
+                        Some(g) => g,
+                        None => self.poisson.forward_fft(comm, &input)?,
                     };
+                    let out_g = self.poisson.forward_fft(comm, &out)?;
+                    let next_g = mixer.mix_recip_density(n, &in_g, &out_g, comm)?;
+                    if n > 1 {
+                        input = self.poisson.inverse_fft(
+                            comm,
+                            &next_g,
+                            Arc::clone(&self.grid_partition),
+                        )?;
+                    }
+                    input_recip = Some(next_g);
                 } else {
                     let next = mixer.mix_density(n, &density, comm)?;
                     // Unmixed output: its density is already known.

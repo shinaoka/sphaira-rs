@@ -753,6 +753,71 @@ fn fixture_ndia2_u_tot() {
     );
 }
 
+fn fixture_species(root: &Path, basis: &str, vps_name: &str) -> SpeciesData {
+    let data = root.join("DFT_DATA19");
+    let pao = format!("PAO/{}.pao", basis.split('-').next().unwrap());
+    SpeciesData::new(
+        BasisSpec::parse(basis, false).unwrap(),
+        PaoFile::read(data.join(pao)).unwrap(),
+        VpsFile::read(data.join(format!("VPS/{vps_name}.vps"))).unwrap(),
+    )
+    .unwrap()
+}
+
+#[test]
+fn fixture_h2o_u_tot() {
+    let Some(root) = fixtures_root() else {
+        eprintln!("skipping H2O Utot (sphaira-fixtures not present)");
+        return;
+    };
+    let o = fixture_species(&root, "O6.0-s1p1", "O_CA19");
+    let h = fixture_species(&root, "H6.0-s1p1", "H_CA19");
+    assert_fixture_u_tot(
+        "H2O",
+        &[o, h],
+        &[0, 1, 1],
+        150.0,
+        XcFunctional::LdaCaPz,
+        -17.334_876_933_494,
+    );
+}
+
+#[test]
+fn fixture_benzene_u_tot() {
+    let Some(root) = fixtures_root() else {
+        eprintln!("skipping Benzene Utot (sphaira-fixtures not present)");
+        return;
+    };
+    let c = fixture_species(&root, "C5.0-s1p1", "C_CA19");
+    let h = fixture_species(&root, "H5.0-s1", "H_CA19");
+    assert_fixture_u_tot(
+        "Benzene",
+        &[c, h],
+        &[0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1],
+        200.0,
+        XcFunctional::LdaCaPz,
+        -37.747_156_404_157,
+    );
+}
+
+#[test]
+fn fixture_gaas_u_tot() {
+    let Some(root) = fixtures_root() else {
+        eprintln!("skipping GaAs Utot (sphaira-fixtures not present)");
+        return;
+    };
+    let ga = fixture_species(&root, "Ga7.0-s2p2d1", "Ga_PBE19");
+    let as_sp = fixture_species(&root, "As7.0-s2p2d1", "As_PBE19");
+    assert_fixture_u_tot(
+        "GaAs",
+        &[ga, as_sp],
+        &[0, 1],
+        150.0,
+        XcFunctional::GgaPbe,
+        -182.929_103_483_038,
+    );
+}
+
 /// Fixed-input `Utot` test for H2 using only the public `data/DFT_DATA19` files, so public CI
 /// exercises the full total-energy assembly without requiring the private fixtures checkout.
 ///
@@ -831,4 +896,92 @@ fn fixed_input_h2_u_tot() {
         u_tot: -1.115_639_676_461,
     };
     computed.assert_within_gate("H2 (fixed-input)", &reference);
+}
+
+/// Regression test for `shinaoka/sphaira-rs#46`: fixed-density-matrix `Una` for `Methane_VNA_off`
+/// evaluated on the real-space grid (`scf.ProExpn.VNA off`, `neutral-atom.md` §1.3, §1.5, §5)
+/// agrees with the reference output within `1e-7` Ha in both `f64` and `f32` orbital precision.
+#[test]
+fn fixture_methane_vna_off_fixed_dm_u_na() {
+    let Some(root) = fixtures_root() else {
+        eprintln!("skipping Methane_VNA_off Una (sphaira-fixtures not present)");
+        return;
+    };
+    let dir = root.join("#2").join("Methane_VNA_off");
+    let scf = read_scfout(&dir.join("Methane_VNA_off.scfout"));
+    assert_eq!(scf.spin_p, 0);
+    let c = species("C5.0-s1p1", &data_dir().join("VPS/C_PBE19.vps"));
+    let h = species("H5.0-s1", &data_dir().join("VPS/H_PBE19.vps"));
+    let species = [c, h];
+    let species_ids = [0usize, 1, 1, 1, 1];
+    let init_electrons = species_ids
+        .iter()
+        .map(|&s| [0.5 * species[s].valence_charge(); 2])
+        .collect();
+    let structure = Structure::new(
+        scf.lattice,
+        scf.positions.clone(),
+        species_ids.iter().map(|&s| SpeciesId::new(s)).collect(),
+        init_electrons,
+    )
+    .unwrap();
+    let layout = Arc::new(OrbitalLayout::new(&structure, &species).unwrap());
+    let graph = Arc::new(PairGraph::from_species(&structure, &species).unwrap());
+    let atom_part = Arc::new(AtomPartition::new(&structure, &layout, &graph, 1).unwrap());
+    let dm = block_matrix_from_scfout_map(
+        &scf.dm_spin0,
+        Arc::clone(&graph),
+        Arc::clone(&layout),
+        Arc::clone(&atom_part),
+        0,
+    );
+    let spec = Arc::new(GridSpec::from_energy_cutoff(&structure, 120.0, None).unwrap());
+    let gpart = Arc::new(GridPartition::new(spec.divisions(), 1).unwrap());
+    let grid_tables: Vec<SpeciesGridTables> = species
+        .iter()
+        .map(|s| SpeciesGridTables::from_species(s).unwrap())
+        .collect();
+    let open_core = vec![PccOpenCore::Balanced; species.len()];
+    let ref_u_na = out_energy(&dir.join("Methane_VNA_off.out"), "Una.");
+
+    for precision in [OrbitalPrecision::F64, OrbitalPrecision::F32] {
+        let spheres = AtomSpheres::new(
+            Arc::clone(&spec),
+            &structure,
+            &species,
+            Arc::clone(&atom_part),
+            0,
+            precision,
+        )
+        .unwrap();
+        let plan = SpherePlan::build(&SelfComm, Arc::clone(&gpart), &spheres).unwrap();
+        let fields = ConstantFields::build(
+            &SelfComm,
+            &structure,
+            &grid_tables,
+            &open_core,
+            &spheres,
+            &plan,
+            1,
+            true,
+        )
+        .unwrap();
+        let n_half =
+            build_electron_density(&SelfComm, &structure, &species, &spheres, &plan, &dm).unwrap();
+        let v_na = fields.v_na.as_ref().unwrap();
+        let dv = spec.voxel_volume();
+        let u_na: f64 = n_half
+            .spin_slice(Spin::new(0))
+            .iter()
+            .zip(v_na.spin_slice(Spin::new(0)))
+            .map(|(&n, &v)| 2.0 * n * v)
+            .sum::<f64>()
+            * dv;
+        let diff = u_na - ref_u_na;
+        eprintln!("Methane_VNA_off fixed-DM Una ({precision:?}) diff = {diff:+.3e} Ha");
+        assert!(
+            diff.abs() < ENERGY_GATE,
+            "Methane_VNA_off ({precision:?}): Una diff {diff:+.3e} >= {ENERGY_GATE:.0e}"
+        );
+    }
 }

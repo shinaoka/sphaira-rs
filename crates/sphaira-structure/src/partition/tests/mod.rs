@@ -179,6 +179,37 @@ fn ktask_partition_round_robin_keeps_spins_together() {
 }
 
 #[test]
+fn ktask_partition_from_k_owners_supports_arbitrary_assignments_and_empty_ranks() {
+    // Contiguous and skewed assignments over 5 ranks with 6 k points (rank 3 empty).
+    let owners = vec![0, 0, 2, 4, 1, 2];
+    let part = KTaskPartition::from_k_owners(owners.clone(), 2, 5).unwrap();
+    assert_eq!(part.n_k(), 6);
+    assert_eq!(part.n_spin(), 2);
+    assert_eq!(part.n_ranks(), 5);
+    assert_eq!(part.n_tasks(), 12);
+    assert_eq!(part.local_k_points(0), &[KIndex::new(0), KIndex::new(1)]);
+    assert_eq!(part.local_k_points(1), &[KIndex::new(4)]);
+    assert_eq!(part.local_k_points(2), &[KIndex::new(2), KIndex::new(5)]);
+    assert!(part.local_k_points(3).is_empty());
+    assert!(part.local_tasks(3).is_empty());
+    assert_eq!(part.local_k_points(4), &[KIndex::new(3)]);
+    for (ik, &expected) in owners.iter().enumerate() {
+        let k = KIndex::new(ik);
+        assert_eq!(part.k_owner(k), expected);
+        assert_eq!(part.owner(part.task_of(k, Spin::new(0))), expected);
+        assert_eq!(part.owner(part.task_of(k, Spin::new(1))), expected);
+    }
+
+    assert!(matches!(
+        KTaskPartition::from_k_owners(vec![0, 3], 1, 3),
+        Err(StructureError::RankOutOfRange {
+            rank: 3,
+            n_ranks: 3
+        })
+    ));
+}
+
+#[test]
 fn morton_key_preserves_octant_ordering() {
     // Points in octant (0,0,0) have smaller Morton keys than points in octant (1,1,1).
     let k0 = morton_key_3d([0.1, 0.1, 0.1]);

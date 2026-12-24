@@ -6,7 +6,7 @@ use std::path::Path;
 use sphaira_atomdata::{AtomDataError, SpeciesData};
 use sphaira_comm::{Comm, SpeciesId};
 use sphaira_grid::{GridError, GridSpec, OrbitalPrecision};
-use sphaira_scf::{ClusterScf, IterationRecord, ScfError, ScfParams, ScfResult};
+use sphaira_scf::{IterationRecord, Scf, ScfError, ScfParams, ScfResult};
 use sphaira_structure::{Structure, StructureError};
 use thiserror::Error;
 
@@ -92,6 +92,9 @@ fn params(input: &Input, precision: OrbitalPrecision) -> ScfParams {
         xc: input.xc,
         spin_polarized: input.spin_polarized,
         pcc_open_core: input.pcc_open_core.clone(),
+        solver: input.solver,
+        kgrid: input.kgrid,
+        kgrid_method: input.kgrid_method,
         energy_cutoff_ry: input.energy_cutoff_ry,
         ngrid: input.ngrid,
         temperature: input.temperature,
@@ -147,7 +150,7 @@ pub fn run_scf<C: Comm>(
     out: &mut impl Write,
 ) -> Result<ScfResult, CliError> {
     let system = System::load(input, data)?;
-    let mut scf = ClusterScf::new(
+    let mut scf = Scf::new(
         &system.structure,
         &system.species,
         params(input, precision),
