@@ -40,10 +40,11 @@ pub struct ContractionBlock {
 
 /// A PAO file: all stored radial functions and the data of `pao-basis.md`, "Items read".
 ///
-/// Radial functions are `R(r)` itself (not `r R(r)`). `radial(l, zeta)` tables carry the cutoff
-/// radius, so they vanish for `r >= r_c`; below the first grid point `l = 0` tables return the
+/// Radial functions are `R(r)` itself (not `r R(r)`). `radial(l, zeta)` tables interpolate the
+/// file table on `[r_min, r_last]` without a hard cut at `r_c` (real-space grid evaluation applies
+/// the cutoff sphere `r < r_c` separately); below the first grid point `l = 0` tables return the
 /// first value and `l >= 1` tables return 0; above the last grid point everything is 0
-/// ("Values outside the grid").
+/// (`pao-basis.md`, "Values outside the grid").
 #[derive(Clone, Debug)]
 pub struct PaoFile {
     /// `AtomSpecies`: atomic number (fractional for virtual atoms).
@@ -127,12 +128,7 @@ impl PaoFile {
             check_grid(&xs, &name)?;
             let tables = cols
                 .into_iter()
-                .map(|c| {
-                    Ok(
-                        RadialTable::from_columns(&xs, &rs, c, InnerBehavior::pao(l))?
-                            .with_cutoff(cutoff_radius),
-                    )
-                })
+                .map(|c| RadialTable::from_columns(&xs, &rs, c, InnerBehavior::pao(l)))
                 .collect::<Result<Vec<_>, AtomDataError>>()?;
             radial.push(tables);
         }

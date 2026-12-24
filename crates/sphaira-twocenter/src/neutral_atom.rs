@@ -36,8 +36,28 @@ pub const DEFAULT_VNA_GL_POINTS: usize = 300;
 /// Default threshold below which `|c_{lζ}|` projector terms are discarded (`neutral-atom.md` §3.3, §8).
 pub const DEFAULT_VNA_C_THRESHOLD: f64 = 1e-15;
 
+/// Storage and pair-product precision of the neutral-atom projector overlaps
+/// `A^K_{Iα,p} = ⟨φ_{Iα} | β^K_p⟩` (`neutral-atom.md` §1.5 (v), §3.5).
+///
+/// The reference implementation stores these overlaps in single precision (`f32`) and multiplies
+/// `A^K_{Iα,p} * A^K_{Jβ,p}` in `f32` before multiplying by `1 / c_{K,p}` in `f64`. On larger
+/// molecules (e.g. benzene) the `f64` vs `f32` difference in `Una` exceeds `1e-7` Ha because
+/// `τ = 0` single-precision rounding shifts add coherently across equivalent bonds.
+///
+/// Per `neutral-atom.md` §1.5 `[Design]`, [`Self::F32`] is the default so fixtures agree within
+/// `1e-7` Ha. [`Self::F64`] keeps overlaps and contractions in full `f64` (via `tenferro-einsum`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum VnaOverlapPrecision {
+    /// Store projector overlaps in `f32` and evaluate `(A_ik * A_jk)` in `f32` before multiplying
+    /// by `1 / c` in `f64` (`neutral-atom.md` §1.5 (v), default).
+    #[default]
+    F32,
+    /// Keep projector overlaps and contractions in full `f64`.
+    F64,
+}
+
 /// Numerical parameters for the neutral-atom potential and its projector expansion
-/// (`neutral-atom.md` §3.4, §8).
+/// (`neutral-atom.md` §3.4, §8, §1.5 (v)).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct VnaParams {
     /// `scf.BufferL.VNA` (default 6): `L_max = max_l_basis + buffer_l`.
@@ -50,6 +70,8 @@ pub struct VnaParams {
     pub n_gl_k: usize,
     /// Discard threshold for `|c_{lζ}|` (default `1e-15`).
     pub c_threshold: f64,
+    /// Precision of stored projector overlaps and pair products (`neutral-atom.md` §1.5 (v)).
+    pub overlap_precision: VnaOverlapPrecision,
 }
 
 impl Default for VnaParams {
@@ -60,6 +82,7 @@ impl Default for VnaParams {
             n_gl_radial: DEFAULT_VNA_GL_POINTS,
             n_gl_k: DEFAULT_VNA_GL_POINTS,
             c_threshold: DEFAULT_VNA_C_THRESHOLD,
+            overlap_precision: VnaOverlapPrecision::F32,
         }
     }
 }
@@ -81,6 +104,8 @@ pub struct VnaSpeciesTable {
     pub channel_inv_c: Vec<f64>,
     /// Same-atom `P~^{ab}_L(k_q)` tables indexed by `(ia * n_shells + ib)` -> Vec of `(L, Vec<f64>)`.
     pub same_atom_p_k: Vec<Vec<(usize, Vec<f64>)>>,
+    /// Projector-overlap storage and product precision (`neutral-atom.md` §1.5 (v)).
+    pub overlap_precision: VnaOverlapPrecision,
 }
 
 impl VnaSpeciesTable {
@@ -161,6 +186,7 @@ impl VnaSpeciesTable {
                 projector_shells_k: Vec::new(),
                 channel_inv_c: Vec::new(),
                 same_atom_p_k,
+                overlap_precision: params.overlap_precision,
             });
         };
 
@@ -198,6 +224,7 @@ impl VnaSpeciesTable {
             projector_shells_k,
             channel_inv_c,
             same_atom_p_k,
+            overlap_precision: params.overlap_precision,
         })
     }
 }
@@ -515,7 +542,8 @@ pub fn compute_vna(
     }
 
     let mut vna = BlockMatrix::<f64>::zeros(graph, layout, partition, rank, n_spin)?;
-    let mut cache: HashMap<PairId, Vec<f64>> = HashMap::new();
+    let mut cache_f64: HashMap<PairId, Vec<f64>> = HashMap::new();
+    let mut cache_f32: HashMap<PairId, Vec<f32>> = HashMap::new();
     let mut batch = BatchedProjectorContractions::new();
     let spin0 = Spin::new(0);
     let zero_cell = Cell::new([0, 0, 0]);
@@ -552,36 +580,64 @@ pub fn compute_vna(
                     continue;
                 }
 
-                cache.entry(pair_ik).or_insert_with(|| {
-                    eval_pair_vna_overlap(
-                        structure,
-                        vna.graph(),
-                        pair_ik,
-                        species_vna,
-                        k_grid_gl,
-                        gaunt,
-                    )
-                });
-                cache.entry(pair_jk).or_insert_with(|| {
-                    eval_pair_vna_overlap(
-                        structure,
-                        vna.graph(),
-                        pair_jk,
-                        species_vna,
-                        k_grid_gl,
-                        gaunt,
-                    )
-                });
-
-                batch.push(
-                    local_idx,
-                    n_i,
-                    n_j,
-                    vna_k.channel_inv_c.len(),
-                    &cache[&pair_ik],
-                    &cache[&pair_jk],
-                    &vna_k.channel_inv_c,
-                );
+                match vna_k.overlap_precision {
+                    VnaOverlapPrecision::F32 => {
+                        for &pp in &[pair_ik, pair_jk] {
+                            cache_f32.entry(pp).or_insert_with(|| {
+                                eval_pair_vna_overlap(
+                                    structure,
+                                    vna.graph(),
+                                    pp,
+                                    species_vna,
+                                    k_grid_gl,
+                                    gaunt,
+                                )
+                                .into_iter()
+                                .map(|x| x as f32)
+                                .collect()
+                            });
+                        }
+                        let aik = &cache_f32[&pair_ik];
+                        let ajk = &cache_f32[&pair_jk];
+                        let dst = vna.local_block_mut(spin0, local_idx);
+                        // contraction-kernel-ok: mixed-precision `(f32 * f32) as f64 * f64`
+                        // projector contraction required by `neutral-atom.md` §1.5 (v) cannot be
+                        // represented as a homogeneous `f32` or `f64` `tenferro-einsum` GEMM.
+                        for (q, &w) in vna_k.channel_inv_c.iter().enumerate() {
+                            let col_i = &aik[q * n_i..(q + 1) * n_i];
+                            let col_j = &ajk[q * n_j..(q + 1) * n_j];
+                            for (j, &aj) in col_j.iter().enumerate() {
+                                let dst_col = &mut dst[j * n_i..(j + 1) * n_i];
+                                for (d, &ai) in dst_col.iter_mut().zip(col_i) {
+                                    *d += ((ai * aj) as f64) * w;
+                                }
+                            }
+                        }
+                    }
+                    VnaOverlapPrecision::F64 => {
+                        for &pp in &[pair_ik, pair_jk] {
+                            cache_f64.entry(pp).or_insert_with(|| {
+                                eval_pair_vna_overlap(
+                                    structure,
+                                    vna.graph(),
+                                    pp,
+                                    species_vna,
+                                    k_grid_gl,
+                                    gaunt,
+                                )
+                            });
+                        }
+                        batch.push(
+                            local_idx,
+                            n_i,
+                            n_j,
+                            vna_k.channel_inv_c.len(),
+                            &cache_f64[&pair_ik],
+                            &cache_f64[&pair_jk],
+                            &vna_k.channel_inv_c,
+                        );
+                    }
+                }
             }
         }
     }

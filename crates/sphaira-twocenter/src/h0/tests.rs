@@ -37,6 +37,7 @@ fn h0_identical_across_ranks_p1_2_3_5_and_bitwise_repeatable() {
         n_gl_radial: 120,
         n_gl_k: 120,
         c_threshold: 1e-15,
+        ..VnaParams::default()
     };
     let tables =
         Arc::new(TwoCenterTables::build_with_params(&species, bessel, vna_params).unwrap());

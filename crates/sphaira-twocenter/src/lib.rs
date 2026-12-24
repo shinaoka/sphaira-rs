@@ -23,8 +23,8 @@ pub use gaunt::{RealGauntEntry, RealGauntTable, damping_factor};
 pub use h0::{H0Matrices, TwoCenterTables, compute_h0};
 pub use neutral_atom::{
     AtomicElectrostatics, DEFAULT_VNA_C_THRESHOLD, DEFAULT_VNA_GL_POINTS, DEFAULT_VNA_N_RAD,
-    HARTREE_GL_POINTS, VnaParams, VnaSpeciesTable, atomic_hartree_at, compute_vna,
-    vna_projector_overlap_block, vna_same_atom_neighbor_add_into,
+    HARTREE_GL_POINTS, VnaOverlapPrecision, VnaParams, VnaSpeciesTable, atomic_hartree_at,
+    compute_vna, vna_projector_overlap_block, vna_same_atom_neighbor_add_into,
 };
 pub use nonlocal::{NonlocalSpeciesTable, compute_vnl, projector_overlap_block};
 pub use overlap_kinetic::{

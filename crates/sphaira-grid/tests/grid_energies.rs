@@ -640,6 +640,71 @@ fn fixture_ndia2_u_tot() {
     );
 }
 
+fn fixture_species(root: &Path, basis: &str, vps_name: &str) -> SpeciesData {
+    let data = root.join("DFT_DATA19");
+    let pao = format!("PAO/{}.pao", basis.split('-').next().unwrap());
+    SpeciesData::new(
+        BasisSpec::parse(basis, false).unwrap(),
+        PaoFile::read(data.join(pao)).unwrap(),
+        VpsFile::read(data.join(format!("VPS/{vps_name}.vps"))).unwrap(),
+    )
+    .unwrap()
+}
+
+#[test]
+fn fixture_h2o_u_tot() {
+    let Some(root) = fixtures_root() else {
+        eprintln!("skipping H2O Utot (sphaira-fixtures not present)");
+        return;
+    };
+    let o = fixture_species(&root, "O6.0-s1p1", "O_CA19");
+    let h = fixture_species(&root, "H6.0-s1p1", "H_CA19");
+    assert_fixture_u_tot(
+        "H2O",
+        &[o, h],
+        &[0, 1, 1],
+        150.0,
+        XcFunctional::LdaCaPz,
+        -17.334_876_933_494,
+    );
+}
+
+#[test]
+fn fixture_benzene_u_tot() {
+    let Some(root) = fixtures_root() else {
+        eprintln!("skipping Benzene Utot (sphaira-fixtures not present)");
+        return;
+    };
+    let c = fixture_species(&root, "C5.0-s1p1", "C_CA19");
+    let h = fixture_species(&root, "H5.0-s1", "H_CA19");
+    assert_fixture_u_tot(
+        "Benzene",
+        &[c, h],
+        &[0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1],
+        200.0,
+        XcFunctional::LdaCaPz,
+        -37.747_156_404_157,
+    );
+}
+
+#[test]
+fn fixture_gaas_u_tot() {
+    let Some(root) = fixtures_root() else {
+        eprintln!("skipping GaAs Utot (sphaira-fixtures not present)");
+        return;
+    };
+    let ga = fixture_species(&root, "Ga7.0-s2p2d1", "Ga_PBE19");
+    let as_sp = fixture_species(&root, "As7.0-s2p2d1", "As_PBE19");
+    assert_fixture_u_tot(
+        "GaAs",
+        &[ga, as_sp],
+        &[0, 1],
+        150.0,
+        XcFunctional::GgaPbe,
+        -182.929_103_483_038,
+    );
+}
+
 /// Fixed-input `Utot` test for H2 using only the public `data/DFT_DATA19` files, so public CI
 /// exercises the full total-energy assembly without requiring the private fixtures checkout.
 ///
