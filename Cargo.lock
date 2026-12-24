@@ -1138,7 +1138,12 @@ dependencies = [
 name = "sphaira-cli"
 version = "0.0.0"
 dependencies = [
+ "sphaira-atomdata",
+ "sphaira-comm",
+ "sphaira-grid",
  "sphaira-scf",
+ "sphaira-structure",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

@@ -1,0 +1,174 @@
+//! Builds the calculation from an [`Input`] and writes the text output.
+
+use std::io::Write;
+use std::path::Path;
+
+use sphaira_atomdata::{AtomDataError, SpeciesData};
+use sphaira_comm::{Comm, SpeciesId};
+use sphaira_grid::{GridError, GridSpec, OrbitalPrecision};
+use sphaira_scf::{ClusterScf, IterationRecord, ScfError, ScfParams, ScfResult};
+use sphaira_structure::{Structure, StructureError};
+use thiserror::Error;
+
+use crate::input::{Input, InputError};
+
+/// Errors of a command-line run.
+#[derive(Debug, Error)]
+pub enum CliError {
+    /// The input file is not valid.
+    #[error(transparent)]
+    Input(#[from] InputError),
+    /// A PAO or VPS file could not be read.
+    #[error("atomic data: {0}; check DATA.PATH or --data")]
+    AtomData(#[from] AtomDataError),
+    /// The structure is invalid.
+    #[error(transparent)]
+    Structure(#[from] StructureError),
+    /// The cluster box could not be built.
+    #[error(transparent)]
+    Grid(#[from] GridError),
+    /// The SCF failed.
+    #[error(transparent)]
+    Scf(#[from] ScfError),
+    /// A file operation failed.
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
+}
+
+/// Species tables and structure of one input.
+#[derive(Debug)]
+pub struct System {
+    /// Species data in input order.
+    pub species: Vec<SpeciesData>,
+    /// Atoms in input order.
+    pub structure: Structure,
+}
+
+impl System {
+    /// Reads `PAO/` and `VPS/` under `data` and builds the structure.
+    ///
+    /// # Errors
+    ///
+    /// [`CliError::AtomData`], [`CliError::Structure`] or, without unit vectors,
+    /// [`CliError::Grid`].
+    pub fn load(input: &Input, data: &Path) -> Result<Self, CliError> {
+        let species = input
+            .species
+            .iter()
+            .map(|s| {
+                SpeciesData::from_files(
+                    &s.basis,
+                    false,
+                    &data.join("PAO"),
+                    &data.join("VPS").join(format!("{}.vps", s.vps)),
+                )
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let positions = input.atoms.iter().map(|a| a.position).collect::<Vec<_>>();
+        let ids = input
+            .atoms
+            .iter()
+            .map(|a| SpeciesId::new(a.species))
+            .collect::<Vec<_>>();
+        let electrons = input.atoms.iter().map(|a| a.electrons).collect::<Vec<_>>();
+        let lattice = match input.lattice {
+            Some(l) => l,
+            None => {
+                let cutoffs: Vec<f64> = input
+                    .atoms
+                    .iter()
+                    .map(|a| species[a.species].cutoff_radius())
+                    .collect();
+                GridSpec::cluster_box(&positions, &cutoffs, input.energy_cutoff_ry)?.0
+            }
+        };
+        let structure = Structure::new(lattice, positions, ids, electrons)?;
+        Ok(Self { species, structure })
+    }
+}
+
+fn params(input: &Input, precision: OrbitalPrecision) -> ScfParams {
+    ScfParams {
+        xc: input.xc,
+        energy_cutoff_ry: input.energy_cutoff_ry,
+        ngrid: input.ngrid,
+        temperature: input.temperature,
+        charge: input.charge,
+        max_iterations: input.max_iterations,
+        criterion: input.criterion,
+        vna_projector: input.vna_projector,
+        orbital_precision: precision,
+        mixing: input.mixing,
+    }
+}
+
+fn write_record(out: &mut impl Write, r: &IterationRecord) -> std::io::Result<()> {
+    writeln!(
+        out,
+        "SCF={:4}  NormRD={:16.12}  Uele={:18.12}  mu={:18.12}  Utot={:18.12}",
+        r.iteration,
+        r.norm_rd,
+        r.energy.u_ele,
+        r.mu,
+        r.energy.total()
+    )
+}
+
+/// Runs the SCF of `input` with the data files under `data`, writing per-iteration lines and the
+/// energy decomposition to `out`. Collective; every rank writes to its own `out`.
+///
+/// # Errors
+///
+/// [`CliError`]. Not converging within `scf.maxIter` is reported in the result and the output.
+pub fn run_scf<C: Comm>(
+    input: &Input,
+    data: &Path,
+    precision: OrbitalPrecision,
+    comm: &C,
+    out: &mut impl Write,
+) -> Result<ScfResult, CliError> {
+    let system = System::load(input, data)?;
+    let mut scf = ClusterScf::new(
+        &system.structure,
+        &system.species,
+        params(input, precision),
+        comm,
+    )?;
+    let [n1, n2, n3] = scf.grid_divisions();
+    writeln!(
+        out,
+        "Grid: {n1} {n2} {n3}   N_electrons: {}",
+        scf.n_electrons()
+    )?;
+    let mut written = Ok(());
+    let result = scf.run(comm, |record| {
+        if written.is_ok() {
+            written = write_record(out, record);
+        }
+    })?;
+    written?;
+    if let Some(last) = result.history.last() {
+        writeln!(
+            out,
+            "\n{} after {} iterations",
+            if result.converged {
+                "Converged"
+            } else {
+                "NOT converged"
+            },
+            last.iteration
+        )?;
+        writeln!(out, "Total energy (Hartree)")?;
+        for (label, value) in last.energy.labeled() {
+            writeln!(out, "  {label:<7}{value:20.12}")?;
+        }
+        writeln!(
+            out,
+            "  Harris-type Utot {:20.12}  (difference {:+.3e})",
+            last.energy.harris_total(),
+            last.energy.harris_total() - last.energy.total()
+        )?;
+        writeln!(out, "Chemical potential (Hartree) {:18.12}", last.mu)?;
+    }
+    Ok(result)
+}

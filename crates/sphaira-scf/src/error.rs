@@ -1,7 +1,9 @@
 //! Typed errors of `sphaira-scf`.
 
 use sphaira_blocks::BlocksError;
+use sphaira_grid::GridError;
 use sphaira_structure::StructureError;
+use sphaira_twocenter::TwoCenterError;
 use thiserror::Error;
 
 /// Errors of the eigenvalue stage.
@@ -50,6 +52,12 @@ pub enum ScfError {
         /// Iterations performed.
         iterations: usize,
     },
+    /// A grid stage failed.
+    #[error("grid stage failed: {0}")]
+    Grid(#[from] GridError),
+    /// A two-center stage failed.
+    #[error("two-center stage failed: {0}")]
+    TwoCenter(#[from] TwoCenterError),
     /// Another rank of the communicator failed in the same collective stage.
     #[error("another rank failed in this stage; see its error")]
     RemoteFailure,

@@ -12,4 +12,9 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+sphaira-comm.workspace = true
+sphaira-atomdata.workspace = true
+sphaira-structure.workspace = true
+sphaira-grid.workspace = true
 sphaira-scf.workspace = true
+thiserror.workspace = true
