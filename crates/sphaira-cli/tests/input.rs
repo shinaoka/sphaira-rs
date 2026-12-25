@@ -1,7 +1,7 @@
 //! The input reader on fixed texts.
 
 use sphaira_cli::{BOHR_IN_ANGSTROM, Input, InputError};
-use sphaira_grid::XcFunctional;
+use sphaira_grid::{PccOpenCore, XcFunctional};
 use sphaira_scf::{MixingMethod, SolverPath};
 use sphaira_structure::KGridMethod;
 
@@ -148,16 +148,70 @@ fn keywords_outside_the_scope_are_errors() {
         })
     );
     for bad in [
-        "scf.SpinPolarization on",
+        "scf.SpinPolarization nc",
         "scf.Hubbard.U on",
         "scf.SpinOrbit.Coupling on",
         "scf.partialCoreCorrection off",
         "scf.restart on",
         "scf.Kgrid 2 2 2",
         "scf.Mixing.EveryPulay 0",
+        "scf.Kerker.factor -1.0",
         "scf.Kerker.factor 0.0",
         "scf.Generation.Kpoint MP",
     ] {
         assert!(matches!(with(bad), Err(InputError::Value { .. })), "{bad}");
     }
+}
+
+#[test]
+fn reads_collinear_spin_rmm_diisk_and_pcc_opencore() {
+    let deck = "
+System.Name MnO
+Species.Number 2
+<Definition.of.Atomic.Species
+  Mn Mn8.0-s2p2d2 Mn_PBE19
+  O  O5.0-s2p2d1  O_PBE19
+Definition.of.Atomic.Species>
+Atoms.Number 2
+Atoms.SpeciesAndCoordinates.Unit Ang
+<Atoms.SpeciesAndCoordinates
+  1 Mn 0.0 0.0 0.0 9.0 6.0
+  2 O  1.7 0.0 0.0 3.0 3.0
+Atoms.SpeciesAndCoordinates>
+scf.XcType GGA-PBE
+scf.SpinPolarization on
+scf.Hubbard.U off
+scf.SpinOrbit.Coupling off
+scf.EigenvalueSolver cluster
+scf.Mixing.Type rmm-diisk
+scf.Kerker.factor 1.5
+scf.Mixing.EveryPulay 2
+<scf.pcc.opencore
+  Mn +1
+  O   0
+scf.pcc.opencore>
+";
+    let input = Input::parse(deck).unwrap();
+    assert!(input.spin_polarized);
+    assert_eq!(
+        input.pcc_open_core,
+        vec![PccOpenCore::Up, PccOpenCore::Balanced]
+    );
+    assert_eq!(input.mixing.method, MixingMethod::RmmDiisk);
+    assert_eq!(input.mixing.kerker_factor, Some(1.5));
+    assert_eq!(input.mixing.every_pulay, 2);
+
+    // LDA + SpinPolarization on is rejected (`grid-poisson-xc.md` §4.1).
+    let lda_spin = deck.replace("GGA-PBE", "LDA");
+    assert!(matches!(
+        Input::parse(&lda_spin),
+        Err(InputError::Value { .. })
+    ));
+
+    // Open-core (+1/-1) with SpinPolarization off is rejected.
+    let oc_off = deck.replace("scf.SpinPolarization on", "scf.SpinPolarization off");
+    assert!(matches!(
+        Input::parse(&oc_off),
+        Err(InputError::Value { .. })
+    ));
 }

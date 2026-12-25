@@ -1,0 +1,340 @@
+//! Collinear spin-polarized SCF invariants on public data (`shinaoka/sphaira-rs#8`):
+//!
+//! 1. Non-magnetic equivalence: a closed-shell system (`H2`) run with `spin_polarized = true`
+//!    reproduces the `spin_polarized = false` solution for `LSDA-CA`, `LSDA-PW` and `GGA-PBE`,
+//!    with both `RMM-DIIS` and `RMM-DIISK`.
+//! 2. Spin-flip symmetry: swapping the initial `[up, down]` electron counts gives the mirrored
+//!    solution with identical total energy, swapped `Uxc0`/`Uxc1`, swapped per-atom spin
+//!    populations and negated total spin moment, identical across rank counts (`SimComm`).
+//! 3. `scf.pcc.opencore`: on an atom with partial core density (`C_PBE19`), `Up` and `Down`
+//!    satisfy spin-flip symmetry and differ from `Balanced`.
+//! 4. `spin_polarized` on the `Band` path is an input error.
+
+use std::path::Path;
+
+use sphaira_atomdata::SpeciesData;
+use sphaira_comm::{Comm, SelfComm, SimComm, SpeciesId};
+use sphaira_grid::{OrbitalPrecision, PccOpenCore, XcFunctional};
+use sphaira_scf::{
+    ClusterScf, IterationRecord, MixingMethod, MixingParams, ScfError, ScfParams, SolverPath,
+};
+use sphaira_structure::{KGridMethod, Structure};
+
+fn data_dir() -> std::path::PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/DFT_DATA19")
+}
+
+fn h_species() -> SpeciesData {
+    let data = data_dir();
+    SpeciesData::from_files(
+        "H5.0-s1",
+        false,
+        &data.join("PAO"),
+        &data.join("VPS/H_PBE19.vps"),
+    )
+    .unwrap()
+}
+
+fn c_species() -> SpeciesData {
+    let data = data_dir();
+    SpeciesData::from_files(
+        "C5.0-s1p1",
+        false,
+        &data.join("PAO"),
+        &data.join("VPS/C_PBE19.vps"),
+    )
+    .unwrap()
+}
+
+fn run_one<C: Comm>(
+    structure: &Structure,
+    species: &[SpeciesData],
+    params: ScfParams,
+    comm: &C,
+) -> (bool, IterationRecord) {
+    let mut scf = ClusterScf::new(structure, species, params, comm).unwrap();
+    let result = scf.run(comm, |_| {}).unwrap();
+    (result.converged, result.history.last().unwrap().clone())
+}
+
+#[test]
+fn non_magnetic_h2_spin_on_reproduces_spin_off() {
+    let species = [h_species()];
+    let structure = Structure::new(
+        [[12.0, 0.0, 0.0], [0.0, 12.0, 0.0], [0.0, 0.0, 12.0]],
+        vec![[0.0; 3], [1.4, 0.0, 0.0]],
+        vec![SpeciesId::new(0); 2],
+        vec![[0.5, 0.5]; 2],
+    )
+    .unwrap();
+
+    for &(xc, method) in &[
+        (XcFunctional::GgaPbe, MixingMethod::RmmDiis),
+        (XcFunctional::GgaPbe, MixingMethod::RmmDiisk),
+        (XcFunctional::LsdaCaPz, MixingMethod::RmmDiis),
+        (XcFunctional::LsdaPw92, MixingMethod::RmmDiis),
+    ] {
+        let base = ScfParams {
+            solver: SolverPath::Cluster,
+            kgrid: [1, 1, 1],
+            kgrid_method: KGridMethod::GCenter,
+            xc,
+            spin_polarized: false,
+            pcc_open_core: Vec::new(),
+            energy_cutoff_ry: 40.0,
+            ngrid: None,
+            temperature: 300.0,
+            charge: 0.0,
+            max_iterations: 40,
+            criterion: 1e-10,
+            vna_projector: true,
+            orbital_precision: OrbitalPrecision::F64,
+            mixing: MixingParams {
+                method,
+                start_pulay: 5,
+                history: 10,
+                ..MixingParams::default()
+            },
+        };
+        let mut spin_on = base.clone();
+        spin_on.spin_polarized = true;
+
+        let (conv_off, rec_off) = run_one(&structure, &species, base, &SelfComm);
+        let (conv_on, rec_on) = run_one(&structure, &species, spin_on, &SelfComm);
+        assert!(conv_off, "{xc:?}/{method:?} spin off did not converge");
+        assert!(conv_on, "{xc:?}/{method:?} spin on did not converge");
+
+        for ((label, off), (_, on)) in rec_off
+            .energy
+            .labeled()
+            .iter()
+            .zip(rec_on.energy.labeled().iter())
+        {
+            assert!(
+                (off - on).abs() < 1e-10,
+                "{xc:?}/{method:?} {label}: spin_off={off:.12} spin_on={on:.12} diff={:+.3e}",
+                on - off
+            );
+        }
+        assert!(
+            (rec_on.energy.total() - rec_on.energy.harris_total()).abs() < 1e-9,
+            "{xc:?}/{method:?}: Harris-Utot mismatch"
+        );
+        assert!(
+            rec_on.total_spin_moment.abs() < 1e-12,
+            "{xc:?}/{method:?}: M = {}",
+            rec_on.total_spin_moment
+        );
+        for &[up, dn] in &rec_on.spin_populations {
+            assert!((up - 0.5).abs() < 1e-9 && (dn - 0.5).abs() < 1e-9);
+        }
+    }
+}
+
+#[test]
+fn spin_flip_symmetry_hydrogen_atom_and_distributed_consistency() {
+    let species = [h_species()];
+    let make_structure = |init: [f64; 2]| {
+        Structure::new(
+            [[10.0, 0.0, 0.0], [0.0, 10.0, 0.0], [0.0, 0.0, 10.0]],
+            vec![[0.0; 3]],
+            vec![SpeciesId::new(0)],
+            vec![init],
+        )
+        .unwrap()
+    };
+    let s_up = make_structure([1.0, 0.0]);
+    let s_dn = make_structure([0.0, 1.0]);
+
+    // Use LSDA-CA here because its `ζ` clamp (`|ζ| > 1 -> ±(1 - 1e-15)`) is spin-flip symmetric
+    // even at full polarization (`|ζ| = 1` on a 1-electron H atom), whereas `grid-poisson-xc.md`
+    // §4.3 specifies an asymmetric `ζ > 0.99 -> 0.99` vs `ζ < -1 -> -0.99` clamp for `LSDA-PW`
+    // and `GGA-PBE`.
+    let params = ScfParams {
+        solver: SolverPath::Cluster,
+        kgrid: [1, 1, 1],
+        kgrid_method: KGridMethod::GCenter,
+        xc: XcFunctional::LsdaCaPz,
+        spin_polarized: true,
+        pcc_open_core: Vec::new(),
+        energy_cutoff_ry: 40.0,
+        ngrid: None,
+        temperature: 300.0,
+        charge: 0.0,
+        max_iterations: 40,
+        criterion: 1e-10,
+        vna_projector: true,
+        orbital_precision: OrbitalPrecision::F64,
+        mixing: MixingParams {
+            method: MixingMethod::RmmDiisk,
+            start_pulay: 4,
+            history: 10,
+            ..MixingParams::default()
+        },
+    };
+
+    let (conv_u, rec_u) = run_one(&s_up, &species, params.clone(), &SelfComm);
+    let (conv_d, rec_d) = run_one(&s_dn, &species, params.clone(), &SelfComm);
+    assert!(conv_u && conv_d);
+
+    // One electron in one s orbital => |M| = 1 muB.
+    assert!(
+        (rec_u.total_spin_moment - 1.0).abs() < 1e-6,
+        "M_up = {}",
+        rec_u.total_spin_moment
+    );
+    assert!(
+        (rec_u.total_spin_moment + rec_d.total_spin_moment).abs() < 1e-12,
+        "spin-flip M: {} vs {}",
+        rec_u.total_spin_moment,
+        rec_d.total_spin_moment
+    );
+    assert!(
+        (rec_u.energy.total() - rec_d.energy.total()).abs() < 1e-12,
+        "Utot diff = {:+.3e} (u={:.15} d={:.15}), iter u={} d={}, Uxc u=({:.12},{:.12}) d=({:.12},{:.12}), Uele diff={:+.3e}",
+        rec_u.energy.total() - rec_d.energy.total(),
+        rec_u.energy.total(),
+        rec_d.energy.total(),
+        rec_u.iteration,
+        rec_d.iteration,
+        rec_u.energy.u_xc0,
+        rec_u.energy.u_xc1,
+        rec_d.energy.u_xc0,
+        rec_d.energy.u_xc1,
+        rec_u.energy.u_ele - rec_d.energy.u_ele,
+    );
+    assert!((rec_u.energy.u_ele - rec_d.energy.u_ele).abs() < 1e-12);
+    assert!((rec_u.energy.u_xc0 - rec_d.energy.u_xc1).abs() < 1e-12);
+    assert!((rec_u.energy.u_xc1 - rec_d.energy.u_xc0).abs() < 1e-12);
+    assert!(
+        (rec_u.energy.u_xc0 - rec_u.energy.u_xc1).abs() > 1e-2,
+        "spin-polarized H atom must have distinct Uxc0 and Uxc1"
+    );
+    assert!((rec_u.spin_populations[0][0] - rec_d.spin_populations[0][1]).abs() < 1e-12);
+    assert!((rec_u.spin_populations[0][1] - rec_d.spin_populations[0][0]).abs() < 1e-12);
+    assert!((rec_u.energy.total() - rec_u.energy.harris_total()).abs() < 1e-9);
+
+    // Bitwise repeatability on 1 rank and agreement across rank counts (including empty ranks).
+    let (_, rec_u_repeat) = run_one(&s_up, &species, params.clone(), &SelfComm);
+    assert_eq!(rec_u.energy, rec_u_repeat.energy);
+    for p in [2, 3] {
+        for (conv, rec) in SimComm::run(p, |comm| run_one(&s_up, &species, params.clone(), comm)) {
+            assert!(conv, "P = {p}");
+            assert!(
+                (rec.energy.total() - rec_u.energy.total()).abs() < 1e-11,
+                "P = {p}"
+            );
+            assert!(
+                (rec.total_spin_moment - rec_u.total_spin_moment).abs() < 1e-11,
+                "P = {p}"
+            );
+        }
+    }
+}
+
+#[test]
+fn pcc_open_core_spin_flip_symmetry_and_distinct_from_balanced() {
+    let species = [c_species()];
+    assert!(
+        species[0].vps().pcc_density.is_some(),
+        "C_PBE19 must carry a partial core density"
+    );
+    let make_structure = |init: [f64; 2]| {
+        Structure::new(
+            [[10.0, 0.0, 0.0], [0.0, 10.0, 0.0], [0.0, 0.0, 10.0]],
+            vec![[0.0; 3]],
+            vec![SpeciesId::new(0)],
+            vec![init],
+        )
+        .unwrap()
+    };
+    let make_params = |oc: PccOpenCore| ScfParams {
+        solver: SolverPath::Cluster,
+        kgrid: [1, 1, 1],
+        kgrid_method: KGridMethod::GCenter,
+        xc: XcFunctional::LsdaCaPz,
+        spin_polarized: true,
+        pcc_open_core: vec![oc],
+        energy_cutoff_ry: 40.0,
+        ngrid: None,
+        temperature: 1000.0,
+        charge: 0.0,
+        max_iterations: 40,
+        criterion: 1e-9,
+        vna_projector: true,
+        orbital_precision: OrbitalPrecision::F64,
+        mixing: MixingParams {
+            method: MixingMethod::RmmDiis,
+            start_pulay: 5,
+            history: 10,
+            ..MixingParams::default()
+        },
+    };
+
+    let (conv_up, rec_up) = run_one(
+        &make_structure([3.0, 1.0]),
+        &species,
+        make_params(PccOpenCore::Up),
+        &SelfComm,
+    );
+    let (conv_dn, rec_dn) = run_one(
+        &make_structure([1.0, 3.0]),
+        &species,
+        make_params(PccOpenCore::Down),
+        &SelfComm,
+    );
+    let (conv_bal, rec_bal) = run_one(
+        &make_structure([3.0, 1.0]),
+        &species,
+        make_params(PccOpenCore::Balanced),
+        &SelfComm,
+    );
+    assert!(conv_up && conv_dn && conv_bal);
+
+    // Swapping both initial spins and open-core sign yields the mirrored solution.
+    assert!((rec_up.energy.total() - rec_dn.energy.total()).abs() < 1e-10);
+    assert!((rec_up.energy.u_xc0 - rec_dn.energy.u_xc1).abs() < 1e-10);
+    assert!((rec_up.energy.u_xc1 - rec_dn.energy.u_xc0).abs() < 1e-10);
+    assert!((rec_up.total_spin_moment + rec_dn.total_spin_moment).abs() < 1e-10);
+    // Open-core PCC genuinely changes the spin-polarized XC energy relative to balanced PCC.
+    assert!(
+        (rec_up.energy.total() - rec_bal.energy.total()).abs() > 1e-4,
+        "opencore Up ({:.8}) should differ from Balanced ({:.8})",
+        rec_up.energy.total(),
+        rec_bal.energy.total()
+    );
+}
+
+#[test]
+fn band_path_rejects_spin_polarization() {
+    let species = [h_species()];
+    let structure = Structure::new(
+        [[12.0, 0.0, 0.0], [0.0, 12.0, 0.0], [0.0, 0.0, 12.0]],
+        vec![[0.0; 3]],
+        vec![SpeciesId::new(0)],
+        vec![[1.0, 0.0]],
+    )
+    .unwrap();
+    let params = ScfParams {
+        solver: SolverPath::Band,
+        kgrid: [2, 1, 1],
+        kgrid_method: KGridMethod::GCenter,
+        xc: XcFunctional::GgaPbe,
+        spin_polarized: true,
+        pcc_open_core: Vec::new(),
+        energy_cutoff_ry: 40.0,
+        ngrid: None,
+        temperature: 300.0,
+        charge: 0.0,
+        max_iterations: 1,
+        criterion: 1e-10,
+        vna_projector: true,
+        orbital_precision: OrbitalPrecision::F64,
+        mixing: MixingParams::default(),
+    };
+    let error = ClusterScf::new(&structure, &species, params, &SelfComm).unwrap_err();
+    assert!(
+        matches!(&error, ScfError::Input { detail } if detail.contains("Cluster")),
+        "{error:?}"
+    );
+}

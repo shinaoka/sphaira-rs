@@ -9,8 +9,8 @@ sphaira-rs is **not** OpenMX and not an official successor of OpenMX. It is impl
 
 ## Status
 
-Early development. Non-spin-polarized `Cluster` and `Band` SCF runs from an input file. The plan is
-tracked in the issues (`#1`). What exists:
+Early development. Collinear `Cluster` and non-spin-polarized `Band` SCF run from an input file; the remaining disagreement
+at the target accuracy is the `Uele` term of the collinear-spin HMn fixture (sphaira-rs#8). The plan is tracked in the issues (`#1`). What exists:
 
 - `sphaira-comm`: the `Comm` trait with `SelfComm`, `SimComm` (ranks as threads) and `MpiComm` (feature `mpi`).
 - `sphaira-atomdata`: PAO and VPS readers, radial tables, spherical Bessel transforms, real spherical harmonics.
@@ -20,7 +20,7 @@ tracked in the issues (`#1`). What exists:
 - `sphaira-grid`: grid specification, partition, fields, atom spheres, communication plans and constant fields.
 - `sphaira-scf`: Bloch sums, eigenproblem (real `Cluster` and complex `Band`), occupations, density matrix,
   `Simple`, `RMM-DIIS`, `Kerker` and `RMM-DIISK` mixing, total energy and the `Scf` driver.
-- `sphaira-cli`: reads an input file and runs one single-point `Cluster` or `Band` SCF.
+- `sphaira-cli`: reads an input file and runs one single-point `Cluster` or `Band` SCF and reports spin moments for spin-polarized runs.
 
 ```
 cargo run --release -p sphaira-cli -- input.dat --data data/DFT_DATA19
@@ -43,8 +43,22 @@ SPHAIRA_REQUIRE_FIXTURES=1 cargo test -p sphaira-twocenter --test m0_fixtures --
 
 with `SPHAIRA_FIXTURES_DIR` set to the fixture directory.
 
-The grid energies of the same systems are compared by
-`cargo test -p sphaira-grid --test grid_energies -- --nocapture`. `UH1` and `Uxc` of all three agree at `1e-7` Ha.
+The grid energies `UH1`, `Uxc0` and `Uxc1`, and the full fixed-density `Utot` with each of its terms, are compared by
+`cargo test -p sphaira-grid --test grid_energies -- --nocapture` for the reference's own density matrix, including the
+two spin channels of Cr2, Mol_MnO and HMn. All agree within `1e-7` Ha.
+
+The collinear spin-polarized Cluster SCF fixtures of
+[sphaira-rs#8](https://github.com/shinaoka/sphaira-rs/issues/8) meet the `1e-7` Ha gate on `Utot` with
+`--orbital-precision f32`: `+1.7e-8` Ha (Cr2), `-2.1e-9` Ha (Mol_MnO) and `-1.6e-9` Ha (HMn), with the reference's
+iteration counts and spin moments (`0`, `5` and `4` μB). Every other energy term agrees within the gate as well, except
+the band energy `Uele` of HMn (`+1.09e-7` Ha), which is not part of `Utot`. In double precision `Utot` also meets the
+gate, but `Uele` differs by up to `1.0e-6` Ha (Cr2).
+
+The criterion of sphaira-rs#8 is these three total energies, in single-precision grid orbitals, within the unchanged
+`1e-7` Ha gate. Two differences are outside its scope and have follow-up issues: `Uele` of HMn
+([substrate#10](https://github.com/shinaoka/ab-initio-common-rust-substrate/issues/10)), and the asymmetric `ζ` clamp of `LSDA-PW` and `GGA-PBE`
+([substrate#11](https://github.com/shinaoka/ab-initio-common-rust-substrate/issues/11)), which breaks spin-flip symmetry for fully polarized densities:
+exchanging up and down changes `Utot` of an H atom by `6.4e-4` Ha (`LSDA-PW`) and `1.5e-4` Ha (`GGA-PBE`).
 
 First goal: a self-consistent field (SCF) calculation (Cluster and Band, non-spin-polarized and collinear spin,
 LDA and GGA-PBE) whose total energy agrees with the reference implementation on small systems.
