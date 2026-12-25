@@ -137,6 +137,31 @@ fn cubic_in_r_reproduces_a_quadratic_including_the_first_interval() {
 }
 
 #[test]
+fn even_quadratic_join_is_c1_at_r_min() {
+    // First-interval extrapolation of the spline need not pass through `values[0]`
+    // (`neutral-atom.md` §1.5 (iii)); the even quadratic must join it in value and slope.
+    let grid = LogGrid::new(0.0, 2.0f64.ln(), 4).unwrap();
+    let table =
+        RadialTable::new(grid, vec![1.0, 0.0, 0.0, 0.0], InnerBehavior::EvenQuadratic).unwrap();
+    let r_min = grid.r_min();
+    let (v_min, d_min) = table.eval_with_derivative(r_min);
+    let r_left = r_min * (1.0 - 1e-13);
+    let (v_left, d_left) = table.eval_with_derivative(r_left);
+    assert!(
+        (v_min - v_left).abs() < 1e-12,
+        "value jump at r_min: eval={v_min}, left={v_left}"
+    );
+    assert!(
+        (d_min - d_left).abs() < 1e-12,
+        "slope jump at r_min: eval={d_min}, left={d_left}"
+    );
+    assert!(
+        (v_min - table.values()[0]).abs() > 1e-6,
+        "case must not pass through values[0]"
+    );
+}
+
+#[test]
 fn cubic_in_ln_r_uses_central_differences_in_x() {
     // `neutral-atom.md` §1.5 (i): linear in `x = ln r` is exact everywhere (the one-sided end
     // slopes included); a quadratic in `x` has exact central slopes, so it is exact inside.
