@@ -5,7 +5,7 @@
 //! §3, §4).
 //!
 //! The private fixtures (`H2`, `Methane`, `Ndia2`) run locally when `SPHAIRA_FIXTURES_DIR` is set
-//! (or `../../../sphaira-fixtures` exists) and skip in public CI (unless
+//! and skip in public CI (unless
 //! `SPHAIRA_REQUIRE_FIXTURES=1` is set). `fixed_input_h2_u_tot` uses only the public `DFT_DATA19`
 //! files and runs everywhere, including public CI.
 

@@ -13,9 +13,11 @@ pub fn data_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/DFT_DATA19")
 }
 
+#[path = "../../../../tests/support/fixtures.rs"]
+mod fixture_support;
+
 pub fn fixtures_root() -> Option<PathBuf> {
-    if let Ok(env_dir) = std::env::var("SPHAIRA_FIXTURES_DIR") {
-        let p = PathBuf::from(env_dir);
+    if let Some(p) = fixture_support::fixtures_root().filter(|p| p.to_str().is_some()) {
         assert!(
             p.exists(),
             "SPHAIRA_FIXTURES_DIR={} does not exist",
@@ -23,15 +25,11 @@ pub fn fixtures_root() -> Option<PathBuf> {
         );
         return Some(p);
     }
-    let sibling = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../sphaira-fixtures");
-    if sibling.exists() {
-        return Some(sibling);
-    }
     assert!(
         std::env::var("SPHAIRA_REQUIRE_FIXTURES").as_deref() != Ok("1"),
-        "SPHAIRA_REQUIRE_FIXTURES=1 but {} does not exist; set SPHAIRA_FIXTURES_DIR to the fixture directory",
-        sibling.display()
+        "SPHAIRA_REQUIRE_FIXTURES=1; set SPHAIRA_FIXTURES_DIR to the fixture directory"
     );
+    eprintln!("SKIPPED grid fixture comparison: set SPHAIRA_FIXTURES_DIR");
     None
 }
 
