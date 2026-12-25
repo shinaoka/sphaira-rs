@@ -32,20 +32,31 @@ with the reference's storage convention, grid orbital values in single precision
 H2, methane, water, benzene, diamond (Ndia2), Graphite4 and GaAs meet it on one rank, and every energy term agrees
 within `1e-7` Ha as well. In double precision the same holds except for GaAs (`Utot` `-3.5e-7` Ha), because the
 reference stores the orbital values in single precision. Methane converges in 13 iterations instead of 14.
-The comparisons need the private fixtures: `cargo test -p sphaira-cli --test fixtures --profile ci -- --ignored`.
+The comparisons need the private fixtures:
+
+```
+SPHAIRA_FIXTURES_DIR=/path/to/fixtures SPHAIRA_REQUIRE_FIXTURES=1 cargo test -p sphaira-cli --test fixtures --profile ci -- --ignored
+```
 
 The fixture tests of `sphaira-twocenter` compare H2, methane and diamond (Ndia2) with the reference output at `1e-7`
-Ha. The fixtures repository is private, so public CI skips them; run them with
+Ha:
 
 ```
-SPHAIRA_REQUIRE_FIXTURES=1 cargo test -p sphaira-twocenter --test m0_fixtures -- --nocapture
+SPHAIRA_FIXTURES_DIR=/path/to/fixtures SPHAIRA_REQUIRE_FIXTURES=1 cargo test -p sphaira-twocenter --test m0_fixtures -- --nocapture
 ```
 
-with `SPHAIRA_FIXTURES_DIR` set to the fixture directory.
+The grid energies `UH1`, `Uxc0` and `Uxc1`, and the full fixed-density `Utot` with each of its terms, are compared for
+the reference's own density matrix, including the two spin channels of Cr2, Mol_MnO and HMn (all agree within `1e-7`
+Ha):
 
-The grid energies `UH1`, `Uxc0` and `Uxc1`, and the full fixed-density `Utot` with each of its terms, are compared by
-`cargo test -p sphaira-grid --test grid_energies -- --nocapture` for the reference's own density matrix, including the
-two spin channels of Cr2, Mol_MnO and HMn. All agree within `1e-7` Ha.
+```
+SPHAIRA_FIXTURES_DIR=/path/to/fixtures SPHAIRA_REQUIRE_FIXTURES=1 cargo test -p sphaira-grid --test grid_energies -- --nocapture
+```
+
+The fixtures repository is private. For all fixture tests, `SPHAIRA_FIXTURES_DIR` names the local fixture directory:
+when it is unset, the tests print a skip message and pass without comparing anything (so public CI skips them); when it
+is set to a path that is not a directory, the tests panic. Setting `SPHAIRA_REQUIRE_FIXTURES=1` makes them panic
+instead of skipping when `SPHAIRA_FIXTURES_DIR` is unset.
 
 The collinear spin-polarized Cluster SCF fixtures of
 [sphaira-rs#8](https://github.com/shinaoka/sphaira-rs/issues/8) meet the `1e-7` Ha gate on `Utot` with
