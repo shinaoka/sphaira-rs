@@ -37,6 +37,8 @@ fn periodic_system() -> (Vec<SpeciesData>, Structure) {
 
 fn band_params(method: MixingMethod, kgrid: [usize; 3], kgrid_method: KGridMethod) -> ScfParams {
     ScfParams {
+        spin_polarized: false,
+        pcc_open_core: Vec::new(),
         xc: XcFunctional::GgaPbe,
         solver: SolverPath::Band,
         kgrid,
@@ -89,7 +91,8 @@ fn band_scf_independent_of_k_partition_and_rank_count() {
     let (species, structure) = periodic_system();
     // 2x2x2 Regular mesh has 4 reduced k points (0 TRIM, 4 pairs of weight 2).
     let params = band_params(MixingMethod::RmmDiisk, [2, 2, 2], KGridMethod::Regular);
-    let (converged, reference, ref_norms) = run_with(&species, &structure, params, None, &SelfComm);
+    let (converged, reference, ref_norms) =
+        run_with(&species, &structure, params.clone(), None, &SelfComm);
     assert!(converged);
     let last = reference.last().unwrap();
     assert!(
@@ -100,16 +103,16 @@ fn band_scf_independent_of_k_partition_and_rank_count() {
 
     // Repeated run on the same rank count is bitwise identical.
     assert_eq!(
-        run_with(&species, &structure, params, None, &SelfComm).1,
+        run_with(&species, &structure, params.clone(), None, &SelfComm).1,
         reference,
         "repeated runs must be bitwise identical"
     );
 
     // Same results across rank counts P = 2, 3, 5 (P = 3 > n_atoms = 2; P = 5 > n_k = 4).
     for p in [2, 3, 5] {
-        for (conv, hist, norms) in
-            SimComm::run(p, |comm| run_with(&species, &structure, params, None, comm))
-        {
+        for (conv, hist, norms) in SimComm::run(p, |comm| {
+            run_with(&species, &structure, params.clone(), None, comm)
+        }) {
             assert!(conv, "P = {p}");
             assert_eq!(hist.len(), reference.len(), "P = {p}");
             for (idx, (a, b)) in hist.iter().zip(&reference).enumerate() {
@@ -162,7 +165,13 @@ fn band_scf_independent_of_k_partition_and_rank_count() {
     ];
     for owners in partitions {
         for (conv, hist, norms) in SimComm::run(3, |comm| {
-            run_with(&species, &structure, params, Some(owners.clone()), comm)
+            run_with(
+                &species,
+                &structure,
+                params.clone(),
+                Some(owners.clone()),
+                comm,
+            )
         }) {
             assert!(conv, "owners = {owners:?}");
             assert_eq!(hist.len(), reference.len(), "owners = {owners:?}");
@@ -260,7 +269,7 @@ fn kerker_rmm_diisk_and_rmm_diis_converge_to_the_same_band_total_energy() {
 fn band_with_1_1_1_kgrid_switches_to_cluster_real_path() {
     let (species, structure) = periodic_system();
     let band_gamma = band_params(MixingMethod::RmmDiisk, [1, 1, 1], KGridMethod::GCenter);
-    let mut cluster_params = band_gamma;
+    let mut cluster_params = band_gamma.clone();
     cluster_params.solver = SolverPath::Cluster;
 
     let mut scf_band = Scf::new(&structure, &species, band_gamma, &SelfComm).unwrap();

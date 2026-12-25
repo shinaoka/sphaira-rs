@@ -6,7 +6,7 @@
 //! output. The energy-weighted density matrix is not in the fixtures and is only checked by its
 //! sum rule. These tests are ignored by default. Set `SPHAIRA_FIXTURES_DIR` and run
 //! `cargo test -p sphaira-scf --test m4_fixtures -- --ignored --nocapture`.
-//! The tests skip if the variable is unset.
+//! The tests skip if the variable is unset, unless `SPHAIRA_REQUIRE_FIXTURES=1` is set.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -195,16 +195,7 @@ fn read_out(path: &Path) -> Reference {
 mod fixture_support;
 
 fn fixtures_root() -> Option<PathBuf> {
-    let Some(root) = fixture_support::fixtures_root() else {
-        eprintln!("SKIPPED M4 fixture comparison: set SPHAIRA_FIXTURES_DIR");
-        return None;
-    };
-    assert!(
-        root.is_dir(),
-        "private fixtures not found at {}; nothing can be compared",
-        root.display()
-    );
-    Some(root)
+    fixture_support::fixtures_root("M4 fixture comparison")
 }
 
 fn fixture_dir(root: &Path, name: &str) -> PathBuf {

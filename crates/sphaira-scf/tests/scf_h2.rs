@@ -28,6 +28,8 @@ fn run<C: Comm>(comm: &C) -> (bool, Vec<EnergyTerms>, Vec<Vec<f64>>) {
     .unwrap();
     let params = ScfParams {
         xc: XcFunctional::GgaPbe,
+        spin_polarized: false,
+        pcc_open_core: Vec::new(),
         solver: SolverPath::Cluster,
         kgrid: [1, 1, 1],
         kgrid_method: KGridMethod::GCenter,

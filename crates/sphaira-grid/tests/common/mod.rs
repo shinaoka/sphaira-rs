@@ -17,21 +17,10 @@ pub fn data_dir() -> PathBuf {
 mod fixture_support;
 
 pub fn fixtures_root() -> Option<PathBuf> {
-    if let Some(p) = fixture_support::fixtures_root().filter(|p| p.to_str().is_some()) {
-        assert!(
-            p.exists(),
-            "SPHAIRA_FIXTURES_DIR={} does not exist",
-            p.display()
-        );
-        return Some(p);
-    }
-    assert!(
-        std::env::var("SPHAIRA_REQUIRE_FIXTURES").as_deref() != Ok("1"),
-        "SPHAIRA_REQUIRE_FIXTURES=1; set SPHAIRA_FIXTURES_DIR to the fixture directory"
-    );
-    eprintln!("SKIPPED grid fixture comparison: set SPHAIRA_FIXTURES_DIR");
-    None
+    fixture_support::fixtures_root("grid fixture comparison")
 }
+
+pub type BlockMap = HashMap<(AtomId, AtomId, Cell), Vec<f64>>;
 
 pub struct ScfOut {
     pub n_atoms: usize,
@@ -39,8 +28,11 @@ pub struct ScfOut {
     pub atom_n_orbitals: Vec<usize>,
     pub lattice: [[f64; 3]; 3],
     pub positions: Vec<[f64; 3]>,
-    pub overlap: HashMap<(AtomId, AtomId, Cell), Vec<f64>>,
-    pub dm_spin0: HashMap<(AtomId, AtomId, Cell), Vec<f64>>,
+    pub overlap: BlockMap,
+    pub dm_spin0: BlockMap,
+    // INVARIANT: shared helper module; `density_and_matrix_elements` only reads `dm_spin0`.
+    #[allow(dead_code)]
+    pub dm_spin1: Option<BlockMap>,
     pub n_valence_electrons: f64,
 }
 
@@ -201,10 +193,13 @@ pub fn read_scfout(path: &Path) -> ScfOut {
     cur.skip_f64(3 * p_max * total_block_elems);
     cur.skip_f64(3 * total_block_elems);
     let mut dm_spin0 = HashMap::new();
+    let mut dm_spin1 = None;
     for s in 0..=spin_p {
         let m = read_block_matrix(&mut cur);
         if s == 0 {
             dm_spin0 = m;
+        } else if s == 1 {
+            dm_spin1 = Some(m);
         }
     }
     cur.skip_f64(2 * total_block_elems);
@@ -222,24 +217,40 @@ pub fn read_scfout(path: &Path) -> ScfOut {
         positions,
         overlap,
         dm_spin0,
+        dm_spin1,
         n_valence_electrons: item20[8],
     }
 }
 
-pub fn block_matrix_from_scfout_map(
-    map: &HashMap<(AtomId, AtomId, Cell), Vec<f64>>,
+// INVARIANT: shared helper module; `density_and_matrix_elements` only calls the single-spin wrapper.
+#[allow(dead_code)]
+pub fn block_matrix_from_scfout_maps(
+    maps: &[&BlockMap],
     graph: Arc<PairGraph>,
     layout: Arc<OrbitalLayout>,
     part: Arc<AtomPartition>,
     rank: usize,
 ) -> BlockMatrix<f64> {
-    assert_eq!(graph.n_pairs(), map.len());
-    let mut mat = BlockMatrix::<f64>::zeros(Arc::clone(&graph), layout, part, rank, 1).unwrap();
-    for li in 0..mat.n_local_pairs() {
-        let p = mat.local_pairs()[li];
-        let key = (graph.pair_row(p), graph.pair_col(p), graph.pair_cell(p));
-        let src = &map[&key];
-        mat.local_block_mut(Spin::new(0), li).copy_from_slice(src);
+    let mut mat =
+        BlockMatrix::<f64>::zeros(Arc::clone(&graph), layout, part, rank, maps.len()).unwrap();
+    for (s, map) in maps.iter().enumerate() {
+        assert_eq!(graph.n_pairs(), map.len());
+        for li in 0..mat.n_local_pairs() {
+            let p = mat.local_pairs()[li];
+            let key = (graph.pair_row(p), graph.pair_col(p), graph.pair_cell(p));
+            let src = &map[&key];
+            mat.local_block_mut(Spin::new(s), li).copy_from_slice(src);
+        }
     }
     mat
+}
+
+pub fn block_matrix_from_scfout_map(
+    map: &BlockMap,
+    graph: Arc<PairGraph>,
+    layout: Arc<OrbitalLayout>,
+    part: Arc<AtomPartition>,
+    rank: usize,
+) -> BlockMatrix<f64> {
+    block_matrix_from_scfout_maps(&[map], graph, layout, part, rank)
 }

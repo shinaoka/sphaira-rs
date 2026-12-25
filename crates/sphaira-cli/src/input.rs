@@ -9,7 +9,7 @@
 
 use std::collections::HashMap;
 
-use sphaira_grid::XcFunctional;
+use sphaira_grid::{PccOpenCore, XcFunctional};
 use sphaira_scf::{MixingMethod, MixingParams, SolverPath};
 use sphaira_structure::KGridMethod;
 use thiserror::Error;
@@ -89,6 +89,10 @@ pub struct Input {
     pub lattice: Option<[[f64; 3]; 3]>,
     /// `scf.XcType`.
     pub xc: XcFunctional,
+    /// `scf.SpinPolarization` (`false` for `off`, `true` for collinear `on`).
+    pub spin_polarized: bool,
+    /// Per-species `scf.pcc.opencore` flags in [`Self::species`] order.
+    pub pcc_open_core: Vec<PccOpenCore>,
     /// `scf.EigenvalueSolver`.
     pub solver: SolverPath,
     /// `scf.Kgrid` (`[1, 1, 1]` for `Cluster`; default `[4, 4, 4]` for `Band`).
@@ -164,6 +168,7 @@ const BLOCKS: &[&str] = &[
     "definition.of.atomic.species",
     "atoms.speciesandcoordinates",
     "atoms.unitvectors",
+    "scf.pcc.opencore",
 ];
 
 struct Raw {
@@ -339,10 +344,20 @@ impl Input {
         {
             return Err(value_error("MD.Type", "only nomd is supported"));
         }
-        let spin = raw.word("scf.spinpolarization")?.unwrap_or("off");
-        if !spin.eq_ignore_ascii_case("off") {
-            return Err(value_error("scf.SpinPolarization", "only off is supported"));
-        }
+        let spin_polarized = match raw
+            .word("scf.spinpolarization")?
+            .map(str::to_ascii_lowercase)
+            .as_deref()
+        {
+            None | Some("off") => false,
+            Some("on") => true,
+            Some(other) => {
+                return Err(value_error(
+                    "scf.SpinPolarization",
+                    format!("only on or off is supported, got `{other}`"),
+                ));
+            }
+        };
         if raw.switch("scf.hubbard.u", false)? {
             return Err(value_error("scf.Hubbard.U", "only off is supported"));
         }
@@ -429,6 +444,12 @@ impl Input {
                 return Err(value_error("scf.XcType", format!("unsupported `{other}`")));
             }
         };
+        if spin_polarized && !xc.supports_spin_polarized() {
+            return Err(value_error(
+                "scf.XcType",
+                "LDA cannot be used with scf.SpinPolarization on; use LSDA-CA, LSDA-PW or GGA-PBE",
+            ));
+        }
 
         let defaults = MixingParams::default();
         let method = match raw
@@ -497,6 +518,40 @@ impl Input {
             ));
         }
 
+        let mut pcc_open_core = vec![PccOpenCore::Balanced; species.len()];
+        if let Some(rows) = raw.blocks.get("scf.pcc.opencore") {
+            let key = "scf.pcc.opencore";
+            let mut seen = vec![false; species.len()];
+            for row in rows {
+                let [label, code_str] = row.as_slice() else {
+                    return Err(value_error(key, "expected `species (-1|0|+1)` per line"));
+                };
+                let idx = species
+                    .iter()
+                    .position(|s| &s.label == label)
+                    .ok_or_else(|| value_error(key, format!("unknown species `{label}`")))?;
+                if seen[idx] {
+                    return Err(value_error(
+                        key,
+                        format!("duplicate entry for species `{label}`"),
+                    ));
+                }
+                seen[idx] = true;
+                let code: i32 = code_str
+                    .parse()
+                    .map_err(|_| value_error(key, format!("cannot read `{code_str}`")))?;
+                let oc =
+                    PccOpenCore::from_code(code).map_err(|e| value_error(key, e.to_string()))?;
+                if !spin_polarized && oc != PccOpenCore::Balanced {
+                    return Err(value_error(
+                        key,
+                        "open-core values (+1/-1) require scf.SpinPolarization on",
+                    ));
+                }
+                pcc_open_core[idx] = oc;
+            }
+        }
+
         let unit = raw.unit("atoms.speciesandcoordinates.unit")?;
         let key = "Atoms.SpeciesAndCoordinates";
         let atoms: Vec<AtomInput> = raw
@@ -555,6 +610,8 @@ impl Input {
             atoms,
             lattice,
             xc,
+            spin_polarized,
+            pcc_open_core,
             solver,
             kgrid,
             kgrid_method,

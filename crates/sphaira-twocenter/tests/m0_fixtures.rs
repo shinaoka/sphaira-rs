@@ -269,29 +269,17 @@ fn read_scfout(path: &Path) -> ScfOut {
     }
 }
 
+#[path = "../../../tests/support/fixtures.rs"]
+mod fixture_support;
+
 /// The fixtures checkout, or `None` (after saying so) if it is absent and not required.
 ///
 /// # Panics
 ///
-/// If it is absent and `SPHAIRA_REQUIRE_FIXTURES=1`, or `SPHAIRA_FIXTURES_DIR` does not exist.
-#[path = "../../../tests/support/fixtures.rs"]
-mod fixture_support;
-
+/// If it is absent and `SPHAIRA_REQUIRE_FIXTURES=1`, or `SPHAIRA_FIXTURES_DIR` is not a
+/// directory.
 fn fixtures_root(test: &str) -> Option<PathBuf> {
-    if let Some(p) = fixture_support::fixtures_root().filter(|p| p.to_str().is_some()) {
-        assert!(
-            p.exists(),
-            "SPHAIRA_FIXTURES_DIR={} does not exist",
-            p.display()
-        );
-        return Some(p);
-    }
-    assert!(
-        std::env::var("SPHAIRA_REQUIRE_FIXTURES").as_deref() != Ok("1"),
-        "SPHAIRA_REQUIRE_FIXTURES=1; set SPHAIRA_FIXTURES_DIR to the fixture directory"
-    );
-    eprintln!("SKIPPED {test}: set SPHAIRA_FIXTURES_DIR; nothing was compared");
-    None
+    fixture_support::fixtures_root(test)
 }
 
 fn data_dir() -> PathBuf {

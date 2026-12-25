@@ -7,8 +7,7 @@ use sphaira_grid::RealField;
 
 use crate::error::ScfError;
 
-/// Energy components of a non-spin-polarized calculation in Hartree, named as in the reference
-/// output.
+/// Energy components of a collinear calculation in Hartree, named as in the reference output.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EnergyTerms {
     /// Band energy (not part of `Utot`).
@@ -75,52 +74,114 @@ impl EnergyTerms {
     }
 }
 
-/// `g_s Tr ρX` over the pair graph with the spin factor 2 of non-spin-polarized calculations
-/// (`energy-force.md`, "Terms evaluated as matrix traces"). Collective.
+/// `g_s Σ_σ Tr(ρ^σ X)` over the pair graph (`g_s = 2` for `n_spin == 1`, `g_s = 1` for
+/// `n_spin == 2`; `energy-force.md`, "Terms evaluated as matrix traces"). Collective.
 pub(crate) fn trace<C: Comm>(
     rho: &BlockMatrix<f64>,
     x: &BlockMatrix<f64>,
     comm: &C,
 ) -> Result<f64, ScfError> {
-    Ok(2.0 * rho.inner_product(x, comm)?)
+    let g_s = if rho.n_spin() == 1 { 2.0 } else { 1.0 };
+    Ok(g_s * rho.inner_product(x, comm)?)
 }
 
-/// Mulliken population of each atom over both spins, `2 Σ_J Σ_μν ρ_{Iμ,Jν} S_{Iμ,Jν}`, for the
-/// non-spin-polarized `rho` (per spin). Collective.
-pub(crate) fn atom_populations<C: Comm>(
+/// Per-atom Mulliken populations `[up, down]` (`Σ_J Σ_μν ρ^σ_{Iμ,Jν} S_{Iμ,Jν}`).
+///
+/// For `n_spin == 1`, `up == down` (each equal to the single stored per-spin density matrix
+/// contracted with `S`, so `up + down` is the total atom population). Collective.
+pub(crate) fn atom_spin_populations<C: Comm>(
     rho: &BlockMatrix<f64>,
     overlap: &BlockMatrix<f64>,
     comm: &C,
-) -> Result<Vec<f64>, ScfError> {
-    let mut local = vec![0.0; rho.graph().n_atoms()];
+) -> Result<Vec<[f64; 2]>, ScfError> {
+    let n_atoms = rho.graph().n_atoms();
+    let n_spin = rho.n_spin();
+    let mut local = vec![0.0; 2 * n_atoms];
     for (i, &pair) in rho.local_pairs().iter().enumerate() {
         let s = overlap
             .block(Spin::new(0), pair)
             .ok_or_else(|| ScfError::Input {
                 detail: "density and overlap matrices are distributed differently".to_string(),
             })?;
-        let block = rho.local_block(Spin::new(0), i);
-        local[rho.graph().pair_row(pair).index()] +=
-            2.0 * block.iter().zip(s).map(|(&a, &b)| a * b).sum::<f64>();
+        let atom = rho.graph().pair_row(pair).index();
+        let up: f64 = rho
+            .local_block(Spin::new(0), i)
+            .iter()
+            .zip(s)
+            .map(|(&a, &b)| a * b)
+            .sum();
+        let dn = if n_spin == 2 {
+            rho.local_block(Spin::new(1), i)
+                .iter()
+                .zip(s)
+                .map(|(&a, &b)| a * b)
+                .sum()
+        } else {
+            up
+        };
+        local[2 * atom] += up;
+        local[2 * atom + 1] += dn;
     }
-    let mut total = vec![0.0; local.len()];
+    let mut total = vec![0.0; 2 * n_atoms];
     comm.allreduce_ordered(&local, &mut total);
-    Ok(total)
+    Ok(total.as_chunks::<2>().0.to_vec())
 }
 
-/// `ΔV Σ_p n(r_p) f(r_p)` for the total density `n = 2 n_half` (ordered reduction). Collective.
-pub(crate) fn total_density_integral<C: Comm>(
-    half_density: &RealField,
-    f: &RealField,
-    comm: &C,
-) -> f64 {
-    let local: f64 = half_density
-        .spin_slice(Spin::new(0))
-        .iter()
-        .zip(f.spin_slice(Spin::new(0)))
-        .map(|(&n, &v)| 2.0 * n * v)
-        .sum();
+/// `ΔV Σ_p n(r_p) f(r_p)` for a spin-independent field `f` (`f.n_spin() == 1`), where
+/// `n = 2 n_0` when `density.n_spin() == 1` and `n = n_↑ + n_↓` when `density.n_spin() == 2`
+/// (ordered reduction). Collective.
+pub(crate) fn total_density_integral<C: Comm>(density: &RealField, f: &RealField, comm: &C) -> f64 {
+    debug_assert_eq!(f.n_spin(), 1);
+    let pot = f.spin_slice(Spin::new(0));
+    let local: f64 = if density.n_spin() == 1 {
+        density
+            .spin_slice(Spin::new(0))
+            .iter()
+            .zip(pot)
+            .map(|(&n, &v)| 2.0 * n * v)
+            .sum()
+    } else {
+        density
+            .spin_slice(Spin::new(0))
+            .iter()
+            .zip(density.spin_slice(Spin::new(1)))
+            .zip(pot)
+            .map(|((&u, &d), &v)| (u + d) * v)
+            .sum()
+    };
     let mut total = [0.0];
     comm.allreduce_ordered(&[local], &mut total);
-    total[0] * half_density.spec().voxel_volume()
+    total[0] * density.spec().voxel_volume()
+}
+
+/// `ΔV Σ_p g_s Σ_σ n_σ(r_p) f_σ(r_p)` for a spin-resolved field `f` (`f.n_spin() == density.n_spin()`),
+/// such as `v_{xc,σ}` in the Harris double-counting term (`energy-force.md`, "Band energy and
+/// double counting"). Collective.
+pub(crate) fn spin_density_integral<C: Comm>(density: &RealField, f: &RealField, comm: &C) -> f64 {
+    debug_assert_eq!(density.n_spin(), f.n_spin());
+    let local: f64 = if density.n_spin() == 1 {
+        density
+            .spin_slice(Spin::new(0))
+            .iter()
+            .zip(f.spin_slice(Spin::new(0)))
+            .map(|(&n, &v)| 2.0 * n * v)
+            .sum()
+    } else {
+        let up: f64 = density
+            .spin_slice(Spin::new(0))
+            .iter()
+            .zip(f.spin_slice(Spin::new(0)))
+            .map(|(&n, &v)| n * v)
+            .sum();
+        let dn: f64 = density
+            .spin_slice(Spin::new(1))
+            .iter()
+            .zip(f.spin_slice(Spin::new(1)))
+            .map(|(&n, &v)| n * v)
+            .sum();
+        up + dn
+    };
+    let mut total = [0.0];
+    comm.allreduce_ordered(&[local], &mut total);
+    total[0] * density.spec().voxel_volume()
 }
