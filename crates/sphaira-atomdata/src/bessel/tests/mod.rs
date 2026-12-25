@@ -147,3 +147,17 @@ fn wave_number_interpolation_is_exact_for_a_quadratic() {
     }
     assert_eq!(t.eval(2.5001), 0.0);
 }
+
+#[test]
+fn eval_returns_the_exact_last_knot_when_it_rounds_up() {
+    // n = 4, dk = 0.1: the accumulated final knot is 0.30000000000000004, and dividing it by
+    // dk gives 3.0000000000000004 > n - 1, which the old check treated as outside the grid.
+    let dk = 0.1;
+    let last = 0.1 + 0.1 + 0.1;
+    let t = WaveNumberTable {
+        l: 0,
+        dk,
+        values: vec![1.0, 2.0, 3.0, 4.0],
+    };
+    assert_eq!(t.eval(last), 4.0);
+}
