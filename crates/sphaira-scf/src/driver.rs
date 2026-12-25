@@ -169,7 +169,10 @@ impl<'a> Scf<'a> {
     ///
     /// # Errors
     ///
-    /// Errors of the structure, k-mesh, two-center and grid builders.
+    /// - [`ScfError::Input`] if `params.spin_polarized` is combined with [`XcFunctional::LdaCaPz`],
+    ///   if `params.pcc_open_core` is neither empty nor of length `species.len()`, or if
+    ///   `params.spin_polarized` is set and the selected solver path is [`SolverPath::Band`].
+    /// - Errors of the structure, k-mesh, two-center and grid builders.
     pub fn new<C: Comm>(
         structure: &'a Structure,
         species: &'a [SpeciesData],
