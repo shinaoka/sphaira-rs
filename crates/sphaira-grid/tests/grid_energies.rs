@@ -325,7 +325,7 @@ fn ndia2() -> Option<GridEnergies> {
 fn with_fixture(system: fn() -> Option<GridEnergies>, check: impl FnOnce(&GridEnergies)) {
     match system() {
         Some(energies) => check(&energies),
-        None => eprintln!("skipping (sphaira-fixtures not present)"),
+        None => eprintln!("skipping (fixture directory not present)"),
     }
 }
 
@@ -651,7 +651,7 @@ fn assert_fixture_u_tot(
     pinned_ref_u_tot: f64,
 ) {
     let Some(root) = fixtures_root() else {
-        eprintln!("skipping {name} Utot (sphaira-fixtures not present)");
+        eprintln!("skipping {name} Utot (fixture directory not present)");
         return;
     };
     let dir = root.join("#2").join(name);
@@ -728,7 +728,7 @@ fn fixture_methane_u_tot() {
 #[test]
 fn fixture_ndia2_u_tot() {
     let Some(root) = fixtures_root() else {
-        eprintln!("skipping Ndia2 Utot (sphaira-fixtures not present)");
+        eprintln!("skipping Ndia2 Utot (fixture directory not present)");
         return;
     };
     let c = species("C5.0-s1p1", &root.join("DFT_DATA19/VPS/C_CA19.vps"));
@@ -756,7 +756,7 @@ fn fixture_species(root: &Path, basis: &str, vps_name: &str) -> SpeciesData {
 #[test]
 fn fixture_h2o_u_tot() {
     let Some(root) = fixtures_root() else {
-        eprintln!("skipping H2O Utot (sphaira-fixtures not present)");
+        eprintln!("skipping H2O Utot (fixture directory not present)");
         return;
     };
     let o = fixture_species(&root, "O6.0-s1p1", "O_CA19");
@@ -774,7 +774,7 @@ fn fixture_h2o_u_tot() {
 #[test]
 fn fixture_benzene_u_tot() {
     let Some(root) = fixtures_root() else {
-        eprintln!("skipping Benzene Utot (sphaira-fixtures not present)");
+        eprintln!("skipping Benzene Utot (fixture directory not present)");
         return;
     };
     let c = fixture_species(&root, "C5.0-s1p1", "C_CA19");
@@ -792,7 +792,7 @@ fn fixture_benzene_u_tot() {
 #[test]
 fn fixture_gaas_u_tot() {
     let Some(root) = fixtures_root() else {
-        eprintln!("skipping GaAs Utot (sphaira-fixtures not present)");
+        eprintln!("skipping GaAs Utot (fixture directory not present)");
         return;
     };
     let ga = fixture_species(&root, "Ga7.0-s2p2d1", "Ga_PBE19");
@@ -893,7 +893,7 @@ fn fixed_input_h2_u_tot() {
 #[test]
 fn fixture_methane_vna_off_fixed_dm_u_na() {
     let Some(root) = fixtures_root() else {
-        eprintln!("skipping Methane_VNA_off Una (sphaira-fixtures not present)");
+        eprintln!("skipping Methane_VNA_off Una (fixture directory not present)");
         return;
     };
     let dir = root.join("#2").join("Methane_VNA_off");

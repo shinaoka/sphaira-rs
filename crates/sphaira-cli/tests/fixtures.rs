@@ -1,7 +1,7 @@
 //! The command-line driver against the reference outputs (`sphaira-rs#6`): converged energy terms
 //! and iteration counts (`.out`), the energy terms of iteration 1 and the mixing history
 //! (`.stdout`). Needs the private fixtures (`SPHAIRA_FIXTURES_DIR`, or the sibling checkout
-//! `sphaira-fixtures`), so every test here is `#[ignore]`d and public CI verifies none of them.
+//! available locally), so every test here is `#[ignore]`d and public CI verifies none of them.
 //! Run them with `cargo test --release -p sphaira-cli --test fixtures -- --ignored`; a missing
 //! fixture is then a failure. Tests named `*_known_gap` currently fail the gate.
 //!
@@ -195,7 +195,7 @@ fn check_first_iteration(name: &str, from_converged: &[&str]) {
 /// NormRD differ by more than the gate, the reference does not reproduce itself and NormRD is not
 /// compared; `unreproducible` lists those iterations. For Methane they differ at iteration 10
 /// (relative 8e-6) and by 15 % at iteration 11, where `Uele` differs too, so the comparison ends at
-/// iteration 10.
+/// iteration 10. For Graphite4 they differ at iteration 10 (relative 9e-5).
 ///
 /// `with_final` is false when `last` is the converged iteration: the reference prints the weight
 /// and NormRD of one more mixing step there, while the book leaves the loop before mixing
@@ -262,7 +262,7 @@ fn check_history(name: &str, last: usize, with_final: bool, unreproducible: &[us
 }
 
 #[test]
-#[ignore = "requires private sphaira-fixtures"]
+#[ignore = "requires private fixtures"]
 fn fixture_h2_first_iteration_energy() {
     check_first_iteration(
         "H2",
@@ -273,64 +273,66 @@ fn fixture_h2_first_iteration_energy() {
 }
 
 #[test]
-#[ignore = "requires private sphaira-fixtures"]
+#[ignore = "requires private fixtures"]
 fn fixture_methane_first_iteration_energy() {
     check_first_iteration("Methane", &["UH0", "Ucore"]);
 }
 
 /// H2 converges before the Pulay stage (4 iterations, `StartPulay` 5).
 #[test]
-#[ignore = "requires private sphaira-fixtures"]
+#[ignore = "requires private fixtures"]
 fn fixture_h2_mixing_history() {
     check_history("H2", 4, false, &[]);
 }
 
 /// Covers Hamiltonian mixing, simple mixing and the Pulay steps 6 to 9 (in iterations 7 to 10).
 #[test]
-#[ignore = "requires private sphaira-fixtures"]
+#[ignore = "requires private fixtures"]
 fn fixture_methane_mixing_history() {
     check_history("Methane", 10, true, &[10]);
 }
 
 #[test]
-#[ignore = "requires private sphaira-fixtures"]
+#[ignore = "requires private fixtures"]
 fn fixture_h2_total_energy() {
     check("H2", true);
 }
 
 #[test]
-#[ignore = "requires private sphaira-fixtures"]
+#[ignore = "requires private fixtures"]
 fn fixture_methane_total_energy() {
     check("Methane", false);
 }
 
+/// The two reference runs already differ by 15 % in NormRD at iteration 11 (see `check_history`),
+/// and the Pulay steps after it decide whether 13 or 14 iterations reach the criterion.
 #[test]
-#[ignore = "requires private sphaira-fixtures"]
-fn fixture_methane_iteration_count() {
+#[ignore = "known gap: 13 iterations, reference 14; energies agree; needs private fixtures"]
+fn fixture_methane_iteration_count_known_gap() {
     check("Methane", true);
 }
 
 #[test]
-#[ignore = "requires private sphaira-fixtures"]
+#[ignore = "requires private fixtures"]
 fn fixture_methane_vna_off_total_energy() {
     check("Methane_VNA_off", true);
 }
 
 #[test]
-#[ignore = "requires private sphaira-fixtures"]
+#[ignore = "requires private fixtures"]
 fn fixture_methane_vna_off_total_energy_f32() {
     check_with_precision("Methane_VNA_off", true, OrbitalPrecision::F32);
 }
 
 #[test]
-#[ignore = "known gap: Unl +2.0e-7 Ha and Una -1.2e-7 Ha in f64 (ab-initio-common-rust-substrate#6); needs private sphaira-fixtures"]
-fn fixture_h2o_total_energy_known_gap() {
+#[ignore = "requires private fixtures"]
+fn fixture_h2o_total_energy() {
     check("H2O", true);
 }
 
 #[test]
-#[ignore = "known gap: Utot +1.1e-7 Ha, Una +1.2e-7 Ha and Uele +3.6e-7 Ha in f64 (ab-initio-common-rust-substrate#6); needs private sphaira-fixtures"]
-fn fixture_benzene_total_energy_known_gap() {
+#[ignore = "requires private fixtures"]
+fn fixture_benzene_total_energy() {
     check("Benzene", true);
 }
 
@@ -348,31 +350,31 @@ fn check_acceptance(name: &str) {
 // H2O +1.2e-8, benzene +2.3e-8.
 
 #[test]
-#[ignore = "requires private sphaira-fixtures"]
+#[ignore = "requires private fixtures"]
 fn fixture_h2_acceptance_utot_f32() {
     check_acceptance("H2");
 }
 
 #[test]
-#[ignore = "requires private sphaira-fixtures"]
+#[ignore = "requires private fixtures"]
 fn fixture_methane_acceptance_utot_f32() {
     check_acceptance("Methane");
 }
 
 #[test]
-#[ignore = "requires private sphaira-fixtures"]
+#[ignore = "requires private fixtures"]
 fn fixture_methane_vna_off_acceptance_utot_f32() {
     check_acceptance("Methane_VNA_off");
 }
 
 #[test]
-#[ignore = "requires private sphaira-fixtures"]
+#[ignore = "requires private fixtures"]
 fn fixture_h2o_acceptance_utot_f32() {
     check_acceptance("H2O");
 }
 
 #[test]
-#[ignore = "requires private sphaira-fixtures"]
+#[ignore = "requires private fixtures"]
 fn fixture_benzene_acceptance_utot_f32() {
     check_acceptance("Benzene");
 }
@@ -422,55 +424,50 @@ fn fixture_hmn_spin_moment_and_acceptance_f32_known_gap() {
 }
 
 // --- M6 Band SCF fixtures (`sphaira-rs#7`): Ndia2, Graphite4, GaAs ---
-// "ours - reference" of `Utot` in double precision (Ha): Ndia2 +3.5e-8, Graphite4 +8.3e-8,
-// GaAs -9.8e-6 (`ab-initio-common-rust-substrate#7`).
+// "ours - reference" of `Utot` in double precision (Ha): Ndia2 -1.1e-9, Graphite4 +1.5e-8,
+// GaAs -3.5e-7. The reference stores the grid orbital values in single precision, where GaAs
+// differs by -1.6e-8.
 
 /// Covers Kerker iterations 1..4 and the first two RMM-DIISK Pulay steps (5 -> 6 and 6 -> 7).
 #[test]
-#[ignore = "requires private sphaira-fixtures"]
+#[ignore = "requires private fixtures"]
 fn fixture_ndia2_mixing_history() {
     check_history("Ndia2", 7, true, &[]);
 }
 
-/// Covers Band solver with RMM-DIIS (Hamiltonian, simple and Pulay stages). `weight`, `NormRD`
-/// and `MulP` match for `SCF=1..=10`; `Uele` differs by ~-1.2e-7 Ha in f64 from `SCF=3` on
-/// (same `Unl` / f32-orbital class as `H2O` and `Benzene` in `ab-initio-common-rust-substrate#6`).
+/// Covers Band solver with RMM-DIIS (Hamiltonian, simple and Pulay stages).
 #[test]
-#[ignore = "known gap: Uele is off by -1.2e-7 Ha from SCF=3 (ab-initio-common-rust-substrate#6); needs private sphaira-fixtures"]
-fn fixture_graphite4_mixing_history_known_gap() {
-    check_history("Graphite4", 10, true, &[]);
+#[ignore = "requires private fixtures"]
+fn fixture_graphite4_mixing_history() {
+    check_history("Graphite4", 10, true, &[10]);
 }
 
 #[test]
-#[ignore = "requires private sphaira-fixtures"]
+#[ignore = "requires private fixtures"]
 fn fixture_ndia2_total_energy() {
     check("Ndia2", false);
 }
 
 #[test]
-#[ignore = "requires private sphaira-fixtures"]
+#[ignore = "requires private fixtures"]
 fn fixture_ndia2_acceptance_utot_f32() {
     check_acceptance("Ndia2");
 }
 
-/// Converged `Utot` (+8.3e-8 Ha) and iteration count match; `Unl` (+1.5e-7 Ha) and `Uele`
-/// (-1.2e-7 Ha) sit slightly above 1e-7 Ha (same class as `ab-initio-common-rust-substrate#6`).
 #[test]
-#[ignore = "known gap: Unl +1.5e-7 Ha and Uele -1.2e-7 Ha (ab-initio-common-rust-substrate#6); needs private sphaira-fixtures"]
-fn fixture_graphite4_total_energy_known_gap() {
+#[ignore = "requires private fixtures"]
+fn fixture_graphite4_total_energy() {
     check("Graphite4", true);
 }
 
 #[test]
-#[ignore = "requires private sphaira-fixtures"]
+#[ignore = "requires private fixtures"]
 fn fixture_graphite4_acceptance_utot_f32() {
     check_acceptance("Graphite4");
 }
 
-/// Currently differs by -9.5e-6 Ha due to the PAO hard cutoff at `r >= r_c` on `Ga7.0.pao`
-/// (`ab-initio-common-rust-substrate#7`).
 #[test]
-#[ignore = "known gap: Utot -9.5e-6 Ha (ab-initio-common-rust-substrate#7); needs private sphaira-fixtures"]
-fn fixture_gaas_acceptance_utot_f32_known_gap() {
+#[ignore = "requires private fixtures"]
+fn fixture_gaas_acceptance_utot_f32() {
     check_acceptance("GaAs");
 }

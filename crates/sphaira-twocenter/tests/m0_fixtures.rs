@@ -1,4 +1,4 @@
-//! M0 fixture comparison tests against `shinaoka/sphaira-fixtures` (`#2`, commit `0907bd2`).
+//! M0 fixture comparison tests against the local reference fixtures.
 //!
 //! Reads OpenMX `.scfout` v3 files (`analysis.md` §1.2) and compares:
 //! * Overlap matrix `S(R)` element-by-element against `.scfout` for `H2`, `Methane`, and `Ndia2`.
@@ -292,8 +292,7 @@ fn fixtures_root(test: &str) -> Option<PathBuf> {
     }
     assert!(
         std::env::var("SPHAIRA_REQUIRE_FIXTURES").as_deref() != Ok("1"),
-        "SPHAIRA_REQUIRE_FIXTURES=1 but {} does not exist; clone shinaoka/sphaira-fixtures there \
-         or set SPHAIRA_FIXTURES_DIR",
+        "SPHAIRA_REQUIRE_FIXTURES=1 but {} does not exist; set SPHAIRA_FIXTURES_DIR to the fixture directory",
         sibling.display()
     );
     eprintln!("SKIPPED {test}: sphaira-fixtures not present, nothing was compared");
@@ -763,7 +762,7 @@ fn m0_fixture_ndia2_overlap_h0_traces_and_core_energy() {
 }
 
 /// Fixed-input Methane smoke & pair-energy test that always runs even when the private
-/// `sphaira-fixtures` checkout is absent (e.g. in public CI).
+/// fixture directory is absent (e.g. in public CI).
 #[test]
 fn fixed_input_methane_h0_and_pair_energy_invariants() {
     const BOHR_TO_ANG: f64 = 0.529_177_249;
