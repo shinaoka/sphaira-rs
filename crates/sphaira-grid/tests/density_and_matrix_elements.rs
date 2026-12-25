@@ -849,7 +849,9 @@ fn verify_fixture_system(
 #[test]
 fn fixture_h2_density_and_matrix_elements() {
     let Some(root) = fixtures_root() else {
-        eprintln!("skipping fixture_h2_density_and_matrix_elements (fixture directory not present)");
+        eprintln!(
+            "skipping fixture_h2_density_and_matrix_elements (fixture directory not present)"
+        );
         return;
     };
     let scf = read_scfout(&root.join("#2/H2/H2.scfout"));
