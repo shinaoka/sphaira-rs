@@ -29,11 +29,12 @@ cargo run --release -p sphaira-cli -- input.dat --data data/DFT_DATA19
 The acceptance of [sphaira-rs#6](https://github.com/shinaoka/sphaira-rs/issues/6) (`Cluster`) and
 [sphaira-rs#7](https://github.com/shinaoka/sphaira-rs/issues/7) (`Band`) is the total energy `Utot` within `1e-7` Ha
 with the reference's storage convention, grid orbital values in single precision (`--orbital-precision f32`).
-H2, methane, water, benzene, diamond (Ndia2) and Graphite4 meet it on one rank. In double precision, H2, methane and
-Ndia2 agree across every energy term at `1e-7` Ha; water differs in `Una` and `Unl`, benzene in `Uele`, `Una` and
-`Utot` (`+1.1e-7` Ha), and Graphite4 in `Unl` (`+1.5e-7` Ha) and `Uele` (`-1.2e-7` Ha, while `Utot` is `+8.3e-8` Ha)
+These fixture comparisons were last measured before [#52](https://github.com/shinaoka/sphaira-rs/pull/52) and have not been repeated at this head.
+At that time H2, methane, water, benzene, diamond (Ndia2) and Graphite4 met the gate on one rank. In double precision,
+H2, methane and Ndia2 agreed across every energy term at `1e-7` Ha; water differed in `Una` and `Unl`, benzene in `Uele`, `Una` and
+`Utot` (`+1.1e-7` Ha), and Graphite4 in `Unl` (`+1.5e-7` Ha) and `Uele` (`-1.2e-7` Ha, while `Utot` was `+8.3e-8` Ha)
 ([ab-initio-common-rust-substrate#6](https://github.com/shinaoka/ab-initio-common-rust-substrate/issues/6)).
-GaAs currently differs in `Utot` by `-9.5e-6` Ha (`f32`) because `Ga7.0.pao` is clipped at `r >= r_c` inside a log-grid
+GaAs differed in `Utot` by `-9.5e-6` Ha (`f32`), which was traced to clipping `Ga7.0.pao` at `r >= r_c` inside a log-grid
 interval ([ab-initio-common-rust-substrate#7](https://github.com/shinaoka/ab-initio-common-rust-substrate/issues/7)).
 The comparisons need the private fixtures: `cargo test -p sphaira-cli --test fixtures --profile ci -- --ignored`.
 
