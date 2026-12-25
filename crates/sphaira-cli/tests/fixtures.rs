@@ -1,7 +1,7 @@
 //! The command-line driver against the reference outputs (`sphaira-rs#6`): converged energy terms
 //! and iteration counts (`.out`), the energy terms of iteration 1 and the mixing history
-//! (`.stdout`). Needs the private fixtures (`SPHAIRA_FIXTURES_DIR`, or the sibling checkout
-//! available locally), so every test here is `#[ignore]`d and public CI verifies none of them.
+//! (`.stdout`). Needs the private fixtures, whose directory `SPHAIRA_FIXTURES_DIR` must
+//! name, so every test here is `#[ignore]`d and public CI verifies none of them.
 //! Run them with `cargo test --release -p sphaira-cli --test fixtures -- --ignored`; a missing
 //! fixture is then a failure. Tests named `*_known_gap` currently fail the gate.
 //!
@@ -20,10 +20,9 @@ use sphaira_scf::ScfResult;
 const GATE: f64 = 1e-7;
 
 fn fixtures() -> PathBuf {
-    let root = std::env::var_os("SPHAIRA_FIXTURES_DIR").map_or_else(
-        || Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../sphaira-fixtures"),
-        PathBuf::from,
-    );
+    let root = std::env::var_os("SPHAIRA_FIXTURES_DIR")
+        .map(PathBuf::from)
+        .expect("SPHAIRA_FIXTURES_DIR is not set; set it to the private fixture directory");
     assert!(
         root.is_dir(),
         "private fixtures not found at {}; nothing can be compared",
