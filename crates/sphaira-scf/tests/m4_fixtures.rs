@@ -1,11 +1,11 @@
 //! M4 fixture comparison (`#5`): one non-self-consistent step from the converged `H(R)`, `S(R)`
-//! of `shinaoka/sphaira-fixtures` reproduces the reference eigenvalues, chemical potential, band
+//! from the local fixtures reproduces the reference eigenvalues, chemical potential, band
 //! energy and density matrix.
 //!
 //! The `.scfout` files hold the **converged** matrices, so the step is compared with the converged
 //! output. The energy-weighted density matrix is not in the fixtures and is only checked by its
 //! sum rule. These tests are ignored by default. Set `SPHAIRA_FIXTURES_DIR` (or place the
-//! sibling checkout `sphaira-fixtures` next to this repository) and run
+//! default `sphaira-fixtures` directory next to this repository) and run
 //! `cargo test -p sphaira-scf --test m4_fixtures -- --ignored --nocapture`; missing fixtures fail.
 
 use std::collections::HashMap;
@@ -414,7 +414,7 @@ fn check_bloch_sums(name: &str, system: &System) {
 }
 
 #[test]
-#[ignore = "requires private sphaira-fixtures"]
+#[ignore = "requires private fixtures"]
 fn m4_fixture_h2() {
     let dir = fixture_dir(&fixtures_root(), "H2");
     let species = [species("H5.0-s1", "H5.0.pao", "H_PBE19.vps")];
@@ -423,7 +423,7 @@ fn m4_fixture_h2() {
 }
 
 #[test]
-#[ignore = "requires private sphaira-fixtures"]
+#[ignore = "requires private fixtures"]
 fn m4_fixture_methane() {
     let dir = fixture_dir(&fixtures_root(), "Methane");
     let species = [
@@ -435,7 +435,7 @@ fn m4_fixture_methane() {
 }
 
 #[test]
-#[ignore = "requires private sphaira-fixtures"]
+#[ignore = "requires private fixtures"]
 fn m4_fixture_ndia2() {
     let dir = fixture_dir(&fixtures_root(), "Ndia2");
     let species = [species("C5.0-s1p1", "C5.0.pao", "C_PBE19.vps")];
@@ -449,7 +449,7 @@ fn m4_fixture_ndia2() {
 }
 
 #[test]
-#[ignore = "requires private sphaira-fixtures"]
+#[ignore = "requires private fixtures"]
 fn m4_fixture_graphite4() {
     let dir = fixture_dir(&fixtures_root(), "Graphite4");
     let species = [species("C5.0-s2p2", "C5.0.pao", "C_PBE19.vps")];
@@ -459,7 +459,7 @@ fn m4_fixture_graphite4() {
 }
 
 #[test]
-#[ignore = "requires private sphaira-fixtures"]
+#[ignore = "requires private fixtures"]
 fn m4_fixture_gaas() {
     let root = fixtures_root();
     let dir = fixture_dir(&root, "GaAs");

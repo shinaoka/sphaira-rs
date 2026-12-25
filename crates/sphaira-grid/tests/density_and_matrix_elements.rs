@@ -496,7 +496,7 @@ fn fixed_input_methane_charge_convergence_and_adjoint() {
 // Private M0 `.scfout` fixture tests (skipped in public CI when `SPHAIRA_FIXTURES_DIR` is unset)
 // ================================================================================================
 
-/// Fixture gate for `S(R)` (`shinaoka/sphaira-fixtures` `#2/README.md`, tolerance table).
+/// Fixture gate for `S(R)` (reference fixture tolerance table).
 const OVERLAP_GATE: f64 = 1e-7;
 
 #[test]
@@ -849,7 +849,7 @@ fn verify_fixture_system(
 #[test]
 fn fixture_h2_density_and_matrix_elements() {
     let Some(root) = fixtures_root() else {
-        eprintln!("skipping fixture_h2_density_and_matrix_elements (sphaira-fixtures not present)");
+        eprintln!("skipping fixture_h2_density_and_matrix_elements (fixture directory not present)");
         return;
     };
     let scf = read_scfout(&root.join("#2/H2/H2.scfout"));
@@ -880,7 +880,7 @@ fn fixture_h2_density_and_matrix_elements() {
 fn fixture_methane_density_and_matrix_elements() {
     let Some(root) = fixtures_root() else {
         eprintln!(
-            "skipping fixture_methane_density_and_matrix_elements (sphaira-fixtures not present)"
+            "skipping fixture_methane_density_and_matrix_elements (fixture directory not present)"
         );
         return;
     };
@@ -925,7 +925,7 @@ fn fixture_methane_density_and_matrix_elements() {
 fn fixture_ndia2_density_and_matrix_elements() {
     let Some(root) = fixtures_root() else {
         eprintln!(
-            "skipping fixture_ndia2_density_and_matrix_elements (sphaira-fixtures not present)"
+            "skipping fixture_ndia2_density_and_matrix_elements (fixture directory not present)"
         );
         return;
     };
