@@ -449,8 +449,8 @@ fn m4_fixture_ndia2() {
 }
 
 #[test]
-#[ignore = "requires private fixtures"]
-fn m4_fixture_graphite4() {
+#[ignore = "known gap: reference H is asymmetric by 1.316e-10 against a 1e-10 gate; needs private fixtures"]
+fn m4_fixture_graphite4_known_gap() {
     let dir = fixture_dir(&fixtures_root(), "Graphite4");
     let species = [species("C5.0-s2p2", "C5.0.pao", "C_PBE19.vps")];
     let system = load(&dir, "Graphite4", &species, &[0, 0, 0, 0]);

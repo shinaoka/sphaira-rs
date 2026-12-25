@@ -184,9 +184,13 @@ pub(crate) fn plain_sum_4pi_r2(table: &RadialTable) -> f64 {
 /// `V(R) = (4π/R) ∫_{x_1}^{ln R} e^{3x} n dx + 4π ∫_{ln R}^{x_N} e^{2x} n dx`, where `x_1`, `x_N`
 /// are the ends of the density table in `ln r`. Each integral has its own
 /// [`HARTREE_GL_POINTS`]-point Gauss–Legendre rule in `x`; the part inside the first grid point is
-/// dropped. Clamp the integral split to `[x_1, x_N]`. At `R = 0`, the limit is
-/// `4π ∫_{x_1}^{x_N} e^{2x} n dx`. Beyond the last knot, the potential is the integrated
-/// tabulated charge divided by `R`.
+/// dropped, so for `R <= e^{x_1}`, including `R = 0`, the potential is the constant
+/// `4π ∫_{x_1}^{x_N} e^{2x} n dx`.
+///
+/// Beyond the last knot the split stays at `ln R`: the density keeps its last value there (§1.5 (i),
+/// set by the outer behavior of `density`) and the second integral changes sign. The integrated
+/// charge over `R` is not a substitute: it moves the converged `Utot` by `-2e-6` Ha for diamond and
+/// `+1e-5` Ha for GaAs, away from the reference.
 ///
 /// # Errors
 ///
@@ -234,7 +238,8 @@ pub fn atomic_hartree_at(density: &RadialTable, radii: &[f64]) -> Result<Vec<f64
     Ok(radii
         .iter()
         .map(|&r| {
-            let x = r.ln().clamp(x_first, x_last);
+            // INVARIANT: no upper clamp; `x > x_last` follows §1.5 (i)-(ii) (see the rustdoc).
+            let x = r.ln().max(x_first);
             if x == x_first {
                 return 4.0 * PI * integral(x_first, x_last, 2.0);
             }

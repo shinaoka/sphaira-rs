@@ -9,8 +9,8 @@ sphaira-rs is **not** OpenMX and not an official successor of OpenMX. It is impl
 
 ## Status
 
-Early development. Non-spin-polarized `Cluster` and `Band` SCF runs from an input file; some energy terms do not yet
-agree with the reference at the target accuracy. The plan is tracked in the issues (`#1`). What exists:
+Early development. Non-spin-polarized `Cluster` and `Band` SCF runs from an input file. The plan is
+tracked in the issues (`#1`). What exists:
 
 - `sphaira-comm`: the `Comm` trait with `SelfComm`, `SimComm` (ranks as threads) and `MpiComm` (feature `mpi`).
 - `sphaira-atomdata`: PAO and VPS readers, radial tables, spherical Bessel transforms, real spherical harmonics.
@@ -29,12 +29,9 @@ cargo run --release -p sphaira-cli -- input.dat --data data/DFT_DATA19
 The acceptance of [sphaira-rs#6](https://github.com/shinaoka/sphaira-rs/issues/6) (`Cluster`) and
 [sphaira-rs#7](https://github.com/shinaoka/sphaira-rs/issues/7) (`Band`) is the total energy `Utot` within `1e-7` Ha
 with the reference's storage convention, grid orbital values in single precision (`--orbital-precision f32`).
-H2, methane, water, benzene, diamond (Ndia2) and Graphite4 meet it on one rank. In double precision, H2, methane and
-Ndia2 agree across every energy term at `1e-7` Ha; water differs in `Una` and `Unl`, benzene in `Uele`, `Una` and
-`Utot` (`+1.1e-7` Ha), and Graphite4 in `Unl` (`+1.5e-7` Ha) and `Uele` (`-1.2e-7` Ha, while `Utot` is `+8.3e-8` Ha)
-([ab-initio-common-rust-substrate#6](https://github.com/shinaoka/ab-initio-common-rust-substrate/issues/6)).
-GaAs currently differs in `Utot` by `-9.5e-6` Ha (`f32`) because `Ga7.0.pao` is clipped at `r >= r_c` inside a log-grid
-interval ([ab-initio-common-rust-substrate#7](https://github.com/shinaoka/ab-initio-common-rust-substrate/issues/7)).
+H2, methane, water, benzene, diamond (Ndia2), Graphite4 and GaAs meet it on one rank, and every energy term agrees
+within `1e-7` Ha as well. In double precision the same holds except for GaAs (`Utot` `-3.5e-7` Ha), because the
+reference stores the orbital values in single precision. Methane converges in 13 iterations instead of 14.
 The comparisons need the private fixtures: `cargo test -p sphaira-cli --test fixtures --profile ci -- --ignored`.
 
 The fixture tests of `sphaira-twocenter` compare H2, methane and diamond (Ndia2) with the reference output at `1e-7`
