@@ -54,6 +54,12 @@ iteration counts and spin moments (`0`, `5` and `4` μB). Every other energy ter
 the band energy `Uele` of HMn (`+1.09e-7` Ha), which is not part of `Utot`. In double precision `Utot` also meets the
 gate, but `Uele` differs by up to `1.0e-6` Ha (Cr2).
 
+The criterion of sphaira-rs#8 is these three total energies, in single-precision grid orbitals, within the unchanged
+`1e-7` Ha gate. Two differences are outside its scope and have follow-up issues: `Uele` of HMn
+([substrate#10](https://github.com/shinaoka/ab-initio-common-rust-substrate/issues/10)), and the asymmetric `ζ` clamp of `LSDA-PW` and `GGA-PBE`
+([substrate#11](https://github.com/shinaoka/ab-initio-common-rust-substrate/issues/11)), which breaks spin-flip symmetry for fully polarized densities:
+exchanging up and down changes `Utot` of an H atom by `6.4e-4` Ha (`LSDA-PW`) and `1.5e-4` Ha (`GGA-PBE`).
+
 First goal: a self-consistent field (SCF) calculation (Cluster and Band, non-spin-polarized and collinear spin,
 LDA and GGA-PBE) whose total energy agrees with the reference implementation on small systems.
 
