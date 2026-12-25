@@ -9,7 +9,8 @@ sphaira-rs is **not** OpenMX and not an official successor of OpenMX. It is impl
 
 ## Status
 
-Early development. Non-spin-polarized `Cluster` and `Band` SCF runs from an input file. The plan is tracked in the issues (`#1`). What exists:
+Early development. Non-spin-polarized `Cluster` and `Band` SCF runs from an input file. The plan is
+tracked in the issues (`#1`). What exists:
 
 - `sphaira-comm`: the `Comm` trait with `SelfComm`, `SimComm` (ranks as threads) and `MpiComm` (feature `mpi`).
 - `sphaira-atomdata`: PAO and VPS readers, radial tables, spherical Bessel transforms, real spherical harmonics.
