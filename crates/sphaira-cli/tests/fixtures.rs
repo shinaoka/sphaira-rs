@@ -410,20 +410,20 @@ fn check_spin_acceptance(name: &str, expected_spin_moment: f64, terms: &[&str]) 
 // "ours - reference" of `Utot` (Ha): Cr2 +1.7e-8, Mol_MnO -2.1e-9, HMn -1.6e-9.
 
 #[test]
-#[ignore = "requires private fixtures"]
+#[ignore = "known gap: Utot -8.70e-7 Ha, gate 1e-7 Ha, measured before #52 (sphaira-rs#8); needs private fixtures"]
 fn fixture_cr2_spin_moment_and_acceptance_f32() {
     check_spin_acceptance("Cr2", 0.0, &[]);
 }
 
 #[test]
-#[ignore = "requires private fixtures"]
+#[ignore = "known gap: Utot -1.94e-7 Ha, gate 1e-7 Ha, measured before #52 (sphaira-rs#8); needs private fixtures"]
 fn fixture_mol_mno_spin_moment_and_acceptance_f32() {
     check_spin_acceptance("Mol_MnO", 5.0, &[]);
 }
 
 /// The acceptance of `sphaira-rs#8`; every term is compared by the `_known_gap` test below.
 #[test]
-#[ignore = "requires private fixtures"]
+#[ignore = "known gap: Utot -4.77e-7 Ha, gate 1e-7 Ha, measured before #52 (sphaira-rs#8); needs private fixtures"]
 fn fixture_hmn_spin_moment_and_acceptance_utot_f32() {
     check_spin_acceptance("HMn", 4.0, &["Utot"]);
 }
