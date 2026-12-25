@@ -1,9 +1,9 @@
 //! The command-line driver against the reference outputs (`sphaira-rs#6`): converged energy terms
 //! and iteration counts (`.out`), the energy terms of iteration 1 and the mixing history
-//! (`.stdout`). Needs the private fixtures, whose directory `SPHAIRA_FIXTURES_DIR` must
-//! name, so every test here is `#[ignore]`d and public CI verifies none of them.
-//! Run them with `cargo test --release -p sphaira-cli --test fixtures -- --ignored`; a missing
-//! fixture is then a failure. Tests named `*_known_gap` currently fail the gate.
+//! (`.stdout`). Every test here is `#[ignore]`d. Set `SPHAIRA_FIXTURES_DIR` and run
+//! `cargo test --release -p sphaira-cli --test fixtures -- --ignored`; if the variable is unset,
+//! the tests skip unless `SPHAIRA_REQUIRE_FIXTURES=1` is set. Tests named `*_known_gap`
+//! currently fail the gate.
 //!
 //! The acceptance of `#6` is `Utot` with the grid orbital values stored in single precision, as
 //! the reference stores them (`grid-poisson-xc.md` §5.2). The other tests run in double precision
@@ -19,16 +19,11 @@ use sphaira_scf::ScfResult;
 /// Gate on every compared energy (Ha).
 const GATE: f64 = 1e-7;
 
-fn fixtures() -> PathBuf {
-    let root = std::env::var_os("SPHAIRA_FIXTURES_DIR")
-        .map(PathBuf::from)
-        .expect("SPHAIRA_FIXTURES_DIR is not set; set it to the private fixture directory");
-    assert!(
-        root.is_dir(),
-        "private fixtures not found at {}; nothing can be compared",
-        root.display()
-    );
-    root
+#[path = "../../../tests/support/fixtures.rs"]
+mod fixture_support;
+
+fn fixtures() -> Option<PathBuf> {
+    fixture_support::fixtures_root("CLI fixture comparison")
 }
 
 fn read(path: &Path) -> String {
@@ -125,7 +120,7 @@ fn assert_terms(name: &str, terms: &[(&str, f64, f64)]) {
 
 /// The converged energy terms and, if `count_iterations`, the number of iterations.
 fn check_with_precision(name: &str, count_iterations: bool, precision: OrbitalPrecision) {
-    let root = fixtures();
+    let Some(root) = fixtures() else { return };
     let reference = read(&root.join(format!("#2/{name}/{name}.out")));
     let result = run(&root, name, None, precision);
     assert!(result.converged);
@@ -164,7 +159,7 @@ fn check(name: &str, count_iterations: bool) {
 ///
 /// For Methane no reference exists for the remaining terms at iteration 1.
 fn check_first_iteration(name: &str, from_converged: &[&str]) {
-    let root = fixtures();
+    let Some(root) = fixtures() else { return };
     let out = read(&root.join(format!("#2/{name}/{name}.out")));
     let printed = printed_history(&read(&root.join(format!("#2/dump/{name}/{name}.stdout"))));
     let result = run(&root, name, Some(1), OrbitalPrecision::F64);
@@ -200,7 +195,7 @@ fn check_first_iteration(name: &str, from_converged: &[&str]) {
 /// and NormRD of one more mixing step there, while the book leaves the loop before mixing
 /// (`density-mixing.md`, "Overview of the SCF loop", step 4).
 fn check_history(name: &str, last: usize, with_final: bool, unreproducible: &[usize]) {
-    let root = fixtures();
+    let Some(root) = fixtures() else { return };
     let printed = printed_history(&read(&root.join(format!("#2/dump/{name}/{name}.stdout"))));
     let second: Vec<f64> = read(&root.join(format!("#2/{name}/{name}.out")))
         .lines()
@@ -337,7 +332,7 @@ fn fixture_benzene_total_energy() {
 
 /// The acceptance of `#6`: converged `Utot` in the reference's storage convention.
 fn check_acceptance(name: &str) {
-    let root = fixtures();
+    let Some(root) = fixtures() else { return };
     let reference = read(&root.join(format!("#2/{name}/{name}.out")));
     let result = run(&root, name, None, OrbitalPrecision::F32);
     assert!(result.converged);
@@ -382,7 +377,7 @@ fn fixture_benzene_acceptance_utot_f32() {
 /// iteration count, total spin moment and the energies `terms` (all of them if empty) against the
 /// reference `.out`.
 fn check_spin_acceptance(name: &str, expected_spin_moment: f64, terms: &[&str]) {
-    let root = fixtures();
+    let Some(root) = fixtures() else { return };
     let reference = read(&root.join(format!("#2/{name}/{name}.out")));
     let result = run(&root, name, None, OrbitalPrecision::F32);
     assert!(result.converged, "{name} did not converge");

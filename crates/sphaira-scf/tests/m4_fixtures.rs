@@ -4,9 +4,9 @@
 //!
 //! The `.scfout` files hold the **converged** matrices, so the step is compared with the converged
 //! output. The energy-weighted density matrix is not in the fixtures and is only checked by its
-//! sum rule. These tests are ignored by default. Set `SPHAIRA_FIXTURES_DIR` (or place the
-//! default `sphaira-fixtures` directory next to this repository) and run
-//! `cargo test -p sphaira-scf --test m4_fixtures -- --ignored --nocapture`; missing fixtures fail.
+//! sum rule. These tests are ignored by default. Set `SPHAIRA_FIXTURES_DIR` and run
+//! `cargo test -p sphaira-scf --test m4_fixtures -- --ignored --nocapture`.
+//! The tests skip if the variable is unset, unless `SPHAIRA_REQUIRE_FIXTURES=1` is set.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -191,17 +191,11 @@ fn read_out(path: &Path) -> Reference {
     }
 }
 
-fn fixtures_root() -> PathBuf {
-    let root = std::env::var_os("SPHAIRA_FIXTURES_DIR").map_or_else(
-        || Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../sphaira-fixtures"),
-        PathBuf::from,
-    );
-    assert!(
-        root.is_dir(),
-        "private fixtures not found at {}; nothing can be compared",
-        root.display()
-    );
-    root
+#[path = "../../../tests/support/fixtures.rs"]
+mod fixture_support;
+
+fn fixtures_root() -> Option<PathBuf> {
+    fixture_support::fixtures_root("M4 fixture comparison")
 }
 
 fn fixture_dir(root: &Path, name: &str) -> PathBuf {
@@ -416,7 +410,8 @@ fn check_bloch_sums(name: &str, system: &System) {
 #[test]
 #[ignore = "requires private fixtures"]
 fn m4_fixture_h2() {
-    let dir = fixture_dir(&fixtures_root(), "H2");
+    let Some(root) = fixtures_root() else { return };
+    let dir = fixture_dir(&root, "H2");
     let species = [species("H5.0-s1", "H5.0.pao", "H_PBE19.vps")];
     let system = load(&dir, "H2", &species, &[0, 0]);
     compare::<f64>("H2", &system, KMesh::gamma());
@@ -425,7 +420,8 @@ fn m4_fixture_h2() {
 #[test]
 #[ignore = "requires private fixtures"]
 fn m4_fixture_methane() {
-    let dir = fixture_dir(&fixtures_root(), "Methane");
+    let Some(root) = fixtures_root() else { return };
+    let dir = fixture_dir(&root, "Methane");
     let species = [
         species("C5.0-s1p1", "C5.0.pao", "C_PBE19.vps"),
         species("H5.0-s1", "H5.0.pao", "H_PBE19.vps"),
@@ -437,7 +433,8 @@ fn m4_fixture_methane() {
 #[test]
 #[ignore = "requires private fixtures"]
 fn m4_fixture_ndia2() {
-    let dir = fixture_dir(&fixtures_root(), "Ndia2");
+    let Some(root) = fixtures_root() else { return };
+    let dir = fixture_dir(&root, "Ndia2");
     let species = [species("C5.0-s1p1", "C5.0.pao", "C_PBE19.vps")];
     let system = load(&dir, "Ndia2", &species, &[0, 0]);
     let mesh = KMesh::generate([7, 7, 7], KGridMethod::GCenter, true).unwrap();
@@ -451,7 +448,8 @@ fn m4_fixture_ndia2() {
 #[test]
 #[ignore = "known gap: reference H is asymmetric by 1.316e-10 against a 1e-10 gate; needs private fixtures"]
 fn m4_fixture_graphite4_known_gap() {
-    let dir = fixture_dir(&fixtures_root(), "Graphite4");
+    let Some(root) = fixtures_root() else { return };
+    let dir = fixture_dir(&root, "Graphite4");
     let species = [species("C5.0-s2p2", "C5.0.pao", "C_PBE19.vps")];
     let system = load(&dir, "Graphite4", &species, &[0, 0, 0, 0]);
     let mesh = KMesh::generate([5, 5, 1], KGridMethod::GCenter, true).unwrap();
@@ -461,7 +459,7 @@ fn m4_fixture_graphite4_known_gap() {
 #[test]
 #[ignore = "requires private fixtures"]
 fn m4_fixture_gaas() {
-    let root = fixtures_root();
+    let Some(root) = fixtures_root() else { return };
     let dir = fixture_dir(&root, "GaAs");
     let data = root.join("DFT_DATA19");
     let species = [

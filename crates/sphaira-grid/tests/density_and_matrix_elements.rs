@@ -7,7 +7,7 @@
 //! `SimComm` with `P = 1, 2, 3, 5`, bitwise repeatability).
 //!
 //! Private M0 `.scfout` fixture tests (`H2`, `Methane`, `Ndia2`) run locally when
-//! `SPHAIRA_FIXTURES_DIR` is set (or `../../../sphaira-fixtures` exists) and skip in public CI.
+//! `SPHAIRA_FIXTURES_DIR` is set and skip in public CI.
 
 use std::sync::Arc;
 

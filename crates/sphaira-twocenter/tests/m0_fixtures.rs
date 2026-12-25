@@ -7,10 +7,8 @@
 //!
 //! All energy and overlap tolerances are `1e-7` Ha (dimensionless for `S`).
 //!
-//! Locates fixtures via `SPHAIRA_FIXTURES_DIR` if set, otherwise the sibling checkout
-//! `../../../sphaira-fixtures` relative to `CARGO_MANIFEST_DIR`. The fixtures repository is
-//! private: without it the fixture tests print that they are skipped, and with
-//! `SPHAIRA_REQUIRE_FIXTURES=1` missing data is a failure.
+//! Set `SPHAIRA_FIXTURES_DIR` to the private fixtures checkout. If unset, the fixture tests
+//! print that they are skipped, unless `SPHAIRA_REQUIRE_FIXTURES=1` makes it a failure.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -271,32 +269,17 @@ fn read_scfout(path: &Path) -> ScfOut {
     }
 }
 
+#[path = "../../../tests/support/fixtures.rs"]
+mod fixture_support;
+
 /// The fixtures checkout, or `None` (after saying so) if it is absent and not required.
 ///
 /// # Panics
 ///
-/// If it is absent and `SPHAIRA_REQUIRE_FIXTURES=1`, or `SPHAIRA_FIXTURES_DIR` does not exist.
+/// If it is absent and `SPHAIRA_REQUIRE_FIXTURES=1`, or `SPHAIRA_FIXTURES_DIR` is not a
+/// directory.
 fn fixtures_root(test: &str) -> Option<PathBuf> {
-    if let Ok(env_dir) = std::env::var("SPHAIRA_FIXTURES_DIR") {
-        let p = PathBuf::from(env_dir);
-        assert!(
-            p.exists(),
-            "SPHAIRA_FIXTURES_DIR={} does not exist",
-            p.display()
-        );
-        return Some(p);
-    }
-    let sibling = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../sphaira-fixtures");
-    if sibling.exists() {
-        return Some(sibling);
-    }
-    assert!(
-        std::env::var("SPHAIRA_REQUIRE_FIXTURES").as_deref() != Ok("1"),
-        "SPHAIRA_REQUIRE_FIXTURES=1 but {} does not exist; set SPHAIRA_FIXTURES_DIR to the fixture directory",
-        sibling.display()
-    );
-    eprintln!("SKIPPED {test}: sphaira-fixtures not present, nothing was compared");
-    None
+    fixture_support::fixtures_root(test)
 }
 
 fn data_dir() -> PathBuf {

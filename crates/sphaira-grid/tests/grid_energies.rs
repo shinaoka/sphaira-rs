@@ -4,8 +4,8 @@
 //! exchange-correlation", and "Screened interatomic terms: Ucore and UH0"; `grid-poisson-xc.md`
 //! §3, §4).
 //!
-//! The private fixtures (including the collinear `Cr2`, `Mol_MnO` and `HMn`) run locally when `SPHAIRA_FIXTURES_DIR` is set
-//! (or `../../../sphaira-fixtures` exists) and skip in public CI (unless
+//! The private fixtures (including the collinear `Cr2`, `Mol_MnO` and `HMn`) run locally when
+//! `SPHAIRA_FIXTURES_DIR` is set and skip in public CI (unless
 //! `SPHAIRA_REQUIRE_FIXTURES=1` is set). `fixed_input_h2_u_tot` uses only the public `DFT_DATA19`
 //! files and runs everywhere, including public CI.
 
