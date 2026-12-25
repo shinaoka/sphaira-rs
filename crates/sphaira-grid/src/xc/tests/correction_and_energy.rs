@@ -275,6 +275,38 @@ fn atomic_xc_quadrature_single_atom_matches_radial_integral_and_includes_pcc() {
     );
 }
 
+#[test]
+fn atomic_xc_quadrature_uses_table_cutoffs_for_neighbors() {
+    let lattice = [[8.0, 0.0, 0.0], [0.0, 8.0, 0.0], [0.0, 0.0, 8.0]];
+    let structure = Structure::new(
+        lattice,
+        vec![[2.0, 4.0, 4.0], [3.5, 4.0, 4.0]],
+        vec![SpeciesId::new(0); 2],
+        vec![[1.0, 1.0]; 2],
+    )
+    .unwrap();
+    let tables = [gaussian_species_table(1.0, 1.1, 2.0, None)];
+    let small = PairGraph::from_atom_cutoffs(&structure, &[0.5; 2]).unwrap();
+    let full = PairGraph::from_atom_cutoffs(&structure, &[1.0; 2]).unwrap();
+    let layout = OrbitalLayout::from_counts(vec![1, 1]);
+    let evaluate = |graph: &PairGraph| {
+        let partition = AtomPartition::new(&structure, &layout, graph, 1).unwrap();
+        compute_atomic_xc_quadrature_term(
+            &SelfComm,
+            &structure,
+            graph,
+            &partition,
+            &tables,
+            AtomicXcQuadrature {
+                n_radial: 8,
+                n_lebedev: 50,
+            },
+        )
+        .unwrap()
+    };
+    assert_eq!(evaluate(&small), evaluate(&full));
+}
+
 /// Tests overlapping two-atom `ΔE_xc^(0)` with PCC:
 /// 1. When `n = n^a`, adding `ΔE_xc^(0)` cancels the grid egg-box error completely under a
 ///    fractional grid shift!

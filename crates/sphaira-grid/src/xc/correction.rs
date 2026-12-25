@@ -167,7 +167,8 @@ pub fn compute_atomic_xc_grid_term<C: Comm>(
 /// Uses `quadrature.n_radial`-point Gauss–Legendre on `[0, r_{c,I}]`
 /// (`tsci_specials::roots_legendre`) and `quadrature.n_lebedev`-point Lebedev angular quadrature.
 /// Row owners sum over their owned atoms in deterministic `AtomId` order and combine across ranks
-/// via [`Comm::allreduce_ordered`].
+/// via [`Comm::allreduce_ordered`]. The supplied `graph` is checked for atom count;
+/// quadrature neighbors are rebuilt from the species table cutoffs.
 ///
 /// # Errors
 ///
@@ -175,6 +176,8 @@ pub fn compute_atomic_xc_grid_term<C: Comm>(
 ///   unsupported, or `roots_legendre` fails.
 /// * [`GridError::CommMismatch`] / [`GridError::GridMismatch`] if `comm`, `structure`, `graph`,
 ///   `atom_partition`, and `tables` are inconsistent.
+/// * [`GridError::Structure`] if species indices are invalid or the quadrature neighbor graph
+///   cannot be built from the table cutoffs.
 ///
 /// # Examples
 ///
@@ -240,6 +243,13 @@ pub fn compute_atomic_xc_quadrature_term<C: Comm>(
     let leb_wts = leb.weights();
     let leb_weight_sum: f64 = leb_wts.iter().copied().sum();
 
+    let cutoffs: Vec<_> = structure
+        .species_ids()
+        .iter()
+        .map(|species| tables[species.index()].cutoff_radius())
+        .collect();
+    let quadrature_graph = PairGraph::from_atom_cutoffs(structure, &cutoffs)?;
+
     let zero_cell = Cell::new([0, 0, 0]);
     let mut local_energy = 0.0f64;
     let mut neighbors: Vec<([f64; 3], usize, f64)> = Vec::new();
@@ -254,9 +264,9 @@ pub fn compute_atomic_xc_quadrature_term<C: Comm>(
 
         // Collect all non-self neighbor images (J, L) within pair range of atom I.
         neighbors.clear();
-        for pair in graph.row_pairs(atom_i) {
-            let atom_j = graph.pair_col(pair);
-            let cell = graph.pair_cell(pair);
+        for pair in quadrature_graph.row_pairs(atom_i) {
+            let atom_j = quadrature_graph.pair_col(pair);
+            let cell = quadrature_graph.pair_cell(pair);
             if atom_j == atom_i && cell == zero_cell {
                 continue;
             }
