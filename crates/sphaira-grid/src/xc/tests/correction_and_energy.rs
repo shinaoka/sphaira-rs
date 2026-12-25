@@ -173,6 +173,39 @@ fn gaussian_species_table(
     SpeciesGridTables::from_tables(z_val, rc, Some(na_tab), pcc_tab, None).unwrap()
 }
 
+#[test]
+fn atomic_xc_quadrature_uses_table_cutoffs_for_neighbor_coverage() {
+    let lattice = [[8.0, 0.0, 0.0], [0.0, 8.0, 0.0], [0.0, 0.0, 8.0]];
+    let structure = Structure::new(
+        lattice,
+        vec![[0.0; 3], [1.5, 0.0, 0.0]],
+        vec![SpeciesId::new(0); 2],
+        vec![[1.0, 1.0]; 2],
+    )
+    .unwrap();
+    let undersized = PairGraph::from_atom_cutoffs(&structure, &[0.5; 2]).unwrap();
+    let full = PairGraph::from_atom_cutoffs(&structure, &[1.0; 2]).unwrap();
+    assert_eq!(undersized.n_pairs(), 2);
+    assert_eq!(full.n_pairs(), 4);
+    let layout = OrbitalLayout::from_counts(vec![1; 2]);
+    let partition = AtomPartition::new(&structure, &layout, &undersized, 1).unwrap();
+    let tables = [gaussian_species_table(1.0, 1.0, 1.0, None)];
+    let evaluate = |graph| {
+        compute_atomic_xc_quadrature_term(
+            &SelfComm,
+            &structure,
+            graph,
+            &partition,
+            &tables,
+            AtomicXcQuadrature::default(),
+        )
+        .unwrap()
+    };
+    let expected = evaluate(&full);
+    assert!(expected.is_finite() && expected < 0.0);
+    assert_eq!(evaluate(&undersized), expected);
+}
+
 /// Verifies that for a single isolated atom with PCC, `compute_atomic_xc_quadrature_term`
 /// reproduces the exact 1D radial integral `4π ∫_0^{r_c} r^2 (n^a + n^pcc) ε^CA(n^a + n^pcc) dr`
 /// (confirming PCC enters BOTH as weight and inside `ε^CA`, `energy-force.md`).

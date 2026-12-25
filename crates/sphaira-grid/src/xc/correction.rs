@@ -167,10 +167,13 @@ pub fn compute_atomic_xc_grid_term<C: Comm>(
 /// Uses `quadrature.n_radial`-point Gauss–Legendre on `[0, r_{c,I}]`
 /// (`tsci_specials::roots_legendre`) and `quadrature.n_lebedev`-point Lebedev angular quadrature.
 /// Row owners sum over their owned atoms in deterministic `AtomId` order and combine across ranks
-/// via [`Comm::allreduce_ordered`].
+/// via [`Comm::allreduce_ordered`]. The supplied `graph` is checked only for its atom count;
+/// quadrature neighbors are rebuilt from the species table cutoffs.
 ///
 /// # Errors
 ///
+/// * [`GridError::Structure`] if an atom's species is out of range or the neighbor graph
+///   cannot be built from the table cutoffs (for example, if periodic image indices overflow).
 /// * [`GridError::InvalidParameter`] if `quadrature.n_radial == 0`, `quadrature.n_lebedev` is
 ///   unsupported, or `roots_legendre` fails.
 /// * [`GridError::CommMismatch`] / [`GridError::GridMismatch`] if `comm`, `structure`, `graph`,
@@ -229,6 +232,12 @@ pub fn compute_atomic_xc_quadrature_term<C: Comm>(
         });
     }
     structure.validate_species_count(tables.len())?;
+    let atom_cutoffs: Vec<_> = structure
+        .species_ids()
+        .iter()
+        .map(|species| tables[species.index()].cutoff_radius())
+        .collect();
+    let quadrature_graph = PairGraph::from_atom_cutoffs(structure, &atom_cutoffs)?;
 
     let gl_rule = tsci_specials::roots_legendre(quadrature.n_radial).map_err(|e| {
         GridError::InvalidParameter {
@@ -254,9 +263,9 @@ pub fn compute_atomic_xc_quadrature_term<C: Comm>(
 
         // Collect all non-self neighbor images (J, L) within pair range of atom I.
         neighbors.clear();
-        for pair in graph.row_pairs(atom_i) {
-            let atom_j = graph.pair_col(pair);
-            let cell = graph.pair_cell(pair);
+        for pair in quadrature_graph.row_pairs(atom_i) {
+            let atom_j = quadrature_graph.pair_col(pair);
+            let cell = quadrature_graph.pair_cell(pair);
             if atom_j == atom_i && cell == zero_cell {
                 continue;
             }
