@@ -141,10 +141,12 @@ impl WaveNumberTable {
         }
         let v = &self.values;
         let n = v.len();
-        let s = k / self.dk;
-        if s > (n - 1) as f64 {
+        // Compare `k` against the last stored knot `(n - 1) * dk` directly: `k / dk` can
+        // round above `n - 1` at the exact last knot (e.g. n = 4, dk = 0.1).
+        if k > (n - 1) as f64 * self.dk {
             return 0.0;
         }
+        let s = (k / self.dk).min((n - 1) as f64);
         // INVARIANT: n >= 4 is enforced by the constructors. The first interval uses the cubic
         // of the second (`t < 0`), so `1 <= i <= n - 2`.
         let i = (s.floor() as usize).clamp(1, n - 2);
