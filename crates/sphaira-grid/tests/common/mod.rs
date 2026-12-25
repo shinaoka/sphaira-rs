@@ -29,8 +29,7 @@ pub fn fixtures_root() -> Option<PathBuf> {
     }
     assert!(
         std::env::var("SPHAIRA_REQUIRE_FIXTURES").as_deref() != Ok("1"),
-        "SPHAIRA_REQUIRE_FIXTURES=1 but {} does not exist; clone shinaoka/sphaira-fixtures there \
-         or set SPHAIRA_FIXTURES_DIR",
+        "SPHAIRA_REQUIRE_FIXTURES=1 but {} does not exist; set SPHAIRA_FIXTURES_DIR to the fixture directory",
         sibling.display()
     );
     None

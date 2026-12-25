@@ -44,7 +44,7 @@ Ha. The fixtures repository is private, so public CI skips them; run them with
 SPHAIRA_REQUIRE_FIXTURES=1 cargo test -p sphaira-twocenter --test m0_fixtures -- --nocapture
 ```
 
-with `sphaira-fixtures` checked out next to this repository (or `SPHAIRA_FIXTURES_DIR` set).
+with `SPHAIRA_FIXTURES_DIR` set to the fixture directory.
 
 The grid energies of the same systems are compared by
 `cargo test -p sphaira-grid --test grid_energies -- --nocapture`. `UH1` and `Uxc` of all three agree at `1e-7` Ha.
@@ -114,5 +114,5 @@ co-workers, <https://www.openmx-square.org/>) is stated and related OpenMX paper
 published.
 
 `sphaira-rs` does not fetch `DFT_DATA19` automatically: tests that need additional elements or cutoffs read them from a
-local checkout of `shinaoka/sphaira-fixtures` (`DFT_DATA19/`), and users running `sphaira-cli` for other species pass a
+local fixture directory (`DFT_DATA19/`), and users running `sphaira-cli` for other species pass a
 local `DFT_DATA19` directory via `--data`.
