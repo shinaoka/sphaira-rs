@@ -52,6 +52,15 @@ The grid energies of the same systems are compared by
 First goal: a self-consistent field (SCF) calculation (Cluster and Band, non-spin-polarized and collinear spin,
 LDA and GGA-PBE) whose total energy agrees with the reference implementation on small systems.
 
+## Test data: OpenMX `DFT_DATA19`
+
+The fixtures use `.pao` and `.vps` input data from the standard `DFT_DATA19` database of OpenMX (T. Ozaki and
+co-workers, <https://www.openmx-square.org/>), not OpenMX source code. The data come from the OpenMX 4.0 reference
+build (`dc1394/openmx4.0_gpu` at commit `3871b1f0fb880aa1ee3b3201e7f51d6bdf6c6e96`).
+As documented in [`shinaoka/ab-initio-common-rust-substrate` at `34c1c3c` (`src/process/license.md`)](https://github.com/shinaoka/ab-initio-common-rust-substrate/blob/34c1c3c/src/process/license.md),
+the PAO and VPS databases may be incorporated and redistributed in fixtures provided the origin above is stated
+and related OpenMX papers are cited when results are published.
+
 ## Specification version
 
 The specification version this repository is built against is recorded in [`SPEC_VERSION`](SPEC_VERSION)
