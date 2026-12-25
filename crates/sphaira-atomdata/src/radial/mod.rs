@@ -350,9 +350,9 @@ impl RadialTable {
                     (self.values[0] + slope * (r - r_min), slope)
                 }
                 InnerBehavior::EvenQuadratic => {
-                    let slope = self.spline(r_min).1;
-                    let a = slope / (2.0 * r_min);
-                    let b = self.values[0] - a * r_min * r_min;
+                    let (v0, d0) = self.spline(r_min);
+                    let a = d0 / (2.0 * r_min);
+                    let b = v0 - a * r_min * r_min;
                     (a * r * r + b, 2.0 * a * r)
                 }
             };

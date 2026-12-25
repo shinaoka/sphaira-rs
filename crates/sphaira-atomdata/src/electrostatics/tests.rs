@@ -40,6 +40,27 @@ fn atomic_hartree_beyond_last_knot_keeps_the_last_density() {
     assert!((vh + 3.0 * PI).abs() < 1e-12 * 24.0 * PI, "V(4)={vh}");
 }
 
+/// Mismatched density/radius grids: the VPS grid can extend below or above the density table
+/// (`neutral-atom.md` §1.5 (i)-(ii)). Below the first density knot the missing inner part is
+/// dropped; above the last knot the density keeps its last value and both integrals split at
+/// `ln R`, so the same analytic expression holds for every `R >= 1`.
+#[test]
+fn atomic_hartree_mismatched_grid_spans_both_ends() {
+    let radii = [0.5, 1.0, 1.5, 2.0, 3.0, 4.0];
+    let vh = atomic_hartree_at(&hartree_shell(), &radii).unwrap();
+    for (r, got) in radii.into_iter().zip(vh) {
+        let expected = if r < 1.0 {
+            6.0 * PI
+        } else {
+            4.0 * PI * ((r.powi(3) - 1.0) / (3.0 * r) + (4.0 - r * r) / 2.0)
+        };
+        assert!(
+            (got - expected).abs() < 1e-12 * expected.abs().max(1.0),
+            "r={r}: got={got}, expected={expected}"
+        );
+    }
+}
+
 #[test]
 fn atomic_hartree_matches_analytic_gaussian_density() {
     // n^a(r) = Z (alpha / pi)^{3/2} exp(-alpha r^2) -> V^a_H(r) = Z erf(sqrt(alpha) r) / r.
