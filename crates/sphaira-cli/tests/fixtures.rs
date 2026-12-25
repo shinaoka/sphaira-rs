@@ -379,48 +379,62 @@ fn fixture_benzene_acceptance_utot_f32() {
     check_acceptance("Benzene");
 }
 
-/// Collinear spin-polarized acceptance checks (`sphaira-rs#8`): converged `Utot` in `f32` orbital
-/// precision and total spin moment against the reference `.out`.
-fn check_spin_acceptance(name: &str, expected_spin_moment: f64) {
+/// Collinear spin-polarized run (`sphaira-rs#8`) with the grid orbital values in single precision:
+/// iteration count, total spin moment and the energies `terms` (all of them if empty) against the
+/// reference `.out`.
+fn check_spin_acceptance(name: &str, expected_spin_moment: f64, terms: &[&str]) {
     let root = fixtures();
     let reference = read(&root.join(format!("#2/{name}/{name}.out")));
     let result = run(&root, name, None, OrbitalPrecision::F32);
     assert!(result.converged, "{name} did not converge");
+    let iterations = reference.lines().filter(|l| l.contains("SCF= ")).count();
+    assert_eq!(result.history.len(), iterations, "{name}: iteration count");
     let last = result.history.last().unwrap();
     assert!(
         (last.total_spin_moment - expected_spin_moment).abs() < 1e-5,
         "{name}: spin moment {} ref {expected_spin_moment}",
         last.total_spin_moment
     );
-    let mut terms: Vec<_> = last
+    let mut compared: Vec<_> = last
         .energy
         .labeled()
         .iter()
+        .filter(|(term, _)| terms.is_empty() || terms.contains(term))
         .map(|&(term, got)| (term, got, converged_value(&reference, term)))
         .collect();
-    terms.reverse();
-    assert_terms(name, &terms);
+    assert!(!compared.is_empty() && compared.len() >= terms.len());
+    compared.reverse();
+    assert_terms(name, &compared);
+}
+
+// "ours - reference" of `Utot` (Ha): Cr2 +1.7e-8, Mol_MnO -2.1e-9, HMn -1.6e-9.
+
+#[test]
+#[ignore = "requires private fixtures"]
+fn fixture_cr2_spin_moment_and_acceptance_f32() {
+    check_spin_acceptance("Cr2", 0.0, &[]);
 }
 
 #[test]
-// known gap: Utot -8.70e-7 Ha, gate 1e-7 Ha, measured before #52 (sphaira-rs#8).
 #[ignore = "requires private fixtures"]
-fn fixture_cr2_spin_moment_and_acceptance_f32_known_gap() {
-    check_spin_acceptance("Cr2", 0.0);
+fn fixture_mol_mno_spin_moment_and_acceptance_f32() {
+    check_spin_acceptance("Mol_MnO", 5.0, &[]);
 }
 
+/// The acceptance of `sphaira-rs#8`; every term is compared by the `_known_gap` test below.
 #[test]
-// known gap: Utot -1.94e-7 Ha, gate 1e-7 Ha, measured before #52 (sphaira-rs#8).
 #[ignore = "requires private fixtures"]
-fn fixture_mol_mno_spin_moment_and_acceptance_f32_known_gap() {
-    check_spin_acceptance("Mol_MnO", 5.0);
+fn fixture_hmn_spin_moment_and_acceptance_utot_f32() {
+    check_spin_acceptance("HMn", 4.0, &["Utot"]);
 }
 
+/// Only the band energy `Uele`, which is not part of `Utot`, misses the gate. With the reference
+/// density matrix every term of `Utot` agrees within 2e-9 Ha
+/// (`sphaira-grid`, `fixture_hmn_fixed_dm_u_tot`).
 #[test]
-// known gap: Utot -4.77e-7 Ha, gate 1e-7 Ha, measured before #52 (sphaira-rs#8).
-#[ignore = "requires private fixtures"]
+#[ignore = "known gap: Uele +1.09e-7 Ha, gate 1e-7 Ha; Utot agrees; needs private fixtures"]
 fn fixture_hmn_spin_moment_and_acceptance_f32_known_gap() {
-    check_spin_acceptance("HMn", 4.0);
+    check_spin_acceptance("HMn", 4.0, &[]);
 }
 
 // --- M6 Band SCF fixtures (`sphaira-rs#7`): Ndia2, Graphite4, GaAs ---

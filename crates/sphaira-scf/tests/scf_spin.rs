@@ -8,13 +8,16 @@
 //!    populations and negated total spin moment, identical across rank counts (`SimComm`).
 //! 3. `scf.pcc.opencore`: on an atom with partial core density (`C_PBE19`), `Up` and `Down`
 //!    satisfy spin-flip symmetry and differ from `Balanced`.
+//! 4. `spin_polarized` on the `Band` path is an input error.
 
 use std::path::Path;
 
 use sphaira_atomdata::SpeciesData;
 use sphaira_comm::{Comm, SelfComm, SimComm, SpeciesId};
 use sphaira_grid::{OrbitalPrecision, PccOpenCore, XcFunctional};
-use sphaira_scf::{ClusterScf, IterationRecord, MixingMethod, MixingParams, ScfParams, SolverPath};
+use sphaira_scf::{
+    ClusterScf, IterationRecord, MixingMethod, MixingParams, ScfError, ScfParams, SolverPath,
+};
 use sphaira_structure::{KGridMethod, Structure};
 
 fn data_dir() -> std::path::PathBuf {
@@ -299,5 +302,39 @@ fn pcc_open_core_spin_flip_symmetry_and_distinct_from_balanced() {
         "opencore Up ({:.8}) should differ from Balanced ({:.8})",
         rec_up.energy.total(),
         rec_bal.energy.total()
+    );
+}
+
+#[test]
+fn band_path_rejects_spin_polarization() {
+    let species = [h_species()];
+    let structure = Structure::new(
+        [[12.0, 0.0, 0.0], [0.0, 12.0, 0.0], [0.0, 0.0, 12.0]],
+        vec![[0.0; 3]],
+        vec![SpeciesId::new(0)],
+        vec![[1.0, 0.0]],
+    )
+    .unwrap();
+    let params = ScfParams {
+        solver: SolverPath::Band,
+        kgrid: [2, 1, 1],
+        kgrid_method: KGridMethod::GCenter,
+        xc: XcFunctional::GgaPbe,
+        spin_polarized: true,
+        pcc_open_core: Vec::new(),
+        energy_cutoff_ry: 40.0,
+        ngrid: None,
+        temperature: 300.0,
+        charge: 0.0,
+        max_iterations: 1,
+        criterion: 1e-10,
+        vna_projector: true,
+        orbital_precision: OrbitalPrecision::F64,
+        mixing: MixingParams::default(),
+    };
+    let error = ClusterScf::new(&structure, &species, params, &SelfComm).unwrap_err();
+    assert!(
+        matches!(&error, ScfError::Input { detail } if detail.contains("Cluster")),
+        "{error:?}"
     );
 }

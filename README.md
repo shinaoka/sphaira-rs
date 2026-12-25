@@ -43,16 +43,16 @@ SPHAIRA_REQUIRE_FIXTURES=1 cargo test -p sphaira-twocenter --test m0_fixtures --
 
 with `SPHAIRA_FIXTURES_DIR` set to the fixture directory.
 
-The grid energies of H2, methane, diamond (Ndia2), Cr2, Mol_MnO and HMn are compared by
-`cargo test -p sphaira-grid --test grid_energies -- --nocapture`. The last measurement of this
-comparison is historical: it was made at an earlier head of the spin branch, before
-[#52](https://github.com/shinaoka/sphaira-rs/pull/52) (`a2141de`) changed the PAO tables and the `V_NA` projector
-overlaps, and has not been repeated since. At that time `UH1`, `Uxc0` and `Uxc1` of all six agreed at the `1e-7` Ha
-gate. The collinear spin-polarized Cluster SCF fixtures of
-[sphaira-rs#8](https://github.com/shinaoka/sphaira-rs/issues/8) were also last measured before #52, and not since: at
-that time the spin moments agreed (`Cr2`: `0.000`, `Mol_MnO`: `5.000`, `HMn`: `4.000` μB), and `Utot` differed from the reference by `-8.70e-7` Ha (`Cr2`), `-1.94e-7` Ha (`Mol_MnO`) and
-`-4.77e-7` Ha (`HMn`) in `--orbital-precision f32`, which was traced to the two-center `S`/`Ukin` terms of `Cr8.0` and
-`Mn8.0`.
+The grid energies `UH1`, `Uxc0` and `Uxc1`, and the full fixed-density `Utot` with each of its terms, are compared by
+`cargo test -p sphaira-grid --test grid_energies -- --nocapture` for the reference's own density matrix, including the
+two spin channels of Cr2, Mol_MnO and HMn. All agree within `1e-7` Ha.
+
+The collinear spin-polarized Cluster SCF fixtures of
+[sphaira-rs#8](https://github.com/shinaoka/sphaira-rs/issues/8) meet the `1e-7` Ha gate on `Utot` with
+`--orbital-precision f32`: `+1.7e-8` Ha (Cr2), `-2.1e-9` Ha (Mol_MnO) and `-1.6e-9` Ha (HMn), with the reference's
+iteration counts and spin moments (`0`, `5` and `4` μB). Every other energy term agrees within the gate as well, except
+the band energy `Uele` of HMn (`+1.09e-7` Ha), which is not part of `Utot`. In double precision `Utot` also meets the
+gate, but `Uele` differs by up to `1.0e-6` Ha (Cr2).
 
 First goal: a self-consistent field (SCF) calculation (Cluster and Band, non-spin-polarized and collinear spin,
 LDA and GGA-PBE) whose total energy agrees with the reference implementation on small systems.
