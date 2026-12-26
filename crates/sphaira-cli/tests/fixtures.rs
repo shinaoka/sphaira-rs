@@ -532,7 +532,15 @@ fn check_forces(name: &str) {
         let ours = forces.total.as_flattened().iter();
         let largest = ours
             .zip(reference.as_flattened())
-            .map(|(a, b)| (a - b).abs())
+            .map(|(a, b)| {
+                let difference = (a - b).abs();
+                // `f64::max` drops a NaN.
+                assert!(
+                    difference.is_finite(),
+                    "{name} {precision:?}: non-finite force difference, {a} and {b}"
+                );
+                difference
+            })
             .fold(0.0, f64::max);
         println!("{name} {precision:?}: largest force difference {largest:.3e} Ha/bohr");
         largest

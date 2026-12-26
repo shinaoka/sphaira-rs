@@ -199,6 +199,11 @@ impl Case {
             let fd = -(pair[0] - pair[1]) / (2.0 * h);
             let difference = forces.total[atom][axis] - fd;
             println!("{name}: h={h:e} axis={axis} fd={fd:+.10} analytic-fd={difference:+.3e}");
+            // `f64::max` and `f64::min` drop a NaN, so it must not reach the callers' folds.
+            assert!(
+                difference.is_finite(),
+                "{name}: h={h:e} axis={axis}: non-finite difference {difference}"
+            );
             differences[i / axes.len()].push(difference.abs());
         }
         differences
