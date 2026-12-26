@@ -8,16 +8,15 @@
 //!    populations and negated total spin moment, identical across rank counts (`SimComm`).
 //! 3. `scf.pcc.opencore`: on an atom with partial core density (`C_PBE19`), `Up` and `Down`
 //!    satisfy spin-flip symmetry and differ from `Balanced`.
-//! 4. `spin_polarized` on the `Band` path is an input error.
+//! 4. Spin-polarized `Band` SCF uses the spin-resolved Hamiltonian per k point and spin, reports
+//!    per-channel band energies whose sum is `Uele`, and reproduces the non-magnetic solution.
 
 use std::path::Path;
 
 use sphaira_atomdata::SpeciesData;
 use sphaira_comm::{Comm, SelfComm, SimComm, SpeciesId};
 use sphaira_grid::{OrbitalPrecision, PccOpenCore, XcFunctional, ZetaClampRule};
-use sphaira_scf::{
-    ClusterScf, IterationRecord, MixingMethod, MixingParams, ScfError, ScfParams, SolverPath,
-};
+use sphaira_scf::{ClusterScf, IterationRecord, MixingMethod, MixingParams, ScfParams, SolverPath};
 use sphaira_structure::{KGridMethod, Structure};
 
 fn data_dir() -> std::path::PathBuf {
@@ -371,36 +370,144 @@ fn pcc_open_core_spin_flip_symmetry_and_distinct_from_balanced() {
 }
 
 #[test]
-fn band_path_rejects_spin_polarization() {
+fn non_magnetic_h2_spin_on_reproduces_spin_off_on_band_path() {
     let species = [h_species()];
     let structure = Structure::new(
-        [[12.0, 0.0, 0.0], [0.0, 12.0, 0.0], [0.0, 0.0, 12.0]],
-        vec![[0.0; 3]],
-        vec![SpeciesId::new(0)],
-        vec![[1.0, 0.0]],
+        [[7.0, 0.8, 0.0], [0.0, 7.0, 0.0], [0.0, 0.0, 7.0]],
+        vec![[0.0, 0.0, 0.0], [1.4, 0.2, 0.0]],
+        vec![SpeciesId::new(0); 2],
+        vec![[0.5, 0.5]; 2],
     )
     .unwrap();
+    let base = ScfParams {
+        solver: SolverPath::Band,
+        kgrid: [2, 2, 2],
+        kgrid_method: KGridMethod::Regular,
+        xc: XcFunctional::GgaPbe,
+        spin_polarized: false,
+        pcc_open_core: Vec::new(),
+        energy_cutoff_ry: 40.0,
+        ngrid: Some([8, 8, 8]),
+        temperature: 300.0,
+        charge: 0.0,
+        max_iterations: 60,
+        criterion: 1e-7,
+        vna_projector: true,
+        orbital_precision: OrbitalPrecision::F64,
+        zeta_clamp: ZetaClampRule::Symmetric,
+        mixing: MixingParams {
+            method: MixingMethod::RmmDiisk,
+            init_weight: 0.3,
+            min_weight: 0.001,
+            max_weight: 0.7,
+            history: 5,
+            start_pulay: 5,
+            every_pulay: 1,
+            kerker_factor: None,
+        },
+    };
+    let mut spin_on = base.clone();
+    spin_on.spin_polarized = true;
+
+    let (conv_off, rec_off) = run_one(&structure, &species, base, &SelfComm);
+    let (conv_on, rec_on) = run_one(&structure, &species, spin_on, &SelfComm);
+    assert!(
+        conv_off && conv_on,
+        "spin off {conv_off}, spin on {conv_on}"
+    );
+
+    for ((label, off), (_, on)) in rec_off
+        .energy
+        .labeled()
+        .iter()
+        .zip(rec_on.energy.labeled().iter())
+    {
+        assert!(
+            (off - on).abs() < 1e-8,
+            "{label}: spin_off={off:.12} spin_on={on:.12} diff={:+.3e}",
+            on - off
+        );
+    }
+    assert!(
+        (rec_on.band_energy_spin[0] - rec_on.band_energy_spin[1]).abs() < 1e-12,
+        "non-magnetic Band channels differ: {:?}",
+        rec_on.band_energy_spin
+    );
+    assert_eq!(
+        rec_on.band_energy_spin[0] + rec_on.band_energy_spin[1],
+        rec_on.energy.u_ele
+    );
+    assert!(
+        (rec_on.energy.total() - rec_on.energy.harris_total()).abs() < 1e-8,
+        "Harris-Utot mismatch: {:+.3e}",
+        rec_on.energy.harris_total() - rec_on.energy.total()
+    );
+    assert!(rec_on.total_spin_moment.abs() < 1e-12);
+    for &[up, dn] in &rec_on.spin_populations {
+        assert!((up - 0.5).abs() < 1e-9 && (dn - 0.5).abs() < 1e-9);
+    }
+}
+
+#[test]
+fn spin_polarized_band_path_reports_per_channel_band_energies() {
+    let species = [h_species()];
+    let make_structure = |init: [f64; 2]| {
+        Structure::new(
+            [[10.0, 0.0, 0.0], [0.0, 10.0, 0.0], [0.0, 0.0, 10.0]],
+            vec![[0.0; 3]],
+            vec![SpeciesId::new(0)],
+            vec![init],
+        )
+        .unwrap()
+    };
     let params = ScfParams {
         solver: SolverPath::Band,
         kgrid: [2, 1, 1],
-        kgrid_method: KGridMethod::GCenter,
-        xc: XcFunctional::GgaPbe,
+        kgrid_method: KGridMethod::Regular,
+        xc: XcFunctional::LsdaCaPz,
         spin_polarized: true,
         pcc_open_core: Vec::new(),
         energy_cutoff_ry: 40.0,
         ngrid: None,
         temperature: 300.0,
         charge: 0.0,
-        max_iterations: 1,
+        max_iterations: 40,
         criterion: 1e-10,
         vna_projector: true,
         orbital_precision: OrbitalPrecision::F64,
         zeta_clamp: ZetaClampRule::Symmetric,
-        mixing: MixingParams::default(),
+        mixing: MixingParams {
+            method: MixingMethod::RmmDiisk,
+            start_pulay: 4,
+            history: 10,
+            ..MixingParams::default()
+        },
     };
-    let error = ClusterScf::new(&structure, &species, params, &SelfComm).unwrap_err();
-    assert!(
-        matches!(&error, ScfError::Input { detail } if detail.contains("Cluster")),
-        "{error:?}"
+
+    let (conv_u, rec_u) = run_one(
+        &make_structure([1.0, 0.0]),
+        &species,
+        params.clone(),
+        &SelfComm,
     );
+    let (conv_d, rec_d) = run_one(&make_structure([0.0, 1.0]), &species, params, &SelfComm);
+    assert!(conv_u && conv_d, "converged: up={conv_u} down={conv_d}");
+
+    let [up, down] = rec_u.band_energy_spin;
+    assert!(
+        (up - down).abs() > 1e-2,
+        "fully polarized H must have distinct channel band energies: up={up:.12} down={down:.12}"
+    );
+    assert_eq!(up + down, rec_u.energy.u_ele);
+    assert!((rec_u.energy.u_ele - rec_d.energy.u_ele).abs() < 1e-10);
+    assert!((up - rec_d.band_energy_spin[1]).abs() < 1e-10);
+    assert!((down - rec_d.band_energy_spin[0]).abs() < 1e-10);
+    assert!((rec_u.energy.total() - rec_d.energy.total()).abs() < 1e-10);
+    assert!(
+        (rec_u.energy.total() - rec_u.energy.harris_total()).abs() < 1e-9,
+        "Harris-Utot mismatch: {:+.3e}",
+        rec_u.energy.harris_total() - rec_u.energy.total()
+    );
+    assert!((rec_u.total_spin_moment - 1.0).abs() < 1e-6);
+    assert!((rec_d.total_spin_moment + 1.0).abs() < 1e-6);
 }

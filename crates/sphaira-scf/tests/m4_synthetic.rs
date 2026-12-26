@@ -206,6 +206,19 @@ fn check_step<T: StageScalar>(mesh: KMesh, n_spin: usize, inner: impl Fn(&[T], &
     assert!((n_e - N_ELECTRONS).abs() < 1e-12, "{n_e}");
     assert!((band - occ.band_energy).abs() < 1e-12);
     assert!((band_e - occ.band_energy).abs() < 1e-12);
+    assert_eq!(
+        occ.band_energy_spin[0] + occ.band_energy_spin[1],
+        occ.band_energy
+    );
+    for (spin, &band_energy) in occ.band_energy_spin.iter().enumerate().take(n_spin) {
+        let h_identity = trace(&out.density, &h, spin);
+        let es_identity = trace(&out.energy_density, &s, spin);
+        assert!((band_energy - h_identity).abs() < 1e-12);
+        assert!((band_energy - es_identity).abs() < 1e-12);
+    }
+    if n_spin == 1 {
+        assert_eq!(occ.band_energy_spin[0], occ.band_energy_spin[1]);
+    }
     out.density.check_hermitian(&SelfComm, 1e-12).unwrap();
 }
 
@@ -468,6 +481,10 @@ fn chemical_potential_warns_and_rejects_impossible_counts() {
     assert_eq!(
         occ.band_energy,
         2.0 * (-0.5 * occ.f[0][0][0] + 0.5 * occ.f[0][0][1])
+    );
+    assert_eq!(
+        occ.band_energy_spin,
+        [0.5 * occ.band_energy, 0.5 * occ.band_energy]
     );
     assert_eq!(occ.last_state_warning, None);
     // Half filling of the upper level: its occupation is reported.

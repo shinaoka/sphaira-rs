@@ -3,7 +3,7 @@
 //! The eigenvalue stage of one iteration ([`EigenStage`]: the generalized eigenproblem with
 //! regularization of `S`, chemical potential, occupations, density matrix), the mixing methods
 //! `Simple`, `RMM-DIIS`, `Kerker` and `RMM-DIISK` ([`Mixer`]), the total-energy terms
-//! ([`EnergyTerms`]) and the collinear `Cluster` and non-spin-polarized `Band` SCF ([`Scf`]).
+//! ([`EnergyTerms`]) and the collinear `Cluster` and `Band` SCF ([`Scf`]).
 
 pub mod driver;
 pub mod eigen;

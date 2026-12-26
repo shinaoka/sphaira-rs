@@ -1,4 +1,4 @@
-//! Collinear `Cluster` and non-spin-polarized `Band` SCF driver (`density-mixing.md`, "Overview of the SCF
+//! Collinear `Cluster` and `Band` SCF driver (`density-mixing.md`, "Overview of the SCF
 //! loop"; `data-structures.md` §8).
 //!
 //! One iteration is the sequence of stages: Hamiltonian of the input density, Hamiltonian mixing
@@ -107,6 +107,9 @@ pub struct IterationRecord {
     pub total_spin_moment: f64,
     /// Chemical potential in Hartree.
     pub mu: f64,
+    /// Per-channel band energies `[up, down]` in Hartree (`band_energy_spin[0] +
+    /// band_energy_spin[1] == energy.u_ele`).
+    pub band_energy_spin: [f64; 2],
     /// Energy terms of the output density matrix.
     pub energy: EnergyTerms,
 }
@@ -122,8 +125,7 @@ pub struct ScfResult {
     pub density: BlockMatrix<f64>,
 }
 
-/// Structure-dependent data of a collinear `Cluster` or non-spin-polarized `Band` SCF, built once per
-/// geometry.
+/// Structure-dependent data of a collinear `Cluster` or `Band` SCF, built once per geometry.
 ///
 /// All methods taking a communicator are collective.
 pub struct Scf<'a> {
@@ -173,9 +175,9 @@ impl<'a> Scf<'a> {
     ///
     /// # Errors
     ///
-    /// - [`ScfError::Input`] if `params.spin_polarized` is combined with [`XcFunctional::LdaCaPz`],
-    ///   if `params.pcc_open_core` is neither empty nor of length `species.len()`, or if
-    ///   `params.spin_polarized` is set and the selected solver path is [`SolverPath::Band`].
+    /// - [`ScfError::Input`] if `params.spin_polarized` is combined with a functional that does
+    ///   not support spin polarization, or if `params.pcc_open_core` is neither empty nor of
+    ///   length `species.len()`.
     /// - Errors of the structure, k-mesh, two-center and grid builders.
     pub fn new<C: Comm>(
         structure: &'a Structure,
@@ -208,11 +210,6 @@ impl<'a> Scf<'a> {
             SolverPath::Band => KMesh::generate(params.kgrid, params.kgrid_method, true)?,
         };
         let solver_path = SolverPath::select(params.solver, &mesh);
-        if params.spin_polarized && solver_path == SolverPath::Band {
-            return Err(ScfError::Input {
-                detail: "collinear spin polarization is only supported on the Cluster path".into(),
-            });
-        }
 
         let layout = Arc::new(OrbitalLayout::new(structure, species)?);
         let graph = Arc::new(PairGraph::from_species(structure, species)?);
@@ -538,6 +535,7 @@ impl<'a> Scf<'a> {
             )?;
             density = step.density;
             let u_ele = step.occupations.band_energy;
+            let band_energy_spin = step.occupations.band_energy_spin;
 
             let out = self.density(&density, comm)?;
             let out_potentials = self.potentials(&out, comm)?;
@@ -585,6 +583,7 @@ impl<'a> Scf<'a> {
                 spin_populations,
                 total_spin_moment,
                 mu: step.occupations.mu,
+                band_energy_spin,
                 energy,
             };
             report(&record);

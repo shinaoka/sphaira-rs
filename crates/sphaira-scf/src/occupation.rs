@@ -46,8 +46,13 @@ pub struct Occupations {
     pub f: Vec<Vec<Vec<f64>>>,
     /// `N(μ)`, including the spin factor.
     pub n_electrons: f64,
-    /// Band energy `U_ele` including the spin factor.
+    /// Band energy `U_ele` including the spin factor (`band_energy_spin[0] + band_energy_spin[1]`).
     pub band_energy: f64,
+    /// Per-channel band energies `[up, down]` in Hartree (`density-mixing.md` §1, "Band energy"):
+    /// `U_ele^σ = Σ_k w_k Σ_n f^σ_n e^σ_n`. With one stored spin channel (`g_s = 2`), both
+    /// entries are `U_ele / 2`; with collinear spin (`g_s = 1`), they are the up and down
+    /// channels. Their sum is [`Self::band_energy`].
+    pub band_energy_spin: [f64; 2],
     /// Largest occupation of the last computed state over all k points and spins, if it exceeds
     /// `1e-12`: the number of computed states should then be increased.
     pub last_state_warning: Option<f64>,
@@ -152,7 +157,28 @@ pub fn chemical_potential(
                 .collect()
         })
         .collect();
-    let band_energy = sum(&|e| fermi(e, mu, kt) * e);
+    let channel = |spin: usize| -> f64 {
+        let mut total = 0.0;
+        for ((k, &w), fk) in eigenvalues.iter().zip(weights).zip(&f) {
+            let mut at_k = 0.0;
+            for (&e, &occ) in k[spin].iter().zip(&fk[spin]) {
+                at_k += occ * e;
+            }
+            total += w as f64 * at_k;
+        }
+        total / total_weight
+    };
+    let band_energy_spin = if n_spin == 1 {
+        let one = channel(0);
+        [one, one]
+    } else {
+        [channel(0), channel(1)]
+    };
+    let band_energy = if n_spin == 1 {
+        2.0 * band_energy_spin[0]
+    } else {
+        band_energy_spin[0] + band_energy_spin[1]
+    };
     let last = f
         .iter()
         .flatten()
@@ -163,6 +189,7 @@ pub fn chemical_potential(
         f,
         n_electrons: count,
         band_energy,
+        band_energy_spin,
         last_state_warning: (last > LAST_STATE_THRESHOLD).then_some(last),
     })
 }

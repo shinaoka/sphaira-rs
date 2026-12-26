@@ -153,6 +153,68 @@ scf.criterion 1.0e-9
 }
 
 #[test]
+fn reports_per_channel_band_energies_for_spin_polarized_band_run() {
+    let deck = Path::new(env!("CARGO_TARGET_TMPDIR")).join("h_spin_band.dat");
+    std::fs::write(
+        &deck,
+        "
+System.Name H_atom_band
+Species.Number 1
+<Definition.of.Atomic.Species
+  H H5.0-s1 H_PBE19
+Definition.of.Atomic.Species>
+Atoms.Number 1
+Atoms.SpeciesAndCoordinates.Unit AU
+<Atoms.SpeciesAndCoordinates
+ 1 H 0.0 0.0 0.0 1.0 0.0
+Atoms.SpeciesAndCoordinates>
+Atoms.UnitVectors.Unit AU
+<Atoms.UnitVectors
+ 10 0 0
+ 0 10 0
+ 0 0 10
+Atoms.UnitVectors>
+scf.XcType LSDA-CA
+scf.SpinPolarization on
+scf.energycutoff 40.0
+scf.maxIter 30
+scf.EigenvalueSolver Band
+scf.Kgrid 2 1 1
+scf.Generation.Kpoint Regular
+scf.Mixing.Type rmm-diisk
+scf.Mixing.StartPulay 4
+scf.criterion 1.0e-9
+",
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_sphaira-cli"))
+        .arg(&deck)
+        .arg("--data")
+        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/DFT_DATA19"))
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        output.status.success(),
+        "{stdout}{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let channel = |label: &str| -> f64 {
+        stdout
+            .lines()
+            .find_map(|line| line.trim().strip_prefix(label)?.trim().parse::<f64>().ok())
+            .unwrap_or_else(|| panic!("missing `{label}` in:\n{stdout}"))
+    };
+    let up = channel("Band energy up (Hartree)");
+    let down = channel("Band energy down (Hartree)");
+    let sum = channel("Band energy sum (Hartree)");
+    let uele = value(&stdout, "Uele");
+    assert!((up - down).abs() > 1e-2, "up={up} down={down}");
+    assert!((up + down - sum).abs() < 1e-9, "{up} + {down} != {sum}");
+    assert!((sum - uele).abs() < 1e-9, "sum={sum} Uele={uele}");
+}
+
+#[test]
 fn accepts_zeta_clamp_reference_option() {
     let deck = Path::new(env!("CARGO_TARGET_TMPDIR")).join("h2_zeta_clamp.dat");
     std::fs::write(&deck, DECK.replace("MAXITER", "20")).unwrap();
