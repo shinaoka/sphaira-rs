@@ -37,7 +37,9 @@ use crate::energy::{
     EnergyTerms, atom_spin_populations, spin_density_integral, total_density_integral, trace,
 };
 use crate::error::ScfError;
+use crate::forces::FinalState;
 use crate::mixing::{Mixer, MixingParams};
+use crate::occupation::{Occupations, thermal_energy};
 use crate::stage::{EigenStage, SolverPath, StageScalar, StepParams};
 
 /// Run parameters of [`Scf`].
@@ -62,6 +64,10 @@ pub struct ScfParams {
     pub energy_cutoff_ry: f64,
     /// `scf.Ngrid`.
     pub ngrid: Option<[usize; 3]>,
+    /// `scf.fixed.grid`: grid origin in bohr; `None` for the default origin, which follows the
+    /// centroid of the atoms (`grid-poisson-xc.md` §1.4). Fix it to compare the energies of
+    /// displaced atoms, for example with [`Scf::forces`].
+    pub grid_origin: Option<[f64; 3]>,
     /// `scf.ElectronicTemperature` in K.
     pub temperature: f64,
     /// `scf.system.charge` (positive removes electrons).
@@ -123,25 +129,36 @@ pub struct ScfResult {
     pub history: Vec<IterationRecord>,
     /// Output density matrix of the last iteration (per spin).
     pub density: BlockMatrix<f64>,
+    /// Energy-weighted density matrix, density and potentials of [`Self::density`], used by
+    /// [`Scf::forces`]; `None` if no iteration ran.
+    pub final_state: Option<FinalState>,
+    /// Number of eigenvalues of `S` that the regularization modified, over all k points
+    /// (`generalized-eigen.md`, "Reporting"). The forces are not derivatives of the free energy
+    /// unless it is `0`.
+    pub overlap_modified: usize,
 }
 
 /// Structure-dependent data of a collinear `Cluster` or `Band` SCF, built once per geometry.
 ///
 /// All methods taking a communicator are collective.
 pub struct Scf<'a> {
-    structure: &'a Structure,
-    species: &'a [SpeciesData],
-    params: ScfParams,
+    pub(crate) structure: &'a Structure,
+    pub(crate) species: &'a [SpeciesData],
+    pub(crate) params: ScfParams,
+    pub(crate) tables: TwoCenterTables,
+    pub(crate) frozen: FrozenSettings,
+    pub(crate) grid_tables: Vec<SpeciesGridTables>,
+    pub(crate) open_core: Vec<PccOpenCore>,
     mesh: KMesh,
     solver_path: SolverPath,
     n_electrons: f64,
     graph: Arc<PairGraph>,
     matrices: H0Matrices,
     pairs: PairEnergy,
-    spheres: AtomSpheres,
-    plan: SpherePlan,
+    pub(crate) spheres: AtomSpheres,
+    pub(crate) plan: SpherePlan,
     grid_partition: Arc<GridPartition>,
-    fields: ConstantFields,
+    pub(crate) fields: ConstantFields,
     correction: AtomicXcCorrection,
     halo: HaloPlan,
     fit: GradFit27,
@@ -237,8 +254,12 @@ impl<'a> Scf<'a> {
         )?;
 
         let spec = Arc::new(match params.ngrid {
-            Some(divisions) => GridSpec::from_divisions(structure, divisions, None)?,
-            None => GridSpec::from_energy_cutoff(structure, params.energy_cutoff_ry, None)?,
+            Some(divisions) => GridSpec::from_divisions(structure, divisions, params.grid_origin)?,
+            None => GridSpec::from_energy_cutoff(
+                structure,
+                params.energy_cutoff_ry,
+                params.grid_origin,
+            )?,
         });
         let grid_partition = Arc::new(GridPartition::new(spec.divisions(), comm.size())?);
         let spheres = AtomSpheres::new(
@@ -289,6 +310,10 @@ impl<'a> Scf<'a> {
             structure,
             species,
             params,
+            tables,
+            frozen,
+            grid_tables,
+            open_core,
             mesh,
             solver_path,
             n_electrons,
@@ -314,6 +339,11 @@ impl<'a> Scf<'a> {
     /// Grid division numbers.
     pub fn grid_divisions(&self) -> [usize; 3] {
         self.spheres.spec().divisions()
+    }
+
+    /// Grid origin in bohr, usable as [`ScfParams::grid_origin`] of a displaced structure.
+    pub fn grid_origin(&self) -> [f64; 3] {
+        self.spheres.spec().origin()
     }
 
     /// Irreducible k-point mesh.
@@ -362,24 +392,10 @@ impl<'a> Scf<'a> {
         potentials: &Potentials,
         comm: &C,
     ) -> Result<BlockMatrix<f64>, ScfError> {
-        let mut local = potentials.xc.v_xc.clone();
-        let dvh = potentials.delta_v_h.spin_slice(Spin::new(0));
-        for s in 0..local.n_spin() {
-            for (dst, &v) in local.spin_slice_mut(Spin::new(s)).iter_mut().zip(dvh) {
-                *dst += v;
-            }
-        }
+        let local = self.local_potential(&potentials.delta_v_h, &potentials.xc.v_xc);
         let mut h = if self.params.vna_projector {
             self.matrices.h0.clone()
         } else {
-            if let Some(v_na) = &self.fields.v_na {
-                let vna = v_na.spin_slice(Spin::new(0));
-                for s in 0..local.n_spin() {
-                    for (dst, &v) in local.spin_slice_mut(Spin::new(s)).iter_mut().zip(vna) {
-                        *dst += v;
-                    }
-                }
-            }
             self.matrices.kinetic.axpy(1.0, &self.matrices.v_nl)?
         };
         build_grid_matrix_elements_add_into(
@@ -409,7 +425,7 @@ impl<'a> Scf<'a> {
     /// `out_potentials`; `h_potentials` are those of the Hamiltonian (double counting).
     fn energy<C: Comm>(
         &self,
-        u_ele: f64,
+        occupations: &Occupations,
         rho: &BlockMatrix<f64>,
         out: &RealField,
         out_potentials: &Potentials,
@@ -428,7 +444,8 @@ impl<'a> Scf<'a> {
             _ => trace(rho, &self.matrices.v_na, comm)?,
         };
         Ok(EnergyTerms {
-            u_ele,
+            u_ele: occupations.band_energy,
+            entropy_energy: thermal_energy(self.params.temperature) * occupations.entropy,
             u_kin: trace(rho, &self.matrices.kinetic, comm)?,
             u_h0: self.pairs.u_h0,
             u_h1: compute_u_h1(
@@ -519,6 +536,10 @@ impl<'a> Scf<'a> {
 
         let mut history: Vec<IterationRecord> = Vec::new();
         let mut density = self.matrices.h0.zeros_like();
+        let mut final_state = None;
+        let modified: usize = stage.overlap_reports().iter().map(|r| r.n_modified).sum();
+        let mut total_modified = [0u64];
+        comm.allreduce_ordered(&[modified as u64], &mut total_modified);
         let mut converged = false;
         for n in 1..=self.params.max_iterations {
             let potentials = self.potentials(&input, comm)?;
@@ -539,7 +560,14 @@ impl<'a> Scf<'a> {
 
             let out = self.density(&density, comm)?;
             let out_potentials = self.potentials(&out, comm)?;
-            let energy = self.energy(u_ele, &density, &out, &out_potentials, &potentials, comm)?;
+            let energy = self.energy(
+                &step.occupations,
+                &density,
+                &out,
+                &out_potentials,
+                &potentials,
+                comm,
+            )?;
 
             converged = n >= 2
                 && history
@@ -566,7 +594,7 @@ impl<'a> Scf<'a> {
                     let next = mixer.mix_density(n, &density, comm)?;
                     // Unmixed output: its density is already known.
                     input = if next == density {
-                        out
+                        out.clone()
                     } else {
                         self.density(&next, comm)?
                     };
@@ -586,6 +614,12 @@ impl<'a> Scf<'a> {
                 band_energy_spin,
                 energy,
             };
+            final_state = Some(FinalState {
+                energy_density: step.energy_density,
+                electron_density: out,
+                delta_v_h: out_potentials.delta_v_h,
+                v_xc: out_potentials.xc.v_xc,
+            });
             report(&record);
             history.push(record);
             if converged {
@@ -596,6 +630,8 @@ impl<'a> Scf<'a> {
             converged,
             history,
             density,
+            final_state,
+            overlap_modified: total_modified[0] as usize,
         })
     }
 }

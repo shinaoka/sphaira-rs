@@ -3,12 +3,13 @@
 //! The eigenvalue stage of one iteration ([`EigenStage`]: the generalized eigenproblem with
 //! regularization of `S`, chemical potential, occupations, density matrix), the mixing methods
 //! `Simple`, `RMM-DIIS`, `Kerker` and `RMM-DIISK` ([`Mixer`]), the total-energy terms
-//! ([`EnergyTerms`]) and the collinear `Cluster` and `Band` SCF ([`Scf`]).
+//! ([`EnergyTerms`]), the collinear `Cluster` and `Band` SCF ([`Scf`]) and its forces ([`Forces`]).
 
 pub mod driver;
 pub mod eigen;
 pub mod energy;
 pub mod error;
+pub mod forces;
 pub mod mixing;
 pub mod occupation;
 pub mod stage;
@@ -17,6 +18,7 @@ pub use driver::{ClusterScf, IterationRecord, Scf, ScfParams, ScfResult};
 pub use eigen::{OverlapReport, OverlapTransform, Regularization};
 pub use energy::EnergyTerms;
 pub use error::ScfError;
+pub use forces::{FinalState, Forces};
 pub use mixing::{
     DensityVector, HamiltonianVector, MixVector, Mixer, MixingMethod, MixingParams,
     RecipDensityVector, RecipMetric, adjust_weight, auto_kerker_factor, kerker_metric, kerker_q0,

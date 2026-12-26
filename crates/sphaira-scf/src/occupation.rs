@@ -26,6 +26,13 @@ pub fn fermi(energy: f64, mu: f64, kt: f64) -> f64 {
     1.0 / (1.0 + x.exp())
 }
 
+/// Entropy of one state in units of `k_B`, `-(f ln f + g ln g)`, with the hole occupation
+/// `g = 1 - f` evaluated as `fermi(μ, ε)`, which keeps it accurate and nonzero for `f -> 1`.
+fn state_entropy(energy: f64, mu: f64, kt: f64) -> f64 {
+    let (f, g) = (fermi(energy, mu, kt), fermi(mu, energy, kt));
+    -(f * f.ln() + g * g.ln())
+}
+
 /// Parameters of the chemical potential search.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct OccupationParams {
@@ -53,6 +60,9 @@ pub struct Occupations {
     /// entries are `U_ele / 2`; with collinear spin (`g_s = 1`), they are the up and down
     /// channels. Their sum is [`Self::band_energy`].
     pub band_energy_spin: [f64; 2],
+    /// Electronic entropy in units of `k_B` (`energy-force.md`, "Electronic temperature and
+    /// forces"): `-g_s Σ_k w_k Σ_nσ [f ln f + (1-f) ln(1-f)]`.
+    pub entropy: f64,
     /// Largest occupation of the last computed state over all k points and spins, if it exceeds
     /// `1e-12`: the number of computed states should then be increased.
     pub last_state_warning: Option<f64>,
@@ -190,6 +200,7 @@ pub fn chemical_potential(
         n_electrons: count,
         band_energy,
         band_energy_spin,
+        entropy: sum(&|e| state_entropy(e, mu, kt)),
         last_state_warning: (last > LAST_STATE_THRESHOLD).then_some(last),
     })
 }

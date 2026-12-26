@@ -45,6 +45,7 @@ fn band_params(method: MixingMethod, kgrid: [usize; 3], kgrid_method: KGridMetho
         kgrid_method,
         energy_cutoff_ry: 40.0,
         ngrid: Some([8, 8, 8]),
+        grid_origin: None,
         temperature: 300.0,
         charge: 0.0,
         max_iterations: 60,

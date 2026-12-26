@@ -35,6 +35,7 @@ fn run<C: Comm>(comm: &C) -> (bool, Vec<EnergyTerms>, Vec<Vec<f64>>) {
         kgrid_method: KGridMethod::GCenter,
         energy_cutoff_ry: 40.0,
         ngrid: None,
+        grid_origin: None,
         temperature: 300.0,
         charge: 0.0,
         max_iterations: 20,
