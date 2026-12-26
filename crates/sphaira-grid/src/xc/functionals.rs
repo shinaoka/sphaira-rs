@@ -7,7 +7,9 @@
 //! - `GGA-PBE` (spin-polarized Perdew–Burke–Ernzerhof, PRL **77**, 3865).
 //!
 //! All energies and potentials are in Hartree atomic units (Ha, bohr⁻³). Small-density thresholds
-//! and `ζ` clamping follow `grid-poisson-xc.md` §4.3 `[Convention]`.
+//! follow `grid-poisson-xc.md` §4.3 `[Convention]`. `ζ` clamping for `LSDA-PW` and `GGA-PBE` is
+//! selected by [`ZetaClampRule`]: [`ZetaClampRule::Symmetric`] is the default, and
+//! [`ZetaClampRule::Reference`] selects the book's §4.3 rule for comparison with the reference.
 
 use std::f64::consts::PI;
 
@@ -182,10 +184,12 @@ fn pw92_corr_rs_zeta(rs: f64, zeta: f64) -> (f64, f64, f64) {
 /// (`grid-poisson-xc.md` §4.3, `shinaoka/sphaira-rs#71`).
 ///
 /// [`Self::Symmetric`] is the default: it clamps `ζ > 0.99` to `0.99` and
-/// `ζ < -0.99` to `-0.99`, so exchanging up and down leaves the energy and
-/// potentials unchanged. [`Self::Reference`] selects the book's §4.3 rule for
-/// comparison with the reference fixtures: `ζ > 0.99` becomes `0.99`, and only
-/// `ζ < -1` becomes `-0.99`.
+/// `ζ < -0.99` to `-0.99`, so exchanging up and down leaves the energy unchanged
+/// and swaps the spin channels of the potentials. [`Self::Reference`] selects the
+/// book's §4.3 rule for comparison with the reference fixtures: `ζ > 0.99`
+/// becomes `0.99`, and only `ζ < -1` becomes `-0.99`. The kernels evaluate the
+/// analytic PW92 `ζ` derivative at the clamped `ζ` (the potentials are not the
+/// derivative of a piecewise-clamped energy).
 ///
 /// # Examples
 ///
@@ -195,6 +199,7 @@ fn pw92_corr_rs_zeta(rs: f64, zeta: f64) -> (f64, f64, f64) {
 /// assert_eq!(ZetaClampRule::default(), ZetaClampRule::Symmetric);
 /// assert_eq!(ZetaClampRule::Symmetric.clamp(-0.999), -0.99);
 /// assert_eq!(ZetaClampRule::Reference.clamp(-0.999), -0.999);
+/// assert_eq!(ZetaClampRule::Reference.clamp(-1.0), -1.0);
 /// assert_eq!(ZetaClampRule::Reference.clamp(-1.001), -0.99);
 /// ```
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]

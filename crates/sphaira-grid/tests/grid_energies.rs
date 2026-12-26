@@ -541,7 +541,6 @@ fn compute_total_energy(
     input: &FixedEnergyInput<'_>,
     cutoff_ry: f64,
     functional: XcFunctional,
-    zeta_clamp: ZetaClampRule,
     precision: OrbitalPrecision,
 ) -> EnergyComponents {
     let global = GlobalTables::new(input.species);
@@ -628,13 +627,14 @@ fn compute_total_energy(
 
     let halo = HaloPlan::build(&SelfComm, Arc::clone(&gpart)).unwrap();
     let fit = GradFit27::from_grid_spec(&spec).unwrap();
+    // Fixture comparisons select the book §4.3 asymmetric rule.
     let xc = compute_xc_grid(
         &SelfComm,
         functional,
         &density,
         &fields.pcc_density,
         Some((&halo, &fit)),
-        zeta_clamp,
+        ZetaClampRule::Reference,
     )
     .unwrap();
     let correction = compute_atomic_xc_correction(
@@ -714,14 +714,7 @@ fn assert_fixture_u_tot(
         atom_part,
         dm: &dm,
     };
-    // Fixture comparisons select the book §4.3 asymmetric rule.
-    let computed = compute_total_energy(
-        &input,
-        cutoff_ry,
-        functional,
-        ZetaClampRule::Reference,
-        OrbitalPrecision::F32,
-    );
+    let computed = compute_total_energy(&input, cutoff_ry, functional, OrbitalPrecision::F32);
     let reference = EnergyComponents::from_out(&dir.join(format!("{name}.out")));
     assert_eq!(
         reference.u_tot, pinned_ref_u_tot,
@@ -959,13 +952,7 @@ fn fixed_input_h2_u_tot() {
         atom_part,
         dm: &dm,
     };
-    let computed = compute_total_energy(
-        &input,
-        100.0,
-        XcFunctional::GgaPbe,
-        ZetaClampRule::Reference,
-        OrbitalPrecision::F32,
-    );
+    let computed = compute_total_energy(&input, 100.0, XcFunctional::GgaPbe, OrbitalPrecision::F32);
     let reference = EnergyComponents {
         u_kin: 0.867_294_836_322,
         u_h0: -1.126_625_449_090,

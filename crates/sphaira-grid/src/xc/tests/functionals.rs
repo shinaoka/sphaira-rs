@@ -393,6 +393,7 @@ fn small_density_thresholds_and_clamping_follow_section_4_3() {
     assert!(hi_z.eps_xc.is_finite() && hi_z2.eps_xc.is_finite());
     let neg_over = eval_lsda_pw92(-1e-3, 0.1, ZetaClampRule::Reference);
     assert!(neg_over.eps_xc.is_finite() && neg_over.v_xc.iter().all(|v| v.is_finite()));
+    assert_eq!(ZetaClampRule::Reference.clamp(-1.0), -1.0);
 
     // GGA-PBE: threshold is checked on VALENCE density before adding PCC!
     // Even if PCC makes n_up + n_dn = 1.0, valence_total < 1e-14 must zero everything.
@@ -428,7 +429,7 @@ fn lsda_pw_default_symmetric_clamp_is_spin_flip_symmetric() {
     let rule = ZetaClampRule::default();
     assert_eq!(rule, ZetaClampRule::Symmetric);
 
-    for &(nu, nd) in &[(0.08, 0.02), (0.999, 0.001), (0.1, 0.0), (0.0, 0.1)] {
+    for &(nu, nd) in &[(0.08, 0.02), (0.999, 0.001), (0.1, 0.0)] {
         let up = eval_lsda_pw92(nu, nd, rule);
         let dn = eval_lsda_pw92(nd, nu, rule);
         let label = format!("({nu}, {nd})");
@@ -474,7 +475,6 @@ fn gga_pbe_default_symmetric_clamp_is_spin_flip_symmetric() {
         (0.08, 0.02, [0.05, 0.01, -0.02], [-0.01, 0.03, 0.02]),
         (0.999, 0.001, [0.04, -0.02, 0.03], [0.02, 0.01, -0.01]),
         (0.1, 0.0, [0.03, -0.01, 0.02], [0.0; 3]),
-        (0.0, 0.1, [0.0; 3], [0.03, -0.01, 0.02]),
     ];
     for &(nu, nd, gu, gd) in &cases {
         let n = nu + nd;

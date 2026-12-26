@@ -60,7 +60,7 @@ instead of skipping when `SPHAIRA_FIXTURES_DIR` is unset.
 
 The collinear spin-polarized Cluster SCF fixtures of
 [sphaira-rs#8](https://github.com/shinaoka/sphaira-rs/issues/8) meet the `1e-7` Ha gate on `Utot` with
-`--orbital-precision f32`: `+1.7e-8` Ha (Cr2), `-2.1e-9` Ha (Mol_MnO) and `-1.6e-9` Ha (HMn), with the reference's
+`--orbital-precision f32 --zeta-clamp reference`: `+1.7e-8` Ha (Cr2), `-2.1e-9` Ha (Mol_MnO) and `-1.6e-9` Ha (HMn), with the reference's
 iteration counts and spin moments (`0`, `5` and `4` μB). Every other energy term agrees within the gate as well, except
 the band energy `Uele` of HMn (`+1.09e-7` Ha), which is not part of `Utot`. In double precision `Utot` also meets the
 gate, but `Uele` differs by up to `1.0e-6` Ha (Cr2).
@@ -70,10 +70,10 @@ The criterion of sphaira-rs#8 is these three total energies, in single-precision
 ([substrate#10](https://github.com/shinaoka/ab-initio-common-rust-substrate/issues/10)).
 
 The correlation of `LSDA-PW` and `GGA-PBE` clamps `ζ` at `±0.99` by default: `ζ > 0.99` becomes `0.99` and
-`ζ < -0.99` becomes `-0.99`, so exchanging up and down leaves the energy and potentials unchanged. The book §4.3
-asymmetric rule (`ζ > 0.99` becomes `0.99`, and only `ζ < -1` becomes `-0.99`) is selected explicitly with
-`--zeta-clamp reference` (`ZetaClampRule::Reference` in the library) for comparison with the reference; the fixture
-tests select it. `LSDA-CA` is unchanged.
+`ζ < -0.99` becomes `-0.99`, so exchanging up and down leaves the energy unchanged and swaps the spin channels of the
+potentials. The book §4.3 asymmetric rule (`ζ > 0.99` becomes `0.99`, and only `ζ < -1` becomes `-0.99`) is selected
+explicitly with `--zeta-clamp reference` (`ZetaClampRule::Reference` in the library) for comparison with the reference;
+the fixture tests select it. `LSDA-CA` is unchanged.
 
 First goal: a self-consistent field (SCF) calculation (Cluster and Band, non-spin-polarized and collinear spin,
 LDA and GGA-PBE) whose total energy agrees with the reference implementation on small systems.
