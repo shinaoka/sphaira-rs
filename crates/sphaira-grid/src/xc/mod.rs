@@ -19,7 +19,8 @@ pub use correction::{
 pub use driver::{XcEnergy, XcGridOutput, compute_u_h1, compute_u_xc, compute_xc_grid};
 pub use functionals::{
     GgaPoint, LDA_CA_DENSITY_THRESHOLD, LdaPoint, PW_PBE_DENSITY_THRESHOLD, XcFunctional,
-    eval_gga_pbe, eval_gga_pbe_unpolarized, eval_lda_ca_pz, eval_lsda_ca_pz, eval_lsda_pw92,
+    ZetaClampRule, eval_gga_pbe, eval_gga_pbe_unpolarized, eval_lda_ca_pz, eval_lsda_ca_pz,
+    eval_lsda_pw92,
 };
 pub use gradient::GradFit27;
 pub use lebedev::{DEFAULT_LEBEDEV_POINTS, LebedevRule, SUPPORTED_LEBEDEV_ORDERS};

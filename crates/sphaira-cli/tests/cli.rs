@@ -150,3 +150,38 @@ scf.criterion 1.0e-9
         .expect("Total spin moment line");
     assert!((moment - 1.0).abs() < 1e-6, "moment = {moment}");
 }
+
+#[test]
+fn prints_zeta_clamp_rule_and_accepts_reference_option() {
+    let deck = Path::new(env!("CARGO_TARGET_TMPDIR")).join("h2_zeta_clamp.dat");
+    std::fs::write(&deck, DECK.replace("MAXITER", "20")).unwrap();
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/DFT_DATA19");
+
+    let default_output = Command::new(env!("CARGO_BIN_EXE_sphaira-cli"))
+        .arg(&deck)
+        .arg("--data")
+        .arg(&data)
+        .output()
+        .unwrap();
+    let default_stdout = String::from_utf8(default_output.stdout).unwrap();
+    assert!(default_output.status.success(), "{default_stdout}");
+    assert!(
+        default_stdout.contains("Zeta clamp: symmetric\n"),
+        "{default_stdout}"
+    );
+
+    let reference_output = Command::new(env!("CARGO_BIN_EXE_sphaira-cli"))
+        .arg(&deck)
+        .arg("--data")
+        .arg(&data)
+        .arg("--zeta-clamp")
+        .arg("reference")
+        .output()
+        .unwrap();
+    let reference_stdout = String::from_utf8(reference_output.stdout).unwrap();
+    assert!(reference_output.status.success(), "{reference_stdout}");
+    assert!(
+        reference_stdout.contains("Zeta clamp: reference\n"),
+        "{reference_stdout}"
+    );
+}

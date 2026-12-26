@@ -6,7 +6,7 @@ use std::path::Path;
 
 use sphaira_atomdata::SpeciesData;
 use sphaira_comm::{Comm, SelfComm, SimComm, SpeciesId};
-use sphaira_grid::{OrbitalPrecision, XcFunctional};
+use sphaira_grid::{OrbitalPrecision, XcFunctional, ZetaClampRule};
 use sphaira_scf::{EnergyTerms, MixingMethod, MixingParams, Scf, ScfParams, SolverPath};
 use sphaira_structure::{KGridMethod, Structure};
 
@@ -41,6 +41,7 @@ fn run<C: Comm>(comm: &C) -> (bool, Vec<EnergyTerms>, Vec<Vec<f64>>) {
         criterion: 1e-9,
         vna_projector: true,
         orbital_precision: OrbitalPrecision::F64,
+        zeta_clamp: ZetaClampRule::Symmetric,
         mixing: MixingParams {
             method: MixingMethod::RmmDiis,
             start_pulay: 5,

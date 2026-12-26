@@ -5,7 +5,7 @@ use std::path::Path;
 
 use sphaira_atomdata::{AtomDataError, SpeciesData};
 use sphaira_comm::{Comm, SpeciesId};
-use sphaira_grid::{GridError, GridSpec, OrbitalPrecision};
+use sphaira_grid::{GridError, GridSpec, OrbitalPrecision, ZetaClampRule};
 use sphaira_scf::{IterationRecord, Scf, ScfError, ScfParams, ScfResult};
 use sphaira_structure::{Structure, StructureError};
 use thiserror::Error;
@@ -87,7 +87,7 @@ impl System {
     }
 }
 
-fn params(input: &Input, precision: OrbitalPrecision) -> ScfParams {
+fn params(input: &Input, precision: OrbitalPrecision, zeta_clamp: ZetaClampRule) -> ScfParams {
     ScfParams {
         xc: input.xc,
         spin_polarized: input.spin_polarized,
@@ -103,6 +103,7 @@ fn params(input: &Input, precision: OrbitalPrecision) -> ScfParams {
         criterion: input.criterion,
         vna_projector: input.vna_projector,
         orbital_precision: precision,
+        zeta_clamp,
         mixing: input.mixing,
     }
 }
@@ -146,6 +147,7 @@ pub fn run_scf<C: Comm>(
     input: &Input,
     data: &Path,
     precision: OrbitalPrecision,
+    zeta_clamp: ZetaClampRule,
     comm: &C,
     out: &mut impl Write,
 ) -> Result<ScfResult, CliError> {
@@ -153,7 +155,7 @@ pub fn run_scf<C: Comm>(
     let mut scf = Scf::new(
         &system.structure,
         &system.species,
-        params(input, precision),
+        params(input, precision, zeta_clamp),
         comm,
     )?;
     let [n1, n2, n3] = scf.grid_divisions();
@@ -162,6 +164,7 @@ pub fn run_scf<C: Comm>(
         "Grid: {n1} {n2} {n3}   N_electrons: {}",
         scf.n_electrons()
     )?;
+    writeln!(out, "Zeta clamp: {zeta_clamp}")?;
     let mut written = Ok(());
     let spin_polarized = input.spin_polarized;
     let result = scf.run(comm, |record| {

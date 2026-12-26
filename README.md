@@ -66,10 +66,14 @@ the band energy `Uele` of HMn (`+1.09e-7` Ha), which is not part of `Utot`. In d
 gate, but `Uele` differs by up to `1.0e-6` Ha (Cr2).
 
 The criterion of sphaira-rs#8 is these three total energies, in single-precision grid orbitals, within the unchanged
-`1e-7` Ha gate. Two differences are outside its scope and have follow-up issues: `Uele` of HMn
-([substrate#10](https://github.com/shinaoka/ab-initio-common-rust-substrate/issues/10)), and the asymmetric `ζ` clamp of `LSDA-PW` and `GGA-PBE`
-([substrate#11](https://github.com/shinaoka/ab-initio-common-rust-substrate/issues/11)), which breaks spin-flip symmetry for fully polarized densities:
-exchanging up and down changes `Utot` of an H atom by `6.4e-4` Ha (`LSDA-PW`) and `1.5e-4` Ha (`GGA-PBE`).
+`1e-7` Ha gate. The band energy `Uele` of HMn remains a follow-up issue
+([substrate#10](https://github.com/shinaoka/ab-initio-common-rust-substrate/issues/10)).
+
+The correlation of `LSDA-PW` and `GGA-PBE` clamps `ζ` at `±0.99` by default: `ζ > 0.99` becomes `0.99` and
+`ζ < -0.99` becomes `-0.99`, so exchanging up and down leaves the energy and potentials unchanged. The book §4.3
+asymmetric rule (`ζ > 0.99` becomes `0.99`, and only `ζ < -1` becomes `-0.99`) is selected explicitly with
+`--zeta-clamp reference` (`ZetaClampRule::Reference` in the library) for comparison with the reference; the fixture
+tests select it. `LSDA-CA` is unchanged.
 
 First goal: a self-consistent field (SCF) calculation (Cluster and Band, non-spin-polarized and collinear spin,
 LDA and GGA-PBE) whose total energy agrees with the reference implementation on small systems.

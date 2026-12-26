@@ -178,16 +178,68 @@ fn pw92_corr_rs_zeta(rs: f64, zeta: f64) -> (f64, f64, f64) {
     (eps, deps_drs, deps_dz)
 }
 
-/// Clamps `ζ` for `LSDA-PW` and `GGA-PBE` correlation per `grid-poisson-xc.md` §4.3 `[Convention]`:
-/// `ζ > 0.99` -> `0.99`, and `ζ < -1.0` -> `-0.99`.
-#[inline]
-fn clamp_zeta_pw_pbe(zeta: f64) -> f64 {
-    if zeta > 0.99 {
-        0.99
-    } else if zeta < -1.0 {
-        -0.99
-    } else {
-        zeta
+/// Clamp rule for `ζ` in the `LSDA-PW` and `GGA-PBE` correlation
+/// (`grid-poisson-xc.md` §4.3, `shinaoka/sphaira-rs#71`).
+///
+/// [`Self::Symmetric`] is the default: it clamps `ζ > 0.99` to `0.99` and
+/// `ζ < -0.99` to `-0.99`, so exchanging up and down leaves the energy and
+/// potentials unchanged. [`Self::Reference`] selects the book's §4.3 rule for
+/// comparison with the reference fixtures: `ζ > 0.99` becomes `0.99`, and only
+/// `ζ < -1` becomes `-0.99`.
+///
+/// # Examples
+///
+/// ```
+/// use sphaira_grid::ZetaClampRule;
+///
+/// assert_eq!(ZetaClampRule::default(), ZetaClampRule::Symmetric);
+/// assert_eq!(ZetaClampRule::Symmetric.clamp(-0.999), -0.99);
+/// assert_eq!(ZetaClampRule::Reference.clamp(-0.999), -0.999);
+/// assert_eq!(ZetaClampRule::Reference.clamp(-1.001), -0.99);
+/// ```
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum ZetaClampRule {
+    /// Symmetric clamp at `±0.99` (default).
+    #[default]
+    Symmetric,
+    /// Book §4.3 clamp: `ζ > 0.99` to `0.99`, and only `ζ < -1` to `-0.99`; for comparison
+    /// with the reference fixtures.
+    Reference,
+}
+
+impl ZetaClampRule {
+    /// Applies the selected clamp rule to `ζ`.
+    #[inline]
+    pub fn clamp(self, zeta: f64) -> f64 {
+        match self {
+            Self::Symmetric => {
+                if zeta > 0.99 {
+                    0.99
+                } else if zeta < -0.99 {
+                    -0.99
+                } else {
+                    zeta
+                }
+            }
+            Self::Reference => {
+                if zeta > 0.99 {
+                    0.99
+                } else if zeta < -1.0 {
+                    -0.99
+                } else {
+                    zeta
+                }
+            }
+        }
+    }
+}
+
+impl std::fmt::Display for ZetaClampRule {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Symmetric => f.write_str("symmetric"),
+            Self::Reference => f.write_str("reference"),
+        }
     }
 }
 
@@ -282,9 +334,9 @@ pub fn eval_lsda_ca_pz(n_up: f64, n_dn: f64) -> LdaPoint {
 /// Evaluates spin-polarized Perdew–Wang 1992 LSDA (Slater exchange + PW92 correlation) at
 /// per-spin densities `(n_up, n_dn)` (after adding PCC) (`grid-poisson-xc.md` §4.2–§4.3).
 ///
-/// Returns `0` for `n = n_up + n_dn < 1e-14` bohr⁻³. In correlation, clamps `ζ > 0.99` to `0.99`
-/// and `ζ < -1.0` to `-0.99` (`grid-poisson-xc.md` §4.3).
-pub fn eval_lsda_pw92(n_up: f64, n_dn: f64) -> LdaPoint {
+/// Returns `0` for `n = n_up + n_dn < 1e-14` bohr⁻³. In correlation, clamps `ζ` with
+/// `zeta_clamp` (`grid-poisson-xc.md` §4.3; [`ZetaClampRule::Symmetric`] is the default).
+pub fn eval_lsda_pw92(n_up: f64, n_dn: f64, zeta_clamp: ZetaClampRule) -> LdaPoint {
     let n = n_up + n_dn;
     if !n.is_finite() || n < PW_PBE_DENSITY_THRESHOLD {
         return LdaPoint {
@@ -305,7 +357,7 @@ pub fn eval_lsda_pw92(n_up: f64, n_dn: f64) -> LdaPoint {
 
     // PW92 correlation with §4.3 ζ clamping.
     let rs = c_rs() / n.cbrt();
-    let zeta_c = clamp_zeta_pw_pbe((n_up - n_dn) / n);
+    let zeta_c = zeta_clamp.clamp((n_up - n_dn) / n);
     let (eps_c, deps_c_drs, deps_c_dz) = pw92_corr_rs_zeta(rs, zeta_c);
     let vc_base = eps_c - ONE_THIRD * rs * deps_c_drs;
     let vc_up = vc_base + (1.0 - zeta_c) * deps_c_dz;
@@ -325,12 +377,14 @@ pub fn eval_lsda_pw92(n_up: f64, n_dn: f64) -> LdaPoint {
 ///   `valence_total < 1e-14`, returns all zeros.
 /// - `n_up`, `n_dn`: per-spin densities **after** adding PCC (`ñ_σ = n_σ + n^pcc_σ`).
 /// - `grad_up`, `grad_dn`: Cartesian gradients `[∂_x ñ_σ, ∂_y ñ_σ, ∂_z ñ_σ]`.
+/// - `zeta_clamp`: correlation `ζ` clamp rule (`grid-poisson-xc.md` §4.3; [`ZetaClampRule`]).
 pub fn eval_gga_pbe(
     valence_total: f64,
     n_up: f64,
     n_dn: f64,
     grad_up: [f64; 3],
     grad_dn: [f64; 3],
+    zeta_clamp: ZetaClampRule,
 ) -> GgaPoint {
     if !valence_total.is_finite() || valence_total < PW_PBE_DENSITY_THRESHOLD {
         return GgaPoint {
@@ -358,7 +412,7 @@ pub fn eval_gga_pbe(
 
     // 2. PBE correlation: PW92 + H(r_s, ζ, t).
     let rs = c_rs() / n.cbrt();
-    let zeta = clamp_zeta_pw_pbe((nu - nd) / n);
+    let zeta = zeta_clamp.clamp((nu - nd) / n);
     let (ecu, decu_drs, decu_dz) = pw92_corr_rs_zeta(rs, zeta);
     let vc_pw_base = ecu - ONE_THIRD * rs * decu_drs;
     let vc_pw_up = vc_pw_base + (1.0 - zeta) * decu_dz;
@@ -485,7 +539,7 @@ fn pbe_exchange_spin(rho: f64, grad_spin: [f64; 3], kappa: f64, mu: f64) -> (f64
 pub fn eval_gga_pbe_unpolarized(n: f64, grad_norm: f64) -> (f64, f64, f64) {
     let half_n = 0.5 * n;
     let half_g = [0.5 * grad_norm, 0.0, 0.0];
-    let pt = eval_gga_pbe(n, half_n, half_n, half_g, half_g);
+    let pt = eval_gga_pbe(n, half_n, half_n, half_g, half_g, ZetaClampRule::Symmetric);
     let v_sigma_total = 0.25 * (pt.v_sigma[0] + pt.v_sigma[1] + pt.v_sigma[2]);
     (pt.eps_xc, pt.de_dn[0], v_sigma_total)
 }
