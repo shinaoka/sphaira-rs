@@ -48,23 +48,12 @@ fn pair_energy_z_points(r_cut: f64) -> usize {
     2 * half_steps + 1
 }
 
-/// Evaluates the cylindrical-coordinate Coulomb integral
-/// `J_{IJ}(d) = ∫ d^3 r n^a_I(r) V^a_{H,J}(r - d ẑ)` (`energy-force.md`, "Screened interatomic
-/// terms: Ucore and UH0").
-///
-/// Uses an odd-point uniform trapezoidal rule in `z ∈ [-r_{c,I}, r_{c,I}]` (target spacing
-/// `π / sqrt(9600) ≈ 0.032` bohr, rounded down to the largest odd point count `<= floor(2 r_c / h) + 1`)
-/// and 150-point Gauss–Legendre in `ρ ∈ [0, r_{c,I}]` (`tsci_specials::roots_legendre`). The whole
-/// cylinder is integrated: the density is not cut at `r_{c,I}` (`neutral-atom.md` §1.5 (ii)).
-///
-/// # Errors
-///
-/// [`TwoCenterError::Quadrature`] or [`TwoCenterError::InvalidParameter`].
-pub fn coulomb_pair_integral_j(
-    density_i: impl Fn(f64) -> f64,
-    hartree_j: impl Fn(f64) -> f64,
+/// Shared cylindrical quadrature of [`coulomb_pair_integral_j`] and
+/// [`coulomb_pair_integral_j_derivative`].
+fn cylindrical_pair_integral(
     r_cut_i: f64,
     distance: f64,
+    mut integrand: impl FnMut(f64, f64, f64) -> f64,
 ) -> Result<f64, TwoCenterError> {
     if !r_cut_i.is_finite() || r_cut_i < 0.0 || !distance.is_finite() || distance < 0.0 {
         return Err(TwoCenterError::InvalidParameter {
@@ -96,12 +85,62 @@ pub fn coulomb_pair_integral_j(
             let rho2 = rho * rho;
             let r_i = (rho2 + z2).sqrt();
             let r_j = (rho2 + zd2).sqrt();
-            rho_sum += rho_grid.weights[q] * rho * density_i(r_i) * hartree_j(r_j);
+            rho_sum += rho_grid.weights[q] * rho * integrand(z, r_i, r_j);
         }
         total += wz * rho_sum;
     }
 
     Ok(TAU * total)
+}
+
+/// Evaluates the cylindrical-coordinate Coulomb integral
+/// `J_{IJ}(d) = ∫ d^3 r n^a_I(r) V^a_{H,J}(r - d ẑ)` (`energy-force.md`, "Screened interatomic
+/// terms: Ucore and UH0").
+///
+/// Uses an odd-point uniform trapezoidal rule in `z ∈ [-r_{c,I}, r_{c,I}]` (target spacing
+/// `π / sqrt(9600) ≈ 0.032` bohr, rounded down to the largest odd point count `<= floor(2 r_c / h) + 1`)
+/// and 150-point Gauss–Legendre in `ρ ∈ [0, r_{c,I}]` (`tsci_specials::roots_legendre`). The whole
+/// cylinder is integrated: the density is not cut at `r_{c,I}` (`neutral-atom.md` §1.5 (ii)).
+///
+/// # Errors
+///
+/// [`TwoCenterError::Quadrature`] or [`TwoCenterError::InvalidParameter`].
+pub fn coulomb_pair_integral_j(
+    density_i: impl Fn(f64) -> f64,
+    hartree_j: impl Fn(f64) -> f64,
+    r_cut_i: f64,
+    distance: f64,
+) -> Result<f64, TwoCenterError> {
+    cylindrical_pair_integral(r_cut_i, distance, |_, r_i, r_j| {
+        density_i(r_i) * hartree_j(r_j)
+    })
+}
+
+/// Evaluates `dJ_{IJ}/dd` on the same cylindrical quadrature as [`coulomb_pair_integral_j`],
+/// with `n^a_I` fixed and `V^a_{H,J}` moved (`energy-force.md`, "Derivatives of screened
+/// interatomic terms"):
+///
+/// ```text
+/// dJ_{IJ}/dd = ∫ d^3 r n^a_I(r) (dV^a_{H,J}/dr)(r_j) (d - z) / r_j,
+/// r_j = |r - d ẑ|.
+/// ```
+///
+/// `hartree_j` returns `(V^a_{H,J}, dV^a_{H,J}/dr)` from the same interpolant, e.g.
+/// [`AtomicElectrostatics::eval_atomic_hartree_with_derivative`].
+///
+/// # Errors
+///
+/// [`TwoCenterError::Quadrature`] or [`TwoCenterError::InvalidParameter`].
+pub fn coulomb_pair_integral_j_derivative(
+    density_i: impl Fn(f64) -> f64,
+    hartree_j: impl Fn(f64) -> (f64, f64),
+    r_cut_i: f64,
+    distance: f64,
+) -> Result<f64, TwoCenterError> {
+    cylindrical_pair_integral(r_cut_i, distance, |z, r_i, r_j| {
+        let (_, dv_dr) = hartree_j(r_j);
+        density_i(r_i) * dv_dr * (distance - z) / r_j
+    })
 }
 
 /// Computes the species-pair screening table `s_{IJ} = (Z_I Z_J / (r_{c,I} + r_{c,J})) / J_{IJ}(r_{c,I} + r_{c,J})`
@@ -144,25 +183,15 @@ pub fn compute_screening_factors(
     Ok(table)
 }
 
-/// Computes `Ucore` and `UH0` over the pair graph using the frozen `s_IJ` table in `frozen`
-/// (`energy-force.md`, "Screened interatomic terms: Ucore and UH0"; `data-structures.md` §8.1).
-///
-/// Row owners sum over their owned atoms in increasing `AtomId` and `PairId` order, then combine
-/// `[u_core, u_h0]` across ranks with [`Comm::allreduce_ordered`] (bitwise repeatable at fixed `P`).
-///
-/// # Errors
-///
-/// * [`TwoCenterError::Mismatch`] if `comm`, `partition`, `graph`, `structure`, `electrostatics`,
-///   or `frozen` screening factors are inconsistent or missing.
-/// * [`TwoCenterError::Quadrature`] or [`TwoCenterError::InvalidParameter`].
-pub fn compute_pair_energy<C: Comm>(
+/// Validates the shared inputs of [`compute_pair_energy`] and [`compute_pair_energy_forces`].
+fn validate_pair_inputs<C: Comm>(
     structure: &Structure,
     graph: &PairGraph,
     partition: &AtomPartition,
     electrostatics: &[AtomicElectrostatics],
     frozen: &FrozenSettings,
     comm: &C,
-) -> Result<PairEnergy, TwoCenterError> {
+) -> Result<(), TwoCenterError> {
     if comm.size() != partition.n_ranks() {
         return Err(TwoCenterError::Mismatch {
             detail: format!(
@@ -200,6 +229,29 @@ pub fn compute_pair_energy<C: Comm>(
             });
         }
     }
+    Ok(())
+}
+
+/// Computes `Ucore` and `UH0` over the pair graph using the frozen `s_IJ` table in `frozen`
+/// (`energy-force.md`, "Screened interatomic terms: Ucore and UH0"; `data-structures.md` §8.1).
+///
+/// Row owners sum over their owned atoms in increasing `AtomId` and `PairId` order, then combine
+/// `[u_core, u_h0]` across ranks with [`Comm::allreduce_ordered`] (bitwise repeatable at fixed `P`).
+///
+/// # Errors
+///
+/// * [`TwoCenterError::Mismatch`] if `comm`, `partition`, `graph`, `structure`, `electrostatics`,
+///   or `frozen` screening factors are inconsistent or missing.
+/// * [`TwoCenterError::Quadrature`] or [`TwoCenterError::InvalidParameter`].
+pub fn compute_pair_energy<C: Comm>(
+    structure: &Structure,
+    graph: &PairGraph,
+    partition: &AtomPartition,
+    electrostatics: &[AtomicElectrostatics],
+    frozen: &FrozenSettings,
+    comm: &C,
+) -> Result<PairEnergy, TwoCenterError> {
+    validate_pair_inputs(structure, graph, partition, electrostatics, frozen, comm)?;
 
     let zero_cell = Cell::new([0, 0, 0]);
     let mut local_u_core = 0.0;
@@ -283,4 +335,105 @@ pub fn compute_pair_energy<C: Comm>(
         u_core: global[0],
         u_h0: global[1],
     })
+}
+
+/// Computes the force `F_K = -∂(Ucore + UH0)/∂R_K` (Hartree/bohr) on every atom from the
+/// screened interatomic terms (`energy-force.md`, "Derivatives of screened interatomic terms"),
+/// over the same pairs as [`compute_pair_energy`].
+///
+/// For each directed pair `(I, J, L)` owned by the local atom row, with
+/// `τ = R_J + L - R_I` and `d = ‖τ‖`:
+///
+/// ```text
+/// F_I += -Z_I Z_J τ / d^3
+///        - 0.5 [s_IJ dJ_IJ/dd + s_JI dJ_JI/dd] τ / d
+/// ```
+///
+/// The row sum accounts for the transposed pair `(J, I, -L)`; same-atom pairs (`I = J`,
+/// including periodic images) do not depend on `R_I` and contribute nothing. `s_IJ` is frozen
+/// and not differentiated. Local contributions are combined with [`Comm::allreduce_ordered`]
+/// (bitwise repeatable at fixed `P`), returning one `[f64; 3]` per atom in `Structure` order,
+/// replicated on every rank.
+///
+/// # Errors
+///
+/// * [`TwoCenterError::Mismatch`] if `comm`, `partition`, `graph`, `structure`, `electrostatics`,
+///   or `frozen` screening factors are inconsistent or missing.
+/// * [`TwoCenterError::Quadrature`] or [`TwoCenterError::InvalidParameter`].
+pub fn compute_pair_energy_forces<C: Comm>(
+    structure: &Structure,
+    graph: &PairGraph,
+    partition: &AtomPartition,
+    electrostatics: &[AtomicElectrostatics],
+    frozen: &FrozenSettings,
+    comm: &C,
+) -> Result<Vec<[f64; 3]>, TwoCenterError> {
+    validate_pair_inputs(structure, graph, partition, electrostatics, frozen, comm)?;
+
+    let mut local = vec![[0.0f64; 3]; structure.n_atoms()];
+    for &row_atom in partition.local_atoms(comm.rank()) {
+        let sp_i = structure.species(row_atom);
+        let ei = &electrostatics[sp_i.index()];
+        let mut force = [0.0f64; 3];
+
+        for pair in graph.row_pairs(row_atom) {
+            let col_atom = graph.pair_col(pair);
+            let cell = graph.pair_cell(pair);
+            // Same-atom pairs (including periodic images) have a fixed displacement and zero
+            // derivative with respect to the atom position; the self term I = J, L = 0 gives none.
+            if row_atom == col_atom {
+                continue;
+            }
+            let sp_j = structure.species(col_atom);
+            let ej = &electrostatics[sp_j.index()];
+            if ei.valence_charge == 0.0 || ej.valence_charge == 0.0 {
+                continue;
+            }
+            let tau = structure.displacement(row_atom, col_atom, cell);
+            let dist = (tau[0] * tau[0] + tau[1] * tau[1] + tau[2] * tau[2]).sqrt();
+            if dist <= 0.0 {
+                return Err(TwoCenterError::InvalidParameter {
+                    detail: format!(
+                        "coincident distinct atoms in pair ({row_atom:?}, {col_atom:?}, {cell:?})"
+                    ),
+                });
+            }
+
+            let inv_d = 1.0 / dist;
+            let inv_d3 = inv_d * inv_d * inv_d;
+            let core_coeff = -ei.valence_charge * ej.valence_charge * inv_d3;
+
+            let s_ij = frozen
+                .screening_factor(SpeciesId::new(sp_i.index()), SpeciesId::new(sp_j.index()))
+                .unwrap_or(1.0);
+            let s_ji = frozen
+                .screening_factor(SpeciesId::new(sp_j.index()), SpeciesId::new(sp_i.index()))
+                .unwrap_or(1.0);
+            let dj_ij = coulomb_pair_integral_j_derivative(
+                |r| ei.eval_density(r),
+                |r| ej.eval_atomic_hartree_with_derivative(r),
+                ei.cutoff_radius,
+                dist,
+            )?;
+            let dj_ji = coulomb_pair_integral_j_derivative(
+                |r| ej.eval_density(r),
+                |r| ei.eval_atomic_hartree_with_derivative(r),
+                ej.cutoff_radius,
+                dist,
+            )?;
+            let coeff = core_coeff - 0.5 * (s_ij * dj_ij + s_ji * dj_ji) * inv_d;
+            force[0] += coeff * tau[0];
+            force[1] += coeff * tau[1];
+            force[2] += coeff * tau[2];
+        }
+        local[row_atom.index()] = force;
+    }
+
+    let mut flat = Vec::with_capacity(3 * structure.n_atoms());
+    for f in &local {
+        flat.extend_from_slice(f);
+    }
+    let mut global = vec![0.0f64; 3 * structure.n_atoms()];
+    comm.allreduce_ordered(&flat, &mut global);
+    Ok(global.as_chunks::<3>().0.to_vec())
 }

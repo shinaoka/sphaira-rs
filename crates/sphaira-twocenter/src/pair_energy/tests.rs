@@ -158,3 +158,213 @@ fn pair_energy_isolated_cutoff_and_distributed_with_frozen_s_ij() {
         }
     }
 }
+
+fn load_ch_species() -> Vec<SpeciesData> {
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/DFT_DATA19");
+    vec![
+        SpeciesData::from_files(
+            "C5.0-s1p1",
+            false,
+            &data.join("PAO"),
+            &data.join("VPS/C_PBE19.vps"),
+        )
+        .unwrap(),
+        SpeciesData::from_files(
+            "H5.0-s1",
+            false,
+            &data.join("PAO"),
+            &data.join("VPS/H_PBE19.vps"),
+        )
+        .unwrap(),
+    ]
+}
+
+fn pair_system(
+    lattice: [[f64; 3]; 3],
+    positions: Vec<[f64; 3]>,
+    species_ids: Vec<SpeciesId>,
+    species: &[SpeciesData],
+) -> (Structure, PairGraph, AtomPartition) {
+    let n_atoms = positions.len();
+    let structure =
+        Structure::new(lattice, positions, species_ids, vec![[1.0, 1.0]; n_atoms]).unwrap();
+    let layout = OrbitalLayout::new(&structure, species).unwrap();
+    let graph = PairGraph::from_species(&structure, species).unwrap();
+    let partition = AtomPartition::new(&structure, &layout, &graph, 1).unwrap();
+    (structure, graph, partition)
+}
+
+#[test]
+fn coulomb_pair_integral_j_derivative_matches_analytic_gaussian() {
+    // d/dd [Z_I Z_J erf(sqrt(mu) d) / d] for Gaussian densities.
+    let (z1, a1) = (4.0, 1.2);
+    let (z2, a2) = (1.0, 0.9);
+    let mu: f64 = a1 * a2 / (a1 + a2);
+    let a = mu.sqrt();
+    let pref1 = z1 * (a1 / PI).powf(1.5);
+    let n1 = |r: f64| pref1 * (-a1 * r * r).exp();
+    let vh2 = |r: f64| {
+        if r < 1e-12 {
+            (2.0 * z2 * (a2 / PI).sqrt(), 0.0)
+        } else {
+            let val = z2 * tsci_specials::erf(a2.sqrt() * r) / r;
+            let dv = z2
+                * (2.0 * a2.sqrt() / PI.sqrt() * (-a2 * r * r).exp() / r
+                    - tsci_specials::erf(a2.sqrt() * r) / (r * r));
+            (val, dv)
+        }
+    };
+
+    for d in [0.0, 0.5, 1.7, 3.2, 6.0] {
+        let got = coulomb_pair_integral_j_derivative(n1, vh2, 7.0, d).unwrap();
+        let expected = if d == 0.0 {
+            0.0
+        } else {
+            z1 * z2
+                * (2.0 * a / PI.sqrt() * (-mu * d * d).exp() / d
+                    - tsci_specials::erf(a * d) / (d * d))
+        };
+        if expected == 0.0 {
+            assert!(got.abs() < 1e-14, "d={d}: got={got}, expected=0");
+        } else {
+            let rel = (got - expected).abs() / expected.abs();
+            assert!(
+                rel < 1e-8,
+                "d={d}: got={got}, expected={expected}, rel={rel}"
+            );
+        }
+    }
+}
+
+#[test]
+fn pair_energy_forces_match_finite_difference_and_sum_to_zero() {
+    let species = load_ch_species();
+    let electro: Vec<AtomicElectrostatics> = species
+        .iter()
+        .map(|s| AtomicElectrostatics::build(s).unwrap())
+        .collect();
+    let s_table = compute_screening_factors(&electro).unwrap();
+    let frozen = FrozenSettings::new(None, None, 2, Some(s_table)).unwrap();
+
+    // Self term (I = J, L = 0): nonzero energy, zero force.
+    let isolated_lattice = [[30.0, 0.0, 0.0], [0.0, 30.0, 0.0], [0.0, 0.0, 30.0]];
+    for sp in [0usize, 1usize] {
+        let (s, g, part) = pair_system(
+            isolated_lattice,
+            vec![[1.0, 2.0, 3.0]],
+            vec![SpeciesId::new(sp)],
+            &species,
+        );
+        let e = compute_pair_energy(&s, &g, &part, &electro, &frozen, &SelfComm).unwrap();
+        assert!(e.u_h0 < 0.0, "self energy should be nonzero");
+        let f = compute_pair_energy_forces(&s, &g, &part, &electro, &frozen, &SelfComm).unwrap();
+        assert_eq!(f, vec![[0.0, 0.0, 0.0]], "species {sp}");
+    }
+
+    let h = 1.0e-4;
+    let cases = [
+        (
+            "isolated CH",
+            [[30.0, 0.0, 0.0], [0.0, 30.0, 0.0], [0.0, 0.0, 30.0]],
+            vec![[0.0, 0.0, 0.0], [2.0, 0.7, 0.4]],
+        ),
+        (
+            "periodic CH",
+            // Lattice 11 > pair range 10: no self images, but the H image at x - 11 is
+            // 8.5 bohr from C and enters the pair sum.
+            [[11.0, 0.0, 0.0], [0.0, 11.0, 0.0], [0.0, 0.0, 11.0]],
+            vec![[0.0, 0.0, 0.0], [2.5, 0.7, 0.4]],
+        ),
+    ];
+    let species_ids = vec![SpeciesId::new(0), SpeciesId::new(1)];
+
+    for (name, lattice, positions) in cases {
+        let (structure, graph, partition) =
+            pair_system(lattice, positions.clone(), species_ids.clone(), &species);
+        let forces = compute_pair_energy_forces(
+            &structure, &graph, &partition, &electro, &frozen, &SelfComm,
+        )
+        .unwrap();
+        let sum: [f64; 3] = forces.iter().fold([0.0; 3], |acc, f| {
+            [acc[0] + f[0], acc[1] + f[1], acc[2] + f[2]]
+        });
+        let sum_max = sum[0].abs().max(sum[1].abs()).max(sum[2].abs());
+        assert!(
+            sum_max < 1e-10,
+            "{name}: pair forces do not sum to zero: {sum:?}"
+        );
+
+        let mut residuals = Vec::new();
+        for axis in 0..3 {
+            let mut pp = positions.clone();
+            let mut pm = positions.clone();
+            pp[0][axis] += h;
+            pm[0][axis] -= h;
+            let energy = |p: Vec<[f64; 3]>| {
+                let (s, g, part) = pair_system(lattice, p, species_ids.clone(), &species);
+                compute_pair_energy(&s, &g, &part, &electro, &frozen, &SelfComm)
+                    .unwrap()
+                    .total()
+            };
+            let ep = energy(pp);
+            let em = energy(pm);
+            let fd = -(ep - em) / (2.0 * h);
+            let diff = (forces[0][axis] - fd).abs();
+            residuals.push(diff);
+            assert!(
+                diff < 1e-6,
+                "{name} atom 0 axis {axis}: analytic={:+.12e} fd={fd:+.12e} diff={diff:.3e}",
+                forces[0][axis]
+            );
+        }
+        let max_res = residuals.into_iter().fold(0.0f64, f64::max);
+        eprintln!("{name}: pair force finite-difference max residual {max_res:.3e} Ha/bohr");
+    }
+}
+
+#[test]
+fn pair_energy_forces_are_rank_independent_and_bitwise_repeatable() {
+    let species = load_ch_species();
+    let electro: Vec<AtomicElectrostatics> = species
+        .iter()
+        .map(|s| AtomicElectrostatics::build(s).unwrap())
+        .collect();
+    let s_table = compute_screening_factors(&electro).unwrap();
+    let frozen = FrozenSettings::new(None, None, 2, Some(s_table)).unwrap();
+    let lattice = [[30.0, 0.0, 0.0], [0.0, 30.0, 0.0], [0.0, 0.0, 30.0]];
+    let positions = vec![[0.0, 0.0, 0.0], [2.0, 0.0, 0.0], [0.0, 2.1, 0.3]];
+    let species_ids = vec![SpeciesId::new(0), SpeciesId::new(1), SpeciesId::new(1)];
+    let (structure, graph, _) = pair_system(lattice, positions, species_ids, &species);
+    let layout = OrbitalLayout::new(&structure, &species).unwrap();
+    let p1 = AtomPartition::new(&structure, &layout, &graph, 1).unwrap();
+    let ref_forces =
+        compute_pair_energy_forces(&structure, &graph, &p1, &electro, &frozen, &SelfComm).unwrap();
+
+    for p in [1usize, 2, 3, 5] {
+        let part = AtomPartition::new(&structure, &layout, &graph, p).unwrap();
+        let run = || {
+            SimComm::run(p, |comm| {
+                compute_pair_energy_forces(&structure, &graph, &part, &electro, &frozen, comm)
+                    .unwrap()
+            })
+        };
+        let first = run();
+        let second = run();
+        for rank in 0..p {
+            for atom in 0..ref_forces.len() {
+                for axis in 0..3 {
+                    assert_eq!(
+                        first[rank][atom][axis].to_bits(),
+                        second[rank][atom][axis].to_bits(),
+                        "P={p} rank={rank} atom={atom} axis={axis} not bitwise repeatable"
+                    );
+                    let diff = (first[rank][atom][axis] - ref_forces[atom][axis]).abs();
+                    assert!(
+                        diff < 1e-12,
+                        "P={p} rank={rank} atom={atom} axis={axis} differs from P=1 by {diff:.3e}"
+                    );
+                }
+            }
+        }
+    }
+}

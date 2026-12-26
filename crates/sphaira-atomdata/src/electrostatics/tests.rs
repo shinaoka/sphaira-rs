@@ -89,3 +89,42 @@ fn atomic_hartree_matches_analytic_gaussian_density() {
         );
     }
 }
+
+#[test]
+fn eval_atomic_hartree_with_derivative_matches_finite_difference_and_tail() {
+    let grid = LogGrid::new(-2.0, 0.05, 80).unwrap();
+    let vals: Vec<f64> = (0..grid.len())
+        .map(|i| {
+            let r = grid.r(i);
+            (-0.7 * r) * (1.0 + r * r).exp() / (1.0 + r * r)
+        })
+        .collect();
+    let table = RadialTable::new(grid, vals, InnerBehavior::EvenQuadratic)
+        .unwrap()
+        .with_interpolation(Interpolation::CubicInLnR);
+    let elec = AtomicElectrostatics {
+        valence_charge: 3.0,
+        cutoff_radius: 5.0,
+        asymptotic_scale: 1.0,
+        renorm_density: None,
+        atomic_hartree: Some(table),
+        v_na: None,
+    };
+    let h = 1.0e-5;
+    for r in [0.3, 1.2, 2.7, 4.5] {
+        let (v, dv) = elec.eval_atomic_hartree_with_derivative(r);
+        assert_eq!(v, elec.eval_atomic_hartree(r));
+        let fd = (elec.eval_atomic_hartree(r + h) - elec.eval_atomic_hartree(r - h)) / (2.0 * h);
+        assert!((dv - fd).abs() < 1e-6, "r={r}: dv={dv:.12e} fd={fd:.12e}");
+    }
+    let r = 8.0;
+    let (v, dv) = elec.eval_atomic_hartree_with_derivative(r);
+    assert!((v - 3.0 / r).abs() < 1e-14);
+    assert!((dv + 3.0 / (r * r)).abs() < 1e-14);
+
+    let empty = AtomicElectrostatics {
+        atomic_hartree: None,
+        ..elec
+    };
+    assert_eq!(empty.eval_atomic_hartree_with_derivative(1.0), (0.0, 0.0));
+}

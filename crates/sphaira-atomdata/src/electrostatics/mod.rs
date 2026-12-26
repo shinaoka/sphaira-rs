@@ -142,19 +142,26 @@ impl AtomicElectrostatics {
         })
     }
 
-    /// Evaluates the atomic Hartree potential `V^a_H(r)` (`Z_v / r` outside the VPS grid;
-    /// `energy-force.md`, "Screened interatomic terms").
-    pub fn eval_atomic_hartree(&self, r: f64) -> f64 {
+    /// Evaluates the atomic Hartree potential `V^a_H(r)` and its radial derivative `dV^a_H/dr`
+    /// (`Z_v / r` and `-Z_v / r^2` outside the VPS grid; `energy-force.md`, "Screened
+    /// interatomic terms" and "Derivatives of screened interatomic terms").
+    pub fn eval_atomic_hartree_with_derivative(&self, r: f64) -> (f64, f64) {
         match self.atomic_hartree.as_ref() {
-            None => 0.0,
+            None => (0.0, 0.0),
             Some(table) => {
                 if r <= table.grid().r_last() {
-                    table.eval(r)
+                    table.eval_with_derivative(r)
                 } else {
-                    self.valence_charge / r
+                    (self.valence_charge / r, -self.valence_charge / (r * r))
                 }
             }
         }
+    }
+
+    /// Evaluates the atomic Hartree potential `V^a_H(r)` (`Z_v / r` outside the VPS grid;
+    /// `energy-force.md`, "Screened interatomic terms").
+    pub fn eval_atomic_hartree(&self, r: f64) -> f64 {
+        self.eval_atomic_hartree_with_derivative(r).0
     }
 
     /// Evaluates the renormalized atomic density `n^a(r)` (not cut at `r_c`; beyond the table
