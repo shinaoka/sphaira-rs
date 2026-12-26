@@ -478,6 +478,23 @@ fn fixed_rho_collinear_spin_matches_finite_differences() {
 }
 
 #[test]
+fn fixed_rho_open_core_partial_core_matches_finite_differences() {
+    let (case, spec, gpart, atom_part) = setup_fixed_rho_case(
+        XcFunctional::LsdaCaPz,
+        2,
+        false,
+        vec![PccOpenCore::Up, PccOpenCore::Down],
+    );
+    assert_fixed_rho_case(
+        "collinear LSDA-CA open-core PCC",
+        &case,
+        &spec,
+        &gpart,
+        &atom_part,
+    );
+}
+
+#[test]
 fn fixed_rho_vna_on_grid_includes_una_in_finite_differences() {
     let (case, spec, gpart, atom_part) = setup_fixed_rho_case(
         XcFunctional::LdaCaPz,
@@ -1017,10 +1034,15 @@ fn forces_are_translation_invariant_and_rank_independent_with_simcomm() {
         let second = run();
         for term in 0..4 {
             for rank in 0..p_ranks {
-                assert_eq!(
-                    first[rank][term], second[rank][term],
-                    "P={p_ranks} term={term} rank={rank} not bitwise repeatable"
-                );
+                for atom in 0..first[rank][term].len() {
+                    for axis in 0..3 {
+                        assert_eq!(
+                            first[rank][term][atom][axis].to_bits(),
+                            second[rank][term][atom][axis].to_bits(),
+                            "P={p_ranks} term={term} rank={rank} atom={atom} axis={axis} not bitwise repeatable"
+                        );
+                    }
+                }
                 let max_err =
                     max_finite_residual(first[rank][term].iter().zip(&ref_forces[term]).map(
                         |(a, b)| {
@@ -1096,49 +1118,25 @@ fn forces_are_translation_invariant_and_rank_independent_with_simcomm() {
         dens_vals.clone(),
     )
     .unwrap();
-    let f1 = compute_basis_grid_forces(
+    let shifted_forces = compute_all_forces(
         &SelfComm,
         &shifted_structure,
         &species,
-        &shifted_spheres,
-        &shifted_plan,
-        &rho_1,
-        &shifted_veff,
-    )
-    .unwrap();
-    let f2 = compute_atomic_density_grid_forces(
-        &SelfComm,
-        &shifted_structure,
-        &tables,
-        &shifted_spheres,
-        &shifted_plan,
-        &shifted_dvh,
-    )
-    .unwrap();
-    let f3 = compute_partial_core_grid_forces(
-        &SelfComm,
-        &shifted_structure,
         &tables,
         &open_core,
         &shifted_spheres,
         &shifted_plan,
+        &rho_1,
+        &shifted_veff,
+        &shifted_dvh,
         &shifted_vxc,
-    )
-    .unwrap();
-    let f4 = compute_v_na_grid_forces(
-        &SelfComm,
-        &shifted_structure,
-        &tables,
-        &shifted_spheres,
-        &shifted_plan,
         &shifted_dens,
-    )
-    .unwrap();
+    );
     for (name, got, exp) in [
-        ("basis", &f1, &ref_forces[0]),
-        ("atomic_density", &f2, &ref_forces[1]),
-        ("partial_core", &f3, &ref_forces[2]),
-        ("v_na", &f4, &ref_forces[3]),
+        ("basis", &shifted_forces[0], &ref_forces[0]),
+        ("atomic_density", &shifted_forces[1], &ref_forces[1]),
+        ("partial_core", &shifted_forces[2], &ref_forces[2]),
+        ("v_na", &shifted_forces[3], &ref_forces[3]),
     ] {
         let max_diff = max_finite_residual(
             (0..n_atoms).flat_map(|i| (0..3).map(move |d| (got[i][d] - exp[i][d]).abs())),
