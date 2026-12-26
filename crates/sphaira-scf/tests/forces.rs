@@ -152,9 +152,20 @@ impl Case {
         (last.energy.free_energy(), forces)
     }
 
+    /// Forces at the undisplaced positions.
+    fn forces<C: Comm>(&self, comm: &C) -> Forces {
+        self.run(0, [0.0; 3], true, comm).1.unwrap()
+    }
+
     /// `|F_analytic - F_fd|` of `atom` for each step and each of `axes`, printed.
-    fn compare(&self, name: &str, atom: usize, axes: &[usize], steps: &[f64]) -> Vec<Vec<f64>> {
-        let forces = self.run(atom, [0.0; 3], true, &SelfComm).1.unwrap();
+    fn compare(
+        &self,
+        name: &str,
+        forces: &Forces,
+        atom: usize,
+        axes: &[usize],
+        steps: &[f64],
+    ) -> Vec<Vec<f64>> {
         println!("{name}: analytic F[{atom}] = {:?}", forces.total[atom]);
         println!("{name}: net force = {:?}", forces.net());
         for (label, term) in forces.terms() {
@@ -203,7 +214,7 @@ const STEPS: [f64; 4] = [1e-2, 1e-3, 1e-4, 1e-5];
 /// makes the energy jump by a fixed amount `J`, and the difference quotient is off by `J / 2h`.
 /// The analytic force is the derivative between the jumps.
 fn check_all_steps(name: &str, case: &Case, atom: usize) {
-    let differences = case.compare(name, atom, &[0, 1, 2], &STEPS);
+    let differences = case.compare(name, &case.forces(&SelfComm), atom, &[0, 1, 2], &STEPS);
     for (h, row) in STEPS.iter().zip(&differences) {
         let worst = row.iter().copied().fold(0.0, f64::max);
         println!("{name}: step {h:e} largest difference {worst:.2e}");
@@ -226,12 +237,12 @@ fn h2_force_is_the_derivative_of_the_free_energy_for_every_rank_count() {
     case.params.ngrid = Some([12; 3]);
     case.params.grid_origin = Some([-5.05, -4.93, -5.11]);
     case.params.temperature = 20_000.0;
-    let differences = case.compare("H2 small", 1, &[0], &[1e-4]);
+    let reference = case.forces(&SelfComm);
+    let differences = case.compare("H2 small", &reference, 1, &[0], &[1e-4]);
     assert!(differences[0][0] < 1e-7, "{differences:?}");
 
-    let (_, reference) = case.run(1, [0.0; 3], true, &SelfComm);
-    let reference = reference.unwrap();
-    let results = SimComm::run(3, |comm| case.run(1, [0.0; 3], true, comm).1.unwrap());
+    // Three ranks for two atoms: one rank owns no rows, also in the mixing stages.
+    let results = SimComm::run(3, |comm| case.forces(comm));
     for forces in results {
         for (a, b) in forces.total.iter().zip(&reference.total) {
             for (x, y) in a.iter().zip(b) {

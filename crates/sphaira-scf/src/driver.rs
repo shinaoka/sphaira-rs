@@ -606,8 +606,11 @@ impl<'a> Scf<'a> {
                     input_recip = Some(next_g);
                 } else {
                     let next = mixer.mix_density(n, &density, comm)?;
-                    // Unmixed output: its density is already known.
-                    input = if next == density {
+                    // Unmixed output: its density is already known. All ranks must agree, because
+                    // building the density is collective and a rank without atoms sees no change.
+                    let mut changed = [0u64];
+                    comm.allreduce_ordered(&[u64::from(next != density)], &mut changed);
+                    input = if changed[0] == 0 {
                         out.clone()
                     } else {
                         self.density(&next, comm)?
