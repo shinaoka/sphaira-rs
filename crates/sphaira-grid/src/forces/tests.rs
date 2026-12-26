@@ -140,8 +140,6 @@ type FixedRhoSetup = (
     Arc<GridSpec>,
     Arc<GridPartition>,
     Arc<AtomPartition>,
-    Arc<PairGraph>,
-    Arc<OrbitalLayout>,
 );
 
 type SingleCase = (
@@ -150,8 +148,6 @@ type SingleCase = (
     Vec<SpeciesGridTables>,
     Arc<GridSpec>,
     Arc<GridPartition>,
-    Arc<PairGraph>,
-    Arc<OrbitalLayout>,
     Arc<AtomPartition>,
     BlockMatrix<f64>,
 );
@@ -195,7 +191,7 @@ fn setup_fixed_rho_case(
         positions,
         rho,
     };
-    (case, spec, gpart, atom_part, graph, layout)
+    (case, spec, gpart, atom_part)
 }
 
 fn grid_energy_fixed_rho(
@@ -203,8 +199,6 @@ fn grid_energy_fixed_rho(
     spec: &Arc<GridSpec>,
     gpart: &Arc<GridPartition>,
     atom_part: &Arc<AtomPartition>,
-    graph: &Arc<PairGraph>,
-    layout: &Arc<OrbitalLayout>,
     positions: Vec<[f64; 3]>,
 ) -> f64 {
     let structure = ch_system(positions);
@@ -287,8 +281,6 @@ fn grid_energy_fixed_rho(
         }
         energy += dv * acc;
     }
-    let _ = graph;
-    let _ = layout;
     energy
 }
 
@@ -425,8 +417,6 @@ fn assert_fixed_rho_case(
     spec: &Arc<GridSpec>,
     gpart: &Arc<GridPartition>,
     atom_part: &Arc<AtomPartition>,
-    graph: &Arc<PairGraph>,
-    layout: &Arc<OrbitalLayout>,
 ) {
     let analytic = analytic_forces_fixed_rho(case, spec, gpart, atom_part);
     let k = 0usize;
@@ -437,8 +427,8 @@ fn assert_fixed_rho_case(
         let mut pm = case.positions.clone();
         pp[k][axis] += h;
         pm[k][axis] -= h;
-        let ep = grid_energy_fixed_rho(case, spec, gpart, atom_part, graph, layout, pp);
-        let em = grid_energy_fixed_rho(case, spec, gpart, atom_part, graph, layout, pm);
+        let ep = grid_energy_fixed_rho(case, spec, gpart, atom_part, pp);
+        let em = grid_energy_fixed_rho(case, spec, gpart, atom_part, pm);
         let fd = -(ep - em) / (2.0 * h);
         let diff = (analytic[k][axis] - fd).abs();
         eprintln!(
@@ -456,70 +446,46 @@ fn assert_fixed_rho_case(
 
 #[test]
 fn fixed_rho_lda_with_partial_core_matches_finite_differences() {
-    let (case, spec, gpart, atom_part, graph, layout) = setup_fixed_rho_case(
+    let (case, spec, gpart, atom_part) = setup_fixed_rho_case(
         XcFunctional::LdaCaPz,
         1,
         false,
         vec![PccOpenCore::Balanced, PccOpenCore::Balanced],
     );
-    assert_fixed_rho_case(
-        "LDA with PCC",
-        &case,
-        &spec,
-        &gpart,
-        &atom_part,
-        &graph,
-        &layout,
-    );
+    assert_fixed_rho_case("LDA with PCC", &case, &spec, &gpart, &atom_part);
 }
 
 #[test]
 fn fixed_rho_gga_pbe_matches_finite_differences() {
-    let (case, spec, gpart, atom_part, graph, layout) = setup_fixed_rho_case(
+    let (case, spec, gpart, atom_part) = setup_fixed_rho_case(
         XcFunctional::GgaPbe,
         1,
         false,
         vec![PccOpenCore::Balanced, PccOpenCore::Balanced],
     );
-    assert_fixed_rho_case("GGA-PBE", &case, &spec, &gpart, &atom_part, &graph, &layout);
+    assert_fixed_rho_case("GGA-PBE", &case, &spec, &gpart, &atom_part);
 }
 
 #[test]
 fn fixed_rho_collinear_spin_matches_finite_differences() {
-    let (case, spec, gpart, atom_part, graph, layout) = setup_fixed_rho_case(
+    let (case, spec, gpart, atom_part) = setup_fixed_rho_case(
         XcFunctional::GgaPbe,
         2,
         false,
         vec![PccOpenCore::Balanced, PccOpenCore::Balanced],
     );
-    assert_fixed_rho_case(
-        "collinear GGA-PBE",
-        &case,
-        &spec,
-        &gpart,
-        &atom_part,
-        &graph,
-        &layout,
-    );
+    assert_fixed_rho_case("collinear GGA-PBE", &case, &spec, &gpart, &atom_part);
 }
 
 #[test]
 fn fixed_rho_vna_on_grid_includes_una_in_finite_differences() {
-    let (case, spec, gpart, atom_part, graph, layout) = setup_fixed_rho_case(
+    let (case, spec, gpart, atom_part) = setup_fixed_rho_case(
         XcFunctional::LdaCaPz,
         1,
         true,
         vec![PccOpenCore::Balanced, PccOpenCore::Balanced],
     );
-    assert_fixed_rho_case(
-        "LDA with V_NA on grid",
-        &case,
-        &spec,
-        &gpart,
-        &atom_part,
-        &graph,
-        &layout,
-    );
+    assert_fixed_rho_case("LDA with V_NA on grid", &case, &spec, &gpart, &atom_part);
 }
 
 #[test]
@@ -584,7 +550,7 @@ fn orbital_and_radial_gradients_match_finite_differences() {
     );
 }
 
-fn build_single_case(n_spin: usize, open_core: Vec<PccOpenCore>) -> SingleCase {
+fn build_single_case(n_spin: usize) -> SingleCase {
     let species = vec![load_c_species(), load_h_species()];
     let structure = ch_system(ch_positions());
     let layout = Arc::new(OrbitalLayout::new(&structure, &species).unwrap());
@@ -606,10 +572,7 @@ fn build_single_case(n_spin: usize, open_core: Vec<PccOpenCore>) -> SingleCase {
         .iter()
         .map(|s| SpeciesGridTables::from_species(s).unwrap())
         .collect();
-    let _ = open_core;
-    (
-        structure, species, tables, spec, gpart, graph, layout, atom_part, rho,
-    )
+    (structure, species, tables, spec, gpart, atom_part, rho)
 }
 
 fn displaced_structure(positions: Vec<[f64; 3]>) -> Structure {
@@ -646,8 +609,7 @@ fn density_energy_term1(
 
 #[test]
 fn basis_force_matches_finite_difference_of_fixed_potential_energy() {
-    let (structure, species, _tables, spec, gpart, graph, layout, atom_part, rho) =
-        build_single_case(1, vec![PccOpenCore::Balanced; 2]);
+    let (structure, species, _tables, spec, gpart, atom_part, rho) = build_single_case(1);
     let spheres = AtomSpheres::new(
         Arc::clone(&spec),
         &structure,
@@ -701,13 +663,11 @@ fn basis_force_matches_finite_difference_of_fixed_potential_energy() {
         max_res < 1e-6,
         "basis force finite-difference residual {max_res:.3e}"
     );
-    let _ = (graph, layout);
 }
 
 #[test]
 fn atomic_density_force_matches_finite_difference() {
-    let (structure, _species, tables, spec, gpart, _graph, _layout, atom_part, _rho) =
-        build_single_case(1, vec![PccOpenCore::Balanced; 2]);
+    let (structure, _species, tables, spec, gpart, atom_part, _rho) = build_single_case(1);
     let cutoffs = [5.0; 2];
     let spheres = AtomSpheres::from_cutoffs(
         Arc::clone(&spec),
@@ -762,13 +722,11 @@ fn atomic_density_force_matches_finite_difference() {
 
 #[test]
 fn partial_core_force_matches_finite_difference_for_balanced_and_open_core() {
-    for (n_spin, open_core, spin_scale) in [
-        (1usize, vec![PccOpenCore::Balanced; 2], [1.0, 1.0]),
-        (2usize, vec![PccOpenCore::Up, PccOpenCore::Down], [1.0, 0.8]),
+    for (n_spin, open_core) in [
+        (1usize, vec![PccOpenCore::Balanced; 2]),
+        (2usize, vec![PccOpenCore::Up, PccOpenCore::Down]),
     ] {
-        let (structure, species, tables, spec, gpart, graph, layout, atom_part, rho) =
-            build_single_case(n_spin, open_core.clone());
-        let _ = (&species, &graph, &layout, &rho);
+        let (structure, _species, tables, spec, gpart, atom_part, _rho) = build_single_case(n_spin);
         let cutoffs = [5.0; 2];
         let spheres = AtomSpheres::from_cutoffs(
             Arc::clone(&spec),
@@ -827,14 +785,12 @@ fn partial_core_force_matches_finite_difference_for_balanced_and_open_core() {
             max_res < 1e-6,
             "partial-core force (n_spin={n_spin}) finite-difference residual {max_res:.3e}"
         );
-        let _ = spin_scale;
     }
 }
 
 #[test]
 fn v_na_force_matches_finite_difference() {
-    let (structure, _species, tables, spec, gpart, _graph, _layout, atom_part, _rho) =
-        build_single_case(1, vec![PccOpenCore::Balanced; 2]);
+    let (structure, _species, tables, spec, gpart, atom_part, _rho) = build_single_case(1);
     let cutoffs = [5.0; 2];
     let spheres = AtomSpheres::from_cutoffs(
         Arc::clone(&spec),
