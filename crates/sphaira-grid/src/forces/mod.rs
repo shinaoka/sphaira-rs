@@ -37,9 +37,12 @@ use tenferro_tensor::Tensor;
 use crate::constants::{PccOpenCore, SpeciesGridTables, validate_constant_inputs};
 use crate::density::{validate_block_sphere_inputs, validate_driver_plan};
 use crate::error::GridError;
-use crate::field::RealField;
+use crate::field::{RealField, check_comm};
 use crate::plans::SpherePlan;
 use crate::spec::vec_norm;
+
+#[cfg(test)]
+mod tests;
 use crate::spheres::{AtomSpheres, eval_species_orbitals_at, eval_species_orbitals_gradient_batch};
 
 /// Radial gradient `(df/dr) * (disp / |disp|)` of a radial function evaluated at `disp`.
@@ -75,17 +78,7 @@ fn validate_force_plan<C: Comm>(
     spheres: &AtomSpheres,
     plan: &SpherePlan,
 ) -> Result<(), GridError> {
-    if comm.rank() != plan.rank() || comm.size() != plan.grid_partition().n_ranks() {
-        return Err(GridError::CommMismatch {
-            detail: format!(
-                "comm (rank {}, size {}) does not match SpherePlan (rank {}, n_ranks {})",
-                comm.rank(),
-                comm.size(),
-                plan.rank(),
-                plan.grid_partition().n_ranks()
-            ),
-        });
-    }
+    check_comm(comm, plan.rank(), plan.grid_partition().n_ranks())?;
     validate_driver_plan(spheres, plan)
 }
 
@@ -317,10 +310,10 @@ pub fn compute_basis_grid_forces<C: Comm>(
 
             local_pair_idx += 1;
         }
-        debug_assert_eq!(local_pair_idx, rho.n_local_pairs());
         let scale = 2.0 * g_s * dv;
         forces[atom_i.index()] = [scale * force[0], scale * force[1], scale * force[2]];
     }
+    debug_assert_eq!(local_pair_idx, rho.n_local_pairs());
 
     Ok(allreduce_forces(comm, forces))
 }

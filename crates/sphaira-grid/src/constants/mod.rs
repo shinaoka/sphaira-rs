@@ -280,9 +280,18 @@ impl SpeciesGridTables {
     /// §4.7). It differs from [`Self::eval_pcc_density`] between the grid points.
     #[inline]
     pub fn eval_atom_centered_pcc_density(&self, r: f64) -> f64 {
+        self.eval_atom_centered_pcc_density_with_derivative(r).0
+    }
+
+    /// Evaluates the atom-centred partial core density of `E_xc^(0)` and its radial derivative
+    /// `d n^pcc / dr` from the same PAO-grid interpolant used by
+    /// [`Self::eval_atom_centered_pcc_density`] (`grid-poisson-xc.md` §4.7; `energy-force.md`,
+    /// "Derivatives of grid terms", item 5).
+    #[inline]
+    pub fn eval_atom_centered_pcc_density_with_derivative(&self, r: f64) -> (f64, f64) {
         match &self.atom_centered_pcc_density {
-            Some(t) => t.eval(r),
-            None => 0.0,
+            Some(t) => t.eval_with_derivative(r),
+            None => (0.0, 0.0),
         }
     }
 

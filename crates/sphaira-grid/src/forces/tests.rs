@@ -1,0 +1,1183 @@
+use std::path::Path;
+use std::sync::Arc;
+
+use sphaira_atomdata::SpeciesData;
+use sphaira_blocks::{BlockMatrix, col_major_index};
+use sphaira_comm::{Comm, SelfComm, SimComm, SpeciesId, Spin};
+use sphaira_structure::{AtomPartition, OrbitalLayout, PairGraph, Structure};
+
+use super::*;
+use crate::constants::{
+    PccOpenCore, SpeciesGridTables, build_atomic_density, build_pcc_density, build_v_na_grid,
+};
+use crate::density::build_electron_density;
+use crate::field::RealField;
+use crate::partition::GridPartition;
+use crate::plans::HaloPlan;
+use crate::poisson::{LocalPoissonSolver, PoissonConfig, PoissonSolver};
+use crate::spec::GridSpec;
+use crate::spheres::{
+    AtomSpheres, OrbitalPrecision, eval_species_orbitals_at, eval_species_orbitals_gradient_at,
+};
+use crate::test_util::max_finite_residual;
+use crate::xc::{GradFit27, XcFunctional, ZetaClampRule, compute_u_h1, compute_xc_grid};
+
+fn dft_data_dir() -> std::path::PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/DFT_DATA19")
+}
+
+fn load_c_species() -> SpeciesData {
+    let data = dft_data_dir();
+    SpeciesData::from_files(
+        "C5.0-s1p1",
+        false,
+        &data.join("PAO"),
+        &data.join("VPS/C_PBE19.vps"),
+    )
+    .unwrap()
+}
+
+fn load_h_species() -> SpeciesData {
+    let data = dft_data_dir();
+    SpeciesData::from_files(
+        "H5.0-s1",
+        false,
+        &data.join("PAO"),
+        &data.join("VPS/H_PBE19.vps"),
+    )
+    .unwrap()
+}
+
+fn ch_system(positions: Vec<[f64; 3]>) -> Structure {
+    Structure::new(
+        [[11.0, 0.0, 0.0], [0.0, 11.0, 0.0], [0.0, 0.0, 11.0]],
+        positions,
+        vec![SpeciesId::new(0), SpeciesId::new(1)],
+        vec![[2.0, 2.0], [0.5, 0.5]],
+    )
+    .unwrap()
+}
+
+fn ch_positions() -> Vec<[f64; 3]> {
+    vec![[2.6, 2.8, 2.7], [4.3, 2.9, 2.8]]
+}
+
+/// Deterministic symmetric density matrix (including spin-dependent diagonal scaling).
+fn make_symmetric_rho(
+    graph: Arc<PairGraph>,
+    layout: Arc<OrbitalLayout>,
+    atom_part: Arc<AtomPartition>,
+    rank: usize,
+    n_spin: usize,
+    spin_scale: [f64; 2],
+) -> BlockMatrix<f64> {
+    let mut rho =
+        BlockMatrix::<f64>::zeros(graph.clone(), layout, atom_part, rank, n_spin).unwrap();
+    for (li, &p) in rho.local_pairs().to_vec().iter().enumerate() {
+        let pt = graph.pair_transpose(p);
+        let (ni, nj) = rho.block_shape(p);
+        for s in 0..n_spin {
+            let blk = rho.local_block_mut(Spin::new(s), li);
+            for a in 0..ni {
+                for b in 0..nj {
+                    let val = if p == pt {
+                        let (ka, kb) = if a <= b { (a, b) } else { (b, a) };
+                        if ka == kb {
+                            spin_scale[s] * 0.18
+                        } else {
+                            spin_scale[s] * 0.004 * ((ka * 7 + kb * 3 + 1) as f64).sin()
+                        }
+                    } else {
+                        let (kp, ka, kb) = if p <= pt {
+                            (p.index(), a, b)
+                        } else {
+                            (pt.index(), b, a)
+                        };
+                        spin_scale[s] * 0.006 * ((kp * 11 + ka * 5 + kb * 3 + 1) as f64).cos()
+                    };
+                    blk[col_major_index(a, b, ni)] = val;
+                }
+            }
+        }
+    }
+    rho
+}
+
+fn add_total_density(dst: &mut RealField, density: &RealField) -> Result<(), GridError> {
+    if dst.n_spin() != 1 {
+        return Err(GridError::InvalidParameter {
+            detail: "dst must have n_spin == 1".to_string(),
+        });
+    }
+    let out = dst.spin_slice_mut(Spin::new(0));
+    if density.n_spin() == 1 {
+        for (d, &n) in out.iter_mut().zip(density.spin_slice(Spin::new(0))) {
+            *d += 2.0 * n;
+        }
+    } else {
+        for s in 0..2 {
+            for (d, &n) in out.iter_mut().zip(density.spin_slice(Spin::new(s))) {
+                *d += n;
+            }
+        }
+    }
+    Ok(())
+}
+
+struct FixedRhoCase {
+    species: Vec<SpeciesData>,
+    tables: Vec<SpeciesGridTables>,
+    open_core: Vec<PccOpenCore>,
+    n_spin: usize,
+    functional: XcFunctional,
+    include_v_na: bool,
+    positions: Vec<[f64; 3]>,
+    rho: BlockMatrix<f64>,
+}
+
+fn setup_fixed_rho_case(
+    functional: XcFunctional,
+    n_spin: usize,
+    include_v_na: bool,
+    open_core: Vec<PccOpenCore>,
+) -> (
+    FixedRhoCase,
+    Arc<GridSpec>,
+    Arc<GridPartition>,
+    Arc<AtomPartition>,
+    Arc<PairGraph>,
+    Arc<OrbitalLayout>,
+) {
+    let species = vec![load_c_species(), load_h_species()];
+    let positions = ch_positions();
+    let structure = ch_system(positions.clone());
+    let layout = Arc::new(OrbitalLayout::new(&structure, &species).unwrap());
+    let graph = Arc::new(PairGraph::from_species(&structure, &species).unwrap());
+    let atom_part = Arc::new(AtomPartition::new(&structure, &layout, &graph, 1).unwrap());
+    let spec = Arc::new(
+        GridSpec::from_divisions(&structure, [12, 12, 12], Some([0.0, 0.0, 0.0])).unwrap(),
+    );
+    let gpart = Arc::new(GridPartition::new(spec.divisions(), 1).unwrap());
+    let spin_scale = if n_spin == 1 { [1.0, 1.0] } else { [1.0, 0.82] };
+    let rho = make_symmetric_rho(
+        Arc::clone(&graph),
+        Arc::clone(&layout),
+        Arc::clone(&atom_part),
+        0,
+        n_spin,
+        spin_scale,
+    );
+    let tables: Vec<_> = species
+        .iter()
+        .map(|s| SpeciesGridTables::from_species(s).unwrap())
+        .collect();
+    let case = FixedRhoCase {
+        species,
+        tables,
+        open_core,
+        n_spin,
+        functional,
+        include_v_na,
+        positions,
+        rho,
+    };
+    (case, spec, gpart, atom_part, graph, layout)
+}
+
+fn grid_energy_fixed_rho(
+    case: &FixedRhoCase,
+    spec: &Arc<GridSpec>,
+    gpart: &Arc<GridPartition>,
+    atom_part: &Arc<AtomPartition>,
+    graph: &Arc<PairGraph>,
+    layout: &Arc<OrbitalLayout>,
+    positions: Vec<[f64; 3]>,
+) -> f64 {
+    let structure = ch_system(positions);
+    let spheres = AtomSpheres::new(
+        Arc::clone(spec),
+        &structure,
+        &case.species,
+        Arc::clone(atom_part),
+        0,
+        OrbitalPrecision::F64,
+    )
+    .unwrap();
+    let plan = SpherePlan::build(&SelfComm, Arc::clone(gpart), &spheres).unwrap();
+    let density = build_electron_density(
+        &SelfComm,
+        &structure,
+        &case.species,
+        &spheres,
+        &plan,
+        &case.rho,
+    )
+    .unwrap();
+    let na = build_atomic_density(&SelfComm, &structure, &case.tables, &spheres, &plan).unwrap();
+    let pcc = build_pcc_density(
+        &SelfComm,
+        &structure,
+        &case.tables,
+        &case.open_core,
+        &spheres,
+        &plan,
+        case.n_spin,
+    )
+    .unwrap();
+    let v_na = if case.include_v_na {
+        Some(build_v_na_grid(&SelfComm, &structure, &case.tables, &spheres, &plan).unwrap())
+    } else {
+        None
+    };
+
+    let mut delta_n = na.clone();
+    delta_n.scale_mut(-1.0);
+    add_total_density(&mut delta_n, &density).unwrap();
+    let mut solver = LocalPoissonSolver::new(Arc::clone(spec), PoissonConfig::default()).unwrap();
+    let hartree = solver.solve(&SelfComm, &delta_n).unwrap();
+    let u_h1 = compute_u_h1(&SelfComm, &density, &na, &hartree.potential).unwrap();
+
+    let halo = HaloPlan::build(&SelfComm, Arc::clone(gpart)).unwrap();
+    let fit = GradFit27::from_grid_spec(spec).unwrap();
+    let xc = compute_xc_grid(
+        &SelfComm,
+        case.functional,
+        &density,
+        &pcc,
+        Some((&halo, &fit)),
+        ZetaClampRule::default(),
+    )
+    .unwrap();
+    let mut energy = u_h1 + xc.grid_energy.total;
+    if let Some(v_na) = &v_na {
+        let dv = spec.voxel_volume();
+        let mut acc = 0.0f64;
+        if case.n_spin == 1 {
+            for (&n, &v) in density
+                .spin_slice(Spin::new(0))
+                .iter()
+                .zip(v_na.spin_slice(Spin::new(0)))
+            {
+                acc += 2.0 * n * v;
+            }
+        } else {
+            for s in 0..2 {
+                for (&n, &v) in density
+                    .spin_slice(Spin::new(s))
+                    .iter()
+                    .zip(v_na.spin_slice(Spin::new(0)))
+                {
+                    acc += n * v;
+                }
+            }
+        }
+        energy += dv * acc;
+    }
+    let _ = graph;
+    let _ = layout;
+    energy
+}
+
+fn analytic_forces_fixed_rho(
+    case: &FixedRhoCase,
+    spec: &Arc<GridSpec>,
+    gpart: &Arc<GridPartition>,
+    atom_part: &Arc<AtomPartition>,
+) -> Vec<[f64; 3]> {
+    let structure = ch_system(case.positions.clone());
+    let spheres = AtomSpheres::new(
+        Arc::clone(spec),
+        &structure,
+        &case.species,
+        Arc::clone(atom_part),
+        0,
+        OrbitalPrecision::F64,
+    )
+    .unwrap();
+    let plan = SpherePlan::build(&SelfComm, Arc::clone(gpart), &spheres).unwrap();
+    let density = build_electron_density(
+        &SelfComm,
+        &structure,
+        &case.species,
+        &spheres,
+        &plan,
+        &case.rho,
+    )
+    .unwrap();
+    let na = build_atomic_density(&SelfComm, &structure, &case.tables, &spheres, &plan).unwrap();
+    let pcc = build_pcc_density(
+        &SelfComm,
+        &structure,
+        &case.tables,
+        &case.open_core,
+        &spheres,
+        &plan,
+        case.n_spin,
+    )
+    .unwrap();
+    let v_na = if case.include_v_na {
+        Some(build_v_na_grid(&SelfComm, &structure, &case.tables, &spheres, &plan).unwrap())
+    } else {
+        None
+    };
+    let mut delta_n = na.clone();
+    delta_n.scale_mut(-1.0);
+    add_total_density(&mut delta_n, &density).unwrap();
+    let mut solver = LocalPoissonSolver::new(Arc::clone(spec), PoissonConfig::default()).unwrap();
+    let hartree = solver.solve(&SelfComm, &delta_n).unwrap();
+    let halo = HaloPlan::build(&SelfComm, Arc::clone(gpart)).unwrap();
+    let fit = GradFit27::from_grid_spec(spec).unwrap();
+    let xc = compute_xc_grid(
+        &SelfComm,
+        case.functional,
+        &density,
+        &pcc,
+        Some((&halo, &fit)),
+        ZetaClampRule::default(),
+    )
+    .unwrap();
+
+    let mut v_eff = RealField::zeros(Arc::clone(spec), Arc::clone(gpart), 0, case.n_spin).unwrap();
+    for s in 0..case.n_spin {
+        let vh = hartree.potential.spin_slice(Spin::new(0));
+        let vxc = xc.v_xc.spin_slice(Spin::new(s));
+        let dst = v_eff.spin_slice_mut(Spin::new(s));
+        for i in 0..dst.len() {
+            let mut val = vh[i] + vxc[i];
+            if let Some(vna) = &v_na {
+                val += vna.spin_slice(Spin::new(0))[i];
+            }
+            dst[i] = val;
+        }
+    }
+
+    let f1 = compute_basis_grid_forces(
+        &SelfComm,
+        &structure,
+        &case.species,
+        &spheres,
+        &plan,
+        &case.rho,
+        &v_eff,
+    )
+    .unwrap();
+    let f2 = compute_atomic_density_grid_forces(
+        &SelfComm,
+        &structure,
+        &case.tables,
+        &spheres,
+        &plan,
+        &hartree.potential,
+    )
+    .unwrap();
+    let f3 = compute_partial_core_grid_forces(
+        &SelfComm,
+        &structure,
+        &case.tables,
+        &case.open_core,
+        &spheres,
+        &plan,
+        &xc.v_xc,
+    )
+    .unwrap();
+    let f4 = if case.include_v_na {
+        compute_v_na_grid_forces(
+            &SelfComm,
+            &structure,
+            &case.tables,
+            &spheres,
+            &plan,
+            &density,
+        )
+        .unwrap()
+    } else {
+        vec![[0.0; 3]; case.species.len() + 1]
+    };
+    let n_atoms = structure.n_atoms();
+    (0..n_atoms)
+        .map(|i| {
+            [
+                f1[i][0] + f2[i][0] + f3[i][0] + f4[i][0],
+                f1[i][1] + f2[i][1] + f3[i][1] + f4[i][1],
+                f1[i][2] + f2[i][2] + f3[i][2] + f4[i][2],
+            ]
+        })
+        .collect()
+}
+
+fn assert_fixed_rho_case(
+    name: &str,
+    case: &FixedRhoCase,
+    spec: &Arc<GridSpec>,
+    gpart: &Arc<GridPartition>,
+    atom_part: &Arc<AtomPartition>,
+    graph: &Arc<PairGraph>,
+    layout: &Arc<OrbitalLayout>,
+) {
+    let analytic = analytic_forces_fixed_rho(case, spec, gpart, atom_part);
+    let k = 0usize;
+    let h = 1.0e-4;
+    let mut residuals = Vec::new();
+    for axis in 0..3 {
+        let mut pp = case.positions.clone();
+        let mut pm = case.positions.clone();
+        pp[k][axis] += h;
+        pm[k][axis] -= h;
+        let ep = grid_energy_fixed_rho(case, spec, gpart, atom_part, graph, layout, pp);
+        let em = grid_energy_fixed_rho(case, spec, gpart, atom_part, graph, layout, pm);
+        let fd = -(ep - em) / (2.0 * h);
+        let diff = (analytic[k][axis] - fd).abs();
+        eprintln!(
+            "{name}: atom {k} axis {axis}: analytic={:+.12e} fd={fd:+.12e} diff={diff:.3e}",
+            analytic[k][axis]
+        );
+        residuals.push(diff);
+    }
+    let max_res = max_finite_residual(residuals);
+    assert!(
+        max_res < 1e-6,
+        "{name}: fixed-rho grid force finite-difference residual {max_res:.3e} Ha/bohr"
+    );
+}
+
+#[test]
+fn fixed_rho_lda_with_partial_core_matches_finite_differences() {
+    let (case, spec, gpart, atom_part, graph, layout) = setup_fixed_rho_case(
+        XcFunctional::LdaCaPz,
+        1,
+        false,
+        vec![PccOpenCore::Balanced, PccOpenCore::Balanced],
+    );
+    assert_fixed_rho_case(
+        "LDA with PCC",
+        &case,
+        &spec,
+        &gpart,
+        &atom_part,
+        &graph,
+        &layout,
+    );
+}
+
+#[test]
+fn fixed_rho_gga_pbe_matches_finite_differences() {
+    let (case, spec, gpart, atom_part, graph, layout) = setup_fixed_rho_case(
+        XcFunctional::GgaPbe,
+        1,
+        false,
+        vec![PccOpenCore::Balanced, PccOpenCore::Balanced],
+    );
+    assert_fixed_rho_case("GGA-PBE", &case, &spec, &gpart, &atom_part, &graph, &layout);
+}
+
+#[test]
+fn fixed_rho_collinear_spin_matches_finite_differences() {
+    let (case, spec, gpart, atom_part, graph, layout) = setup_fixed_rho_case(
+        XcFunctional::GgaPbe,
+        2,
+        false,
+        vec![PccOpenCore::Balanced, PccOpenCore::Balanced],
+    );
+    assert_fixed_rho_case(
+        "collinear GGA-PBE",
+        &case,
+        &spec,
+        &gpart,
+        &atom_part,
+        &graph,
+        &layout,
+    );
+}
+
+#[test]
+fn fixed_rho_vna_on_grid_includes_una_in_finite_differences() {
+    let (case, spec, gpart, atom_part, graph, layout) = setup_fixed_rho_case(
+        XcFunctional::LdaCaPz,
+        1,
+        true,
+        vec![PccOpenCore::Balanced, PccOpenCore::Balanced],
+    );
+    assert_fixed_rho_case(
+        "LDA with V_NA on grid",
+        &case,
+        &spec,
+        &gpart,
+        &atom_part,
+        &graph,
+        &layout,
+    );
+}
+
+#[test]
+fn orbital_and_radial_gradients_match_finite_differences() {
+    let species = load_c_species();
+    let disps = [[0.7, -0.3, 0.5], [-1.2, 0.8, 0.4], [2.5, 1.1, -0.6]];
+    let h = 1.0e-5;
+    let mut max_orb_err = 0.0f64;
+    for disp in disps {
+        let n_orb = species.num_basis_functions();
+        let mut grads = vec![[0.0; 3]; n_orb];
+        eval_species_orbitals_gradient_at(&species, disp, &mut grads);
+        for axis in 0..3 {
+            let mut dp = disp;
+            let mut dm = disp;
+            dp[axis] += h;
+            dm[axis] -= h;
+            let mut vp = vec![0.0; n_orb];
+            let mut vm = vec![0.0; n_orb];
+            eval_species_orbitals_at(&species, dp, OrbitalPrecision::F64, &mut vp);
+            eval_species_orbitals_at(&species, dm, OrbitalPrecision::F64, &mut vm);
+            for a in 0..n_orb {
+                let fd = (vp[a] - vm[a]) / (2.0 * h);
+                max_orb_err = max_orb_err.max((grads[a][axis] - fd).abs());
+            }
+        }
+    }
+    assert!(
+        max_orb_err < 1e-7,
+        "orbital gradient finite-difference residual {max_orb_err:.3e}"
+    );
+
+    let tables = SpeciesGridTables::from_species(&species).unwrap();
+    let r = 1.37;
+    let dr = 1.0e-5;
+    let (_, dna) = tables.eval_atomic_density_with_derivative(r);
+    let fd_na =
+        (tables.eval_atomic_density(r + dr) - tables.eval_atomic_density(r - dr)) / (2.0 * dr);
+    assert!(
+        (dna - fd_na).abs() < 1e-7,
+        "d n^a/dr mismatch: analytic={dna:.12e} fd={fd_na:.12e}"
+    );
+    let (_, dpcc) = tables.eval_pcc_density_with_derivative(r);
+    let fd_pcc = (tables.eval_pcc_density(r + dr) - tables.eval_pcc_density(r - dr)) / (2.0 * dr);
+    assert!(
+        (dpcc - fd_pcc).abs() < 1e-7,
+        "d n^pcc/dr mismatch: analytic={dpcc:.12e} fd={fd_pcc:.12e}"
+    );
+    let (_, dvna) = tables.eval_v_na_with_derivative(r);
+    let fd_vna = (tables.eval_v_na(r + dr) - tables.eval_v_na(r - dr)) / (2.0 * dr);
+    assert!(
+        (dvna - fd_vna).abs() < 1e-7,
+        "d V_NA/dr mismatch: analytic={dvna:.12e} fd={fd_vna:.12e}"
+    );
+}
+
+fn build_single_case(
+    n_spin: usize,
+    open_core: Vec<PccOpenCore>,
+) -> (
+    Structure,
+    Vec<SpeciesData>,
+    Vec<SpeciesGridTables>,
+    Arc<GridSpec>,
+    Arc<GridPartition>,
+    Arc<PairGraph>,
+    Arc<OrbitalLayout>,
+    Arc<AtomPartition>,
+    BlockMatrix<f64>,
+) {
+    let species = vec![load_c_species(), load_h_species()];
+    let structure = ch_system(ch_positions());
+    let layout = Arc::new(OrbitalLayout::new(&structure, &species).unwrap());
+    let graph = Arc::new(PairGraph::from_species(&structure, &species).unwrap());
+    let atom_part = Arc::new(AtomPartition::new(&structure, &layout, &graph, 1).unwrap());
+    let spec =
+        Arc::new(GridSpec::from_divisions(&structure, [10, 10, 10], Some([0.0; 3])).unwrap());
+    let gpart = Arc::new(GridPartition::new(spec.divisions(), 1).unwrap());
+    let spin_scale = if n_spin == 1 { [1.0, 1.0] } else { [1.0, 0.8] };
+    let rho = make_symmetric_rho(
+        Arc::clone(&graph),
+        Arc::clone(&layout),
+        Arc::clone(&atom_part),
+        0,
+        n_spin,
+        spin_scale,
+    );
+    let tables = species
+        .iter()
+        .map(|s| SpeciesGridTables::from_species(s).unwrap())
+        .collect();
+    let _ = open_core;
+    (
+        structure, species, tables, spec, gpart, graph, layout, atom_part, rho,
+    )
+}
+
+fn displaced_structure(positions: Vec<[f64; 3]>) -> Structure {
+    ch_system(positions)
+}
+
+fn density_energy_term1(
+    structure: &Structure,
+    species: &[SpeciesData],
+    spec: &Arc<GridSpec>,
+    gpart: &Arc<GridPartition>,
+    atom_part: &Arc<AtomPartition>,
+    rho: &BlockMatrix<f64>,
+    potential: &RealField,
+    n_spin: usize,
+) -> f64 {
+    let spheres = AtomSpheres::new(
+        Arc::clone(spec),
+        structure,
+        species,
+        Arc::clone(atom_part),
+        0,
+        OrbitalPrecision::F64,
+    )
+    .unwrap();
+    let plan = SpherePlan::build(&SelfComm, Arc::clone(gpart), &spheres).unwrap();
+    let density =
+        build_electron_density(&SelfComm, structure, species, &spheres, &plan, rho).unwrap();
+    let g_s = if n_spin == 1 { 2.0 } else { 1.0 };
+    g_s * spec.voxel_volume() * density.inner_product(&SelfComm, potential).unwrap()
+}
+
+#[test]
+fn basis_force_matches_finite_difference_of_fixed_potential_energy() {
+    let (structure, species, _tables, spec, gpart, graph, layout, atom_part, rho) =
+        build_single_case(1, vec![PccOpenCore::Balanced; 2]);
+    let spheres = AtomSpheres::new(
+        Arc::clone(&spec),
+        &structure,
+        &species,
+        Arc::clone(&atom_part),
+        0,
+        OrbitalPrecision::F64,
+    )
+    .unwrap();
+    let plan = SpherePlan::build(&SelfComm, Arc::clone(&gpart), &spheres).unwrap();
+    let mut state = 0x1234_5678u64;
+    let vals: Vec<f64> = (0..spec.n_points())
+        .map(|_| {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (((state >> 11) as f64) / ((1u64 << 53) as f64)) - 0.5
+        })
+        .collect();
+    let potential =
+        RealField::from_data(Arc::clone(&spec), Arc::clone(&gpart), 0, 1, vals).unwrap();
+    let force = compute_basis_grid_forces(
+        &SelfComm, &structure, &species, &spheres, &plan, &rho, &potential,
+    )
+    .unwrap();
+    let h = 1.0e-4;
+    let mut residuals = Vec::new();
+    for axis in 0..3 {
+        let mut pp = ch_positions();
+        let mut pm = ch_positions();
+        pp[0][axis] += h;
+        pm[0][axis] -= h;
+        let sp = displaced_structure(pp);
+        let sm = displaced_structure(pm);
+        let ep = density_energy_term1(
+            &sp, &species, &spec, &gpart, &atom_part, &rho, &potential, 1,
+        );
+        let em = density_energy_term1(
+            &sm, &species, &spec, &gpart, &atom_part, &rho, &potential, 1,
+        );
+        let fd = -(ep - em) / (2.0 * h);
+        eprintln!(
+            "basis axis {axis}: analytic={:+.12e} fd={fd:+.12e} diff={:.3e}",
+            force[0][axis],
+            (force[0][axis] - fd).abs()
+        );
+        residuals.push((force[0][axis] - fd).abs());
+    }
+    let max_res = max_finite_residual(residuals);
+    assert!(
+        max_res < 1e-6,
+        "basis force finite-difference residual {max_res:.3e}"
+    );
+    let _ = (graph, layout);
+}
+
+#[test]
+fn atomic_density_force_matches_finite_difference() {
+    let (structure, _species, tables, spec, gpart, _graph, _layout, atom_part, _rho) =
+        build_single_case(1, vec![PccOpenCore::Balanced; 2]);
+    let cutoffs = [5.0; 2];
+    let spheres = AtomSpheres::from_cutoffs(
+        Arc::clone(&spec),
+        &structure,
+        &cutoffs,
+        Arc::clone(&atom_part),
+        0,
+    )
+    .unwrap();
+    let plan = SpherePlan::build(&SelfComm, Arc::clone(&gpart), &spheres).unwrap();
+    let mut state = 0x55aa_1234u64;
+    let vals: Vec<f64> = (0..spec.n_points())
+        .map(|_| {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (((state >> 11) as f64) / ((1u64 << 53) as f64)) - 0.5
+        })
+        .collect();
+    let delta_v_h =
+        RealField::from_data(Arc::clone(&spec), Arc::clone(&gpart), 0, 1, vals).unwrap();
+    let force = compute_atomic_density_grid_forces(
+        &SelfComm, &structure, &tables, &spheres, &plan, &delta_v_h,
+    )
+    .unwrap();
+    let energy = |positions: Vec<[f64; 3]>| -> f64 {
+        let s = displaced_structure(positions);
+        let sph =
+            AtomSpheres::from_cutoffs(Arc::clone(&spec), &s, &cutoffs, Arc::clone(&atom_part), 0)
+                .unwrap();
+        let pl = SpherePlan::build(&SelfComm, Arc::clone(&gpart), &sph).unwrap();
+        let na = build_atomic_density(&SelfComm, &s, &tables, &sph, &pl).unwrap();
+        // E2 = ΔV Σ δV_H n^a; F2 = +dE2/dR.
+        spec.voxel_volume() * na.inner_product(&SelfComm, &delta_v_h).unwrap()
+    };
+    let h = 1.0e-4;
+    let mut residuals = Vec::new();
+    for axis in 0..3 {
+        let mut pp = ch_positions();
+        let mut pm = ch_positions();
+        pp[0][axis] += h;
+        pm[0][axis] -= h;
+        let fd = (energy(pp) - energy(pm)) / (2.0 * h);
+        residuals.push((force[0][axis] - fd).abs());
+    }
+    let max_res = max_finite_residual(residuals);
+    assert!(
+        max_res < 1e-6,
+        "atomic-density force finite-difference residual {max_res:.3e}"
+    );
+}
+
+#[test]
+fn partial_core_force_matches_finite_difference_for_balanced_and_open_core() {
+    for (n_spin, open_core, spin_scale) in [
+        (1usize, vec![PccOpenCore::Balanced; 2], [1.0, 1.0]),
+        (2usize, vec![PccOpenCore::Up, PccOpenCore::Down], [1.0, 0.8]),
+    ] {
+        let (structure, species, tables, spec, gpart, graph, layout, atom_part, rho) =
+            build_single_case(n_spin, open_core.clone());
+        let _ = (&species, &graph, &layout, &rho);
+        let cutoffs = [5.0; 2];
+        let spheres = AtomSpheres::from_cutoffs(
+            Arc::clone(&spec),
+            &structure,
+            &cutoffs,
+            Arc::clone(&atom_part),
+            0,
+        )
+        .unwrap();
+        let plan = SpherePlan::build(&SelfComm, Arc::clone(&gpart), &spheres).unwrap();
+        let mut state = 0x9988_7766u64;
+        let n_vals = spec.n_points() * n_spin;
+        let vals: Vec<f64> = (0..n_vals)
+            .map(|_| {
+                state = state
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1_442_695_040_888_963_407);
+                (((state >> 11) as f64) / ((1u64 << 53) as f64)) - 0.5
+            })
+            .collect();
+        let v_xc =
+            RealField::from_data(Arc::clone(&spec), Arc::clone(&gpart), 0, n_spin, vals).unwrap();
+        let force = compute_partial_core_grid_forces(
+            &SelfComm, &structure, &tables, &open_core, &spheres, &plan, &v_xc,
+        )
+        .unwrap();
+        let energy = |positions: Vec<[f64; 3]>| -> f64 {
+            let s = displaced_structure(positions);
+            let sph = AtomSpheres::from_cutoffs(
+                Arc::clone(&spec),
+                &s,
+                &cutoffs,
+                Arc::clone(&atom_part),
+                0,
+            )
+            .unwrap();
+            let pl = SpherePlan::build(&SelfComm, Arc::clone(&gpart), &sph).unwrap();
+            let pcc =
+                build_pcc_density(&SelfComm, &s, &tables, &open_core, &sph, &pl, n_spin).unwrap();
+            let g_s = if n_spin == 1 { 2.0 } else { 1.0 };
+            // E3 = g_s ΔV Σ v_xc pcc; F3 = -dE3/dR.
+            g_s * spec.voxel_volume() * pcc.inner_product(&SelfComm, &v_xc).unwrap()
+        };
+        let h = 1.0e-4;
+        let mut residuals = Vec::new();
+        for axis in 0..3 {
+            let mut pp = ch_positions();
+            let mut pm = ch_positions();
+            pp[0][axis] += h;
+            pm[0][axis] -= h;
+            let fd = -(energy(pp) - energy(pm)) / (2.0 * h);
+            residuals.push((force[0][axis] - fd).abs());
+        }
+        let max_res = max_finite_residual(residuals);
+        assert!(
+            max_res < 1e-6,
+            "partial-core force (n_spin={n_spin}) finite-difference residual {max_res:.3e}"
+        );
+        let _ = spin_scale;
+    }
+}
+
+#[test]
+fn v_na_force_matches_finite_difference() {
+    let (structure, _species, tables, spec, gpart, _graph, _layout, atom_part, _rho) =
+        build_single_case(1, vec![PccOpenCore::Balanced; 2]);
+    let cutoffs = [5.0; 2];
+    let spheres = AtomSpheres::from_cutoffs(
+        Arc::clone(&spec),
+        &structure,
+        &cutoffs,
+        Arc::clone(&atom_part),
+        0,
+    )
+    .unwrap();
+    let plan = SpherePlan::build(&SelfComm, Arc::clone(&gpart), &spheres).unwrap();
+    let mut state = 0xabcd_ef01u64;
+    let vals: Vec<f64> = (0..spec.n_points())
+        .map(|_| {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (((state >> 11) as f64) / ((1u64 << 53) as f64)) - 0.5
+        })
+        .collect();
+    let density = RealField::from_data(Arc::clone(&spec), Arc::clone(&gpart), 0, 1, vals).unwrap();
+    let force = compute_v_na_grid_forces(&SelfComm, &structure, &tables, &spheres, &plan, &density)
+        .unwrap();
+    let energy = |positions: Vec<[f64; 3]>| -> f64 {
+        let s = displaced_structure(positions);
+        let sph =
+            AtomSpheres::from_cutoffs(Arc::clone(&spec), &s, &cutoffs, Arc::clone(&atom_part), 0)
+                .unwrap();
+        let pl = SpherePlan::build(&SelfComm, Arc::clone(&gpart), &sph).unwrap();
+        let vna = build_v_na_grid(&SelfComm, &s, &tables, &sph, &pl).unwrap();
+        // E4 = ΔV Σ n V_NA with fixed total n (n_spin == 1 stores n/2); F4 = -dE4/dR.
+        2.0 * spec.voxel_volume() * density.inner_product(&SelfComm, &vna).unwrap()
+    };
+    let h = 1.0e-4;
+    let mut residuals = Vec::new();
+    for axis in 0..3 {
+        let mut pp = ch_positions();
+        let mut pm = ch_positions();
+        pp[0][axis] += h;
+        pm[0][axis] -= h;
+        let fd = -(energy(pp) - energy(pm)) / (2.0 * h);
+        residuals.push((force[0][axis] - fd).abs());
+    }
+    let max_res = max_finite_residual(residuals);
+    assert!(
+        max_res < 1e-6,
+        "V_NA force finite-difference residual {max_res:.3e}"
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn compute_all_forces<C: Comm>(
+    comm: &C,
+    structure: &Structure,
+    species: &[SpeciesData],
+    tables: &[SpeciesGridTables],
+    open_core: &[PccOpenCore],
+    spheres: &AtomSpheres,
+    plan: &SpherePlan,
+    rho: &BlockMatrix<f64>,
+    v_eff: &RealField,
+    dvh: &RealField,
+    vxc: &RealField,
+    dens: &RealField,
+) -> [Vec<[f64; 3]>; 4] {
+    [
+        compute_basis_grid_forces(comm, structure, species, spheres, plan, rho, v_eff).unwrap(),
+        compute_atomic_density_grid_forces(comm, structure, tables, spheres, plan, dvh).unwrap(),
+        compute_partial_core_grid_forces(comm, structure, tables, open_core, spheres, plan, vxc)
+            .unwrap(),
+        compute_v_na_grid_forces(comm, structure, tables, spheres, plan, dens).unwrap(),
+    ]
+}
+
+#[test]
+fn forces_are_translation_invariant_and_rank_independent_with_simcomm() {
+    let species = vec![load_c_species(), load_h_species()];
+    let tables: Vec<_> = species
+        .iter()
+        .map(|s| SpeciesGridTables::from_species(s).unwrap())
+        .collect();
+    let positions = ch_positions();
+    let structure = ch_system(positions.clone());
+    let layout = Arc::new(OrbitalLayout::new(&structure, &species).unwrap());
+    let graph = Arc::new(PairGraph::from_species(&structure, &species).unwrap());
+    let spec =
+        Arc::new(GridSpec::from_divisions(&structure, [10, 10, 10], Some([0.0; 3])).unwrap());
+    let n_atoms = structure.n_atoms();
+    let atom_part_1 = Arc::new(AtomPartition::new(&structure, &layout, &graph, 1).unwrap());
+    let gpart_1 = Arc::new(GridPartition::new(spec.divisions(), 1).unwrap());
+    let rho_1 = make_symmetric_rho(
+        Arc::clone(&graph),
+        Arc::clone(&layout),
+        Arc::clone(&atom_part_1),
+        0,
+        1,
+        [1.0, 1.0],
+    );
+    let spheres_1 = AtomSpheres::new(
+        Arc::clone(&spec),
+        &structure,
+        &species,
+        Arc::clone(&atom_part_1),
+        0,
+        OrbitalPrecision::F64,
+    )
+    .unwrap();
+    let plan_1 = SpherePlan::build(&SelfComm, Arc::clone(&gpart_1), &spheres_1).unwrap();
+
+    let mut state = 0x1357_9bdfu64;
+    let make_field = |n_spin: usize, seed: &mut u64| -> Vec<f64> {
+        (0..spec.n_points() * n_spin)
+            .map(|_| {
+                *seed = seed
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1_442_695_040_888_963_407);
+                (((*seed >> 11) as f64) / ((1u64 << 53) as f64)) - 0.5
+            })
+            .collect()
+    };
+    let v_eff_vals = make_field(1, &mut state);
+    let dvh_vals = make_field(1, &mut state);
+    let vxc_vals = make_field(1, &mut state);
+    let dens_vals = make_field(1, &mut state);
+    let v_eff_1 = RealField::from_data(
+        Arc::clone(&spec),
+        Arc::clone(&gpart_1),
+        0,
+        1,
+        v_eff_vals.clone(),
+    )
+    .unwrap();
+    let dvh_1 = RealField::from_data(
+        Arc::clone(&spec),
+        Arc::clone(&gpart_1),
+        0,
+        1,
+        dvh_vals.clone(),
+    )
+    .unwrap();
+    let vxc_1 = RealField::from_data(
+        Arc::clone(&spec),
+        Arc::clone(&gpart_1),
+        0,
+        1,
+        vxc_vals.clone(),
+    )
+    .unwrap();
+    let dens_1 = RealField::from_data(
+        Arc::clone(&spec),
+        Arc::clone(&gpart_1),
+        0,
+        1,
+        dens_vals.clone(),
+    )
+    .unwrap();
+    let open_core = vec![PccOpenCore::Balanced; 2];
+
+    let ref_forces = compute_all_forces(
+        &SelfComm, &structure, &species, &tables, &open_core, &spheres_1, &plan_1, &rho_1,
+        &v_eff_1, &dvh_1, &vxc_1, &dens_1,
+    );
+
+    for p_ranks in [1usize, 2, 3, 5] {
+        let run = || {
+            SimComm::run(p_ranks, |comm| {
+                let rank = comm.rank();
+                let ap =
+                    Arc::new(AtomPartition::new(&structure, &layout, &graph, p_ranks).unwrap());
+                let gp = Arc::new(GridPartition::new(spec.divisions(), p_ranks).unwrap());
+                let rho = make_symmetric_rho(
+                    Arc::clone(&graph),
+                    Arc::clone(&layout),
+                    Arc::clone(&ap),
+                    rank,
+                    1,
+                    [1.0, 1.0],
+                );
+                let spheres = AtomSpheres::new(
+                    Arc::clone(&spec),
+                    &structure,
+                    &species,
+                    Arc::clone(&ap),
+                    rank,
+                    OrbitalPrecision::F64,
+                )
+                .unwrap();
+                let plan = SpherePlan::build(comm, Arc::clone(&gp), &spheres).unwrap();
+                let v_eff = RealField::scatter_from_full(
+                    Arc::clone(&spec),
+                    Arc::clone(&gp),
+                    rank,
+                    &[v_eff_vals.as_slice()],
+                )
+                .unwrap();
+                let dvh = RealField::scatter_from_full(
+                    Arc::clone(&spec),
+                    Arc::clone(&gp),
+                    rank,
+                    &[dvh_vals.as_slice()],
+                )
+                .unwrap();
+                let vxc = RealField::scatter_from_full(
+                    Arc::clone(&spec),
+                    Arc::clone(&gp),
+                    rank,
+                    &[vxc_vals.as_slice()],
+                )
+                .unwrap();
+                let dens = RealField::scatter_from_full(
+                    Arc::clone(&spec),
+                    Arc::clone(&gp),
+                    rank,
+                    &[dens_vals.as_slice()],
+                )
+                .unwrap();
+                compute_all_forces(
+                    comm, &structure, &species, &tables, &open_core, &spheres, &plan, &rho, &v_eff,
+                    &dvh, &vxc, &dens,
+                )
+            })
+        };
+        let first = run();
+        let second = run();
+        for term in 0..4 {
+            for rank in 0..p_ranks {
+                assert_eq!(
+                    first[rank][term], second[rank][term],
+                    "P={p_ranks} term={term} rank={rank} not bitwise repeatable"
+                );
+                let max_err =
+                    max_finite_residual(first[rank][term].iter().zip(&ref_forces[term]).map(
+                        |(a, b)| {
+                            (a[0] - b[0])
+                                .abs()
+                                .max((a[1] - b[1]).abs())
+                                .max((a[2] - b[2]).abs())
+                        },
+                    ));
+                assert!(
+                    max_err < 1e-13,
+                    "P={p_ranks} term={term} rank={rank} differs from P=1 by {max_err:.3e}"
+                );
+            }
+        }
+    }
+
+    // Translation invariance: shift all atoms and the grid origin together.
+    let shift = [1.37, -2.19, 0.83];
+    let shifted_positions: Vec<[f64; 3]> = positions
+        .iter()
+        .map(|p| [p[0] + shift[0], p[1] + shift[1], p[2] + shift[2]])
+        .collect();
+    let shifted_structure = ch_system(shifted_positions);
+    let shifted_spec = Arc::new(
+        GridSpec::from_divisions(
+            &shifted_structure,
+            [10, 10, 10],
+            Some([shift[0], shift[1], shift[2]]),
+        )
+        .unwrap(),
+    );
+    let shifted_spheres = AtomSpheres::new(
+        Arc::clone(&shifted_spec),
+        &shifted_structure,
+        &species,
+        Arc::clone(&atom_part_1),
+        0,
+        OrbitalPrecision::F64,
+    )
+    .unwrap();
+    let shifted_plan =
+        SpherePlan::build(&SelfComm, Arc::clone(&gpart_1), &shifted_spheres).unwrap();
+    let shifted_veff = RealField::from_data(
+        Arc::clone(&shifted_spec),
+        Arc::clone(&gpart_1),
+        0,
+        1,
+        v_eff_vals.clone(),
+    )
+    .unwrap();
+    let shifted_dvh = RealField::from_data(
+        Arc::clone(&shifted_spec),
+        Arc::clone(&gpart_1),
+        0,
+        1,
+        dvh_vals.clone(),
+    )
+    .unwrap();
+    let shifted_vxc = RealField::from_data(
+        Arc::clone(&shifted_spec),
+        Arc::clone(&gpart_1),
+        0,
+        1,
+        vxc_vals.clone(),
+    )
+    .unwrap();
+    let shifted_dens = RealField::from_data(
+        Arc::clone(&shifted_spec),
+        Arc::clone(&gpart_1),
+        0,
+        1,
+        dens_vals.clone(),
+    )
+    .unwrap();
+    let f1 = compute_basis_grid_forces(
+        &SelfComm,
+        &shifted_structure,
+        &species,
+        &shifted_spheres,
+        &shifted_plan,
+        &rho_1,
+        &shifted_veff,
+    )
+    .unwrap();
+    let f2 = compute_atomic_density_grid_forces(
+        &SelfComm,
+        &shifted_structure,
+        &tables,
+        &shifted_spheres,
+        &shifted_plan,
+        &shifted_dvh,
+    )
+    .unwrap();
+    let f3 = compute_partial_core_grid_forces(
+        &SelfComm,
+        &shifted_structure,
+        &tables,
+        &open_core,
+        &shifted_spheres,
+        &shifted_plan,
+        &shifted_vxc,
+    )
+    .unwrap();
+    let f4 = compute_v_na_grid_forces(
+        &SelfComm,
+        &shifted_structure,
+        &tables,
+        &shifted_spheres,
+        &shifted_plan,
+        &shifted_dens,
+    )
+    .unwrap();
+    for (name, got, exp) in [
+        ("basis", &f1, &ref_forces[0]),
+        ("atomic_density", &f2, &ref_forces[1]),
+        ("partial_core", &f3, &ref_forces[2]),
+        ("v_na", &f4, &ref_forces[3]),
+    ] {
+        let max_diff = max_finite_residual(
+            (0..n_atoms).flat_map(|i| (0..3).map(move |d| (got[i][d] - exp[i][d]).abs())),
+        );
+        assert!(
+            max_diff < 1e-12,
+            "translation invariance failed for {name}: max diff {max_diff:.3e}"
+        );
+    }
+}
