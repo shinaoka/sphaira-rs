@@ -383,4 +383,42 @@ fn pair_energy_forces_are_rank_independent_and_bitwise_repeatable() {
             }
         }
     }
+
+    // Rank-local failure (coincident distinct atoms) must reach every rank without stranding an
+    // idle rank in the collective (P = 3, 5 with 2 atoms).
+    let (coincident, coincident_graph, _) = pair_system(
+        lattice,
+        vec![[0.0, 0.0, 0.0], [0.0, 0.0, 0.0]],
+        vec![SpeciesId::new(0), SpeciesId::new(1)],
+        &species,
+    );
+    let coincident_layout = OrbitalLayout::new(&coincident, &species).unwrap();
+    for p in [3usize, 5] {
+        let part =
+            AtomPartition::new(&coincident, &coincident_layout, &coincident_graph, p).unwrap();
+        let energy_err = SimComm::run(p, |comm| {
+            compute_pair_energy(
+                &coincident,
+                &coincident_graph,
+                &part,
+                &electro,
+                &frozen,
+                comm,
+            )
+            .is_err()
+        });
+        assert!(energy_err.iter().all(|&failed| failed));
+        let force_err = SimComm::run(p, |comm| {
+            compute_pair_energy_forces(
+                &coincident,
+                &coincident_graph,
+                &part,
+                &electro,
+                &frozen,
+                comm,
+            )
+            .is_err()
+        });
+        assert!(force_err.iter().all(|&failed| failed));
+    }
 }

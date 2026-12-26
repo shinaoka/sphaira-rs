@@ -48,15 +48,6 @@ fn pair_energy_z_points(r_cut: f64) -> usize {
     2 * half_steps + 1
 }
 
-fn validate_pair_integral_args(r_cut_i: f64, distance: f64) -> Result<(), TwoCenterError> {
-    if !r_cut_i.is_finite() || r_cut_i < 0.0 || !distance.is_finite() || distance < 0.0 {
-        return Err(TwoCenterError::InvalidParameter {
-            detail: format!("invalid pair integral arguments: r_cut_i={r_cut_i}, d={distance}"),
-        });
-    }
-    Ok(())
-}
-
 /// Precomputed cylindrical quadrature of [`coulomb_pair_integral_j`] and
 /// [`coulomb_pair_integral_j_derivative`] for one density cutoff radius `r_{c,I}`.
 struct PairQuadrature {
@@ -71,7 +62,7 @@ impl PairQuadrature {
     fn new(r_cut_i: f64) -> Result<Self, TwoCenterError> {
         if !r_cut_i.is_finite() || r_cut_i < 0.0 {
             return Err(TwoCenterError::InvalidParameter {
-                detail: format!("invalid pair integral arguments: r_cut_i={r_cut_i}, d=0"),
+                detail: format!("invalid pair integral cutoff radius: r_cut_i={r_cut_i}"),
             });
         }
         if r_cut_i == 0.0 {
@@ -113,10 +104,7 @@ impl PairQuadrature {
     ) -> Result<f64, TwoCenterError> {
         if !distance.is_finite() || distance < 0.0 {
             return Err(TwoCenterError::InvalidParameter {
-                detail: format!(
-                    "invalid pair integral arguments: r_cut_i={}, d={distance}",
-                    self.r_cut
-                ),
+                detail: format!("invalid pair integral distance: d={distance}"),
             });
         }
         if self.r_cut == 0.0 {
@@ -141,6 +129,15 @@ impl PairQuadrature {
         }
         Ok(TAU * total)
     }
+}
+
+fn eval_j(
+    quadrature: &PairQuadrature,
+    density_i: impl Fn(f64) -> f64,
+    hartree_j: impl Fn(f64) -> f64,
+    distance: f64,
+) -> Result<f64, TwoCenterError> {
+    quadrature.integrate(distance, |_, r_i, r_j| density_i(r_i) * hartree_j(r_j))
 }
 
 fn eval_j_derivative(
@@ -173,9 +170,8 @@ pub fn coulomb_pair_integral_j(
     r_cut_i: f64,
     distance: f64,
 ) -> Result<f64, TwoCenterError> {
-    validate_pair_integral_args(r_cut_i, distance)?;
     let quadrature = PairQuadrature::new(r_cut_i)?;
-    quadrature.integrate(distance, |_, r_i, r_j| density_i(r_i) * hartree_j(r_j))
+    eval_j(&quadrature, density_i, hartree_j, distance)
 }
 
 /// Evaluates `dJ_{IJ}/dd` on the same cylindrical quadrature as [`coulomb_pair_integral_j`],
@@ -199,7 +195,6 @@ pub fn coulomb_pair_integral_j_derivative(
     r_cut_i: f64,
     distance: f64,
 ) -> Result<f64, TwoCenterError> {
-    validate_pair_integral_args(r_cut_i, distance)?;
     let quadrature = PairQuadrature::new(r_cut_i)?;
     eval_j_derivative(&quadrature, density_i, hartree_j, distance)
 }
@@ -293,6 +288,20 @@ fn validate_pair_inputs<C: Comm>(
     Ok(())
 }
 
+/// Makes a rank-local failure visible on every rank before a collective reduction.
+fn agree_result<T, C: Comm>(
+    comm: &C,
+    local: Result<T, TwoCenterError>,
+) -> Result<T, TwoCenterError> {
+    let failed = [u64::from(local.is_err())];
+    let mut total = [0u64];
+    comm.allreduce_ordered(&failed, &mut total);
+    match local {
+        Ok(_) if total[0] != 0 => Err(TwoCenterError::PeerRankFailed),
+        other => other,
+    }
+}
+
 /// Computes `Ucore` and `UH0` over the pair graph using the frozen `s_IJ` table in `frozen`
 /// (`energy-force.md`, "Screened interatomic terms: Ucore and UH0"; `data-structures.md` §8.1).
 ///
@@ -304,6 +313,7 @@ fn validate_pair_inputs<C: Comm>(
 /// * [`TwoCenterError::Mismatch`] if `comm`, `partition`, `graph`, `structure`, `electrostatics`,
 ///   or `frozen` screening factors are inconsistent or missing.
 /// * [`TwoCenterError::SpeciesOutOfRange`] if `structure` references an out-of-range species.
+/// * [`TwoCenterError::PeerRankFailed`] if another rank fails before the reduction.
 /// * [`TwoCenterError::Quadrature`] or [`TwoCenterError::InvalidParameter`].
 pub fn compute_pair_energy<C: Comm>(
     structure: &Structure,
@@ -314,85 +324,99 @@ pub fn compute_pair_energy<C: Comm>(
     comm: &C,
 ) -> Result<PairEnergy, TwoCenterError> {
     validate_pair_inputs(structure, graph, partition, electrostatics, frozen, comm)?;
+    let quadratures: Vec<PairQuadrature> = electrostatics
+        .iter()
+        .map(|e| PairQuadrature::new(e.cutoff_radius))
+        .collect::<Result<_, _>>()?;
 
-    let zero_cell = Cell::new([0, 0, 0]);
-    let mut local_u_core = 0.0;
-    let mut local_u_h0 = 0.0;
+    let local = (|| -> Result<[f64; 2], TwoCenterError> {
+        let zero_cell = Cell::new([0, 0, 0]);
+        let mut local_u_core = 0.0;
+        let mut local_u_h0 = 0.0;
 
-    // Cache self-energy J_{ss}(0) per species since it depends only on species.
-    let mut self_j: Vec<Option<f64>> = vec![None; electrostatics.len()];
+        // Cache self-energy J_{ss}(0) per species since it depends only on species.
+        let mut self_j: Vec<Option<f64>> = vec![None; electrostatics.len()];
 
-    for &row_atom in partition.local_atoms(comm.rank()) {
-        let sp_i = structure.species(row_atom);
-        let ei = &electrostatics[sp_i.index()];
+        for &row_atom in partition.local_atoms(comm.rank()) {
+            let sp_i = structure.species(row_atom);
+            let ei = &electrostatics[sp_i.index()];
 
-        for pair in graph.row_pairs(row_atom) {
-            let col_atom = graph.pair_col(pair);
-            let cell = graph.pair_cell(pair);
-            let sp_j = structure.species(col_atom);
-            let ej = &electrostatics[sp_j.index()];
+            for pair in graph.row_pairs(row_atom) {
+                let col_atom = graph.pair_col(pair);
+                let cell = graph.pair_cell(pair);
+                let sp_j = structure.species(col_atom);
+                let ej = &electrostatics[sp_j.index()];
 
-            if row_atom == col_atom && cell == zero_cell {
-                let j0 = match self_j[sp_i.index()] {
-                    Some(v) => v,
-                    None => {
-                        let v = if ei.valence_charge == 0.0 {
-                            0.0
-                        } else {
-                            coulomb_pair_integral_j(
-                                |r| ei.eval_density(r),
-                                |r| ei.eval_atomic_hartree(r),
-                                ei.cutoff_radius,
-                                0.0,
-                            )?
-                        };
-                        self_j[sp_i.index()] = Some(v);
-                        v
+                if row_atom == col_atom && cell == zero_cell {
+                    let j0 = match self_j[sp_i.index()] {
+                        Some(v) => v,
+                        None => {
+                            let v = if ei.valence_charge == 0.0 {
+                                0.0
+                            } else {
+                                eval_j(
+                                    &quadratures[sp_i.index()],
+                                    |r| ei.eval_density(r),
+                                    |r| ei.eval_atomic_hartree(r),
+                                    0.0,
+                                )?
+                            };
+                            self_j[sp_i.index()] = Some(v);
+                            v
+                        }
+                    };
+                    local_u_h0 += -0.5 * j0;
+                } else {
+                    if ei.valence_charge == 0.0 || ej.valence_charge == 0.0 {
+                        continue;
                     }
-                };
-                local_u_h0 += -0.5 * j0;
-            } else {
-                if ei.valence_charge == 0.0 || ej.valence_charge == 0.0 {
-                    continue;
-                }
-                let tau = structure.displacement(row_atom, col_atom, cell);
-                let dist = (tau[0] * tau[0] + tau[1] * tau[1] + tau[2] * tau[2]).sqrt();
-                if dist <= 0.0 {
-                    return Err(TwoCenterError::InvalidParameter {
-                        detail: format!(
-                            "coincident distinct atoms in pair ({row_atom:?}, {col_atom:?}, {cell:?})"
-                        ),
-                    });
-                }
+                    let tau = structure.displacement(row_atom, col_atom, cell);
+                    let dist = (tau[0] * tau[0] + tau[1] * tau[1] + tau[2] * tau[2]).sqrt();
+                    if dist <= 0.0 {
+                        return Err(TwoCenterError::InvalidParameter {
+                            detail: format!(
+                                "coincident distinct atoms in pair ({row_atom:?}, {col_atom:?}, {cell:?})"
+                            ),
+                        });
+                    }
 
-                local_u_core += 0.5 * ei.valence_charge * ej.valence_charge / dist;
+                    local_u_core += 0.5 * ei.valence_charge * ej.valence_charge / dist;
 
-                let s_ij = frozen
-                    .screening_factor(SpeciesId::new(sp_i.index()), SpeciesId::new(sp_j.index()))
-                    .unwrap_or(1.0);
-                let s_ji = frozen
-                    .screening_factor(SpeciesId::new(sp_j.index()), SpeciesId::new(sp_i.index()))
-                    .unwrap_or(1.0);
-                let j_ij = coulomb_pair_integral_j(
-                    |r| ei.eval_density(r),
-                    |r| ej.eval_atomic_hartree(r),
-                    ei.cutoff_radius,
-                    dist,
-                )?;
-                let j_ji = coulomb_pair_integral_j(
-                    |r| ej.eval_density(r),
-                    |r| ei.eval_atomic_hartree(r),
-                    ej.cutoff_radius,
-                    dist,
-                )?;
-                // Symmetrized pair average with endpoint-exact screening factors.
-                local_u_h0 += -0.25 * (s_ij * j_ij + s_ji * j_ji);
+                    let s_ij = frozen
+                        .screening_factor(
+                            SpeciesId::new(sp_i.index()),
+                            SpeciesId::new(sp_j.index()),
+                        )
+                        .unwrap_or(1.0);
+                    let s_ji = frozen
+                        .screening_factor(
+                            SpeciesId::new(sp_j.index()),
+                            SpeciesId::new(sp_i.index()),
+                        )
+                        .unwrap_or(1.0);
+                    let j_ij = eval_j(
+                        &quadratures[sp_i.index()],
+                        |r| ei.eval_density(r),
+                        |r| ej.eval_atomic_hartree(r),
+                        dist,
+                    )?;
+                    let j_ji = eval_j(
+                        &quadratures[sp_j.index()],
+                        |r| ej.eval_density(r),
+                        |r| ei.eval_atomic_hartree(r),
+                        dist,
+                    )?;
+                    // Symmetrized pair average with endpoint-exact screening factors.
+                    local_u_h0 += -0.25 * (s_ij * j_ij + s_ji * j_ji);
+                }
             }
         }
-    }
+        Ok([local_u_core, local_u_h0])
+    })();
+    let local = agree_result(comm, local)?;
 
     let mut global = [0.0f64; 2];
-    comm.allreduce_ordered(&[local_u_core, local_u_h0], &mut global);
+    comm.allreduce_ordered(&local, &mut global);
     Ok(PairEnergy {
         u_core: global[0],
         u_h0: global[1],
@@ -422,6 +446,7 @@ pub fn compute_pair_energy<C: Comm>(
 /// * [`TwoCenterError::Mismatch`] if `comm`, `partition`, `graph`, `structure`, `electrostatics`,
 ///   or `frozen` screening factors are inconsistent or missing.
 /// * [`TwoCenterError::SpeciesOutOfRange`] if `structure` references an out-of-range species.
+/// * [`TwoCenterError::PeerRankFailed`] if another rank fails before the reduction.
 /// * [`TwoCenterError::Quadrature`] or [`TwoCenterError::InvalidParameter`].
 pub fn compute_pair_energy_forces<C: Comm>(
     structure: &Structure,
@@ -432,70 +457,73 @@ pub fn compute_pair_energy_forces<C: Comm>(
     comm: &C,
 ) -> Result<Vec<[f64; 3]>, TwoCenterError> {
     validate_pair_inputs(structure, graph, partition, electrostatics, frozen, comm)?;
-
     let quadratures: Vec<PairQuadrature> = electrostatics
         .iter()
         .map(|e| PairQuadrature::new(e.cutoff_radius))
         .collect::<Result<_, _>>()?;
 
-    let mut local = vec![[0.0f64; 3]; structure.n_atoms()];
-    for &row_atom in partition.local_atoms(comm.rank()) {
-        let sp_i = structure.species(row_atom);
-        let ei = &electrostatics[sp_i.index()];
-        let mut force = [0.0f64; 3];
+    let local = (|| -> Result<Vec<[f64; 3]>, TwoCenterError> {
+        let mut local = vec![[0.0f64; 3]; structure.n_atoms()];
+        for &row_atom in partition.local_atoms(comm.rank()) {
+            let sp_i = structure.species(row_atom);
+            let ei = &electrostatics[sp_i.index()];
+            let mut force = [0.0f64; 3];
 
-        for pair in graph.row_pairs(row_atom) {
-            let col_atom = graph.pair_col(pair);
-            let cell = graph.pair_cell(pair);
-            // Same-atom pairs (including periodic images) have a fixed displacement and zero
-            // derivative with respect to the atom position; the self term I = J, L = 0 gives none.
-            if row_atom == col_atom {
-                continue;
-            }
-            let sp_j = structure.species(col_atom);
-            let ej = &electrostatics[sp_j.index()];
-            if ei.valence_charge == 0.0 || ej.valence_charge == 0.0 {
-                continue;
-            }
-            let tau = structure.displacement(row_atom, col_atom, cell);
-            let dist = (tau[0] * tau[0] + tau[1] * tau[1] + tau[2] * tau[2]).sqrt();
-            if dist <= 0.0 {
-                return Err(TwoCenterError::InvalidParameter {
-                    detail: format!(
-                        "coincident distinct atoms in pair ({row_atom:?}, {col_atom:?}, {cell:?})"
-                    ),
-                });
-            }
+            for pair in graph.row_pairs(row_atom) {
+                let col_atom = graph.pair_col(pair);
+                let cell = graph.pair_cell(pair);
+                // Same-atom pairs (including periodic images) have a fixed displacement and zero
+                // derivative with respect to the atom position; the self term I = J, L = 0 gives none.
+                if row_atom == col_atom {
+                    continue;
+                }
+                let sp_j = structure.species(col_atom);
+                let ej = &electrostatics[sp_j.index()];
+                if ei.valence_charge == 0.0 || ej.valence_charge == 0.0 {
+                    continue;
+                }
+                let tau = structure.displacement(row_atom, col_atom, cell);
+                let dist = (tau[0] * tau[0] + tau[1] * tau[1] + tau[2] * tau[2]).sqrt();
+                if dist <= 0.0 {
+                    return Err(TwoCenterError::InvalidParameter {
+                        detail: format!(
+                            "coincident distinct atoms in pair ({row_atom:?}, {col_atom:?}, {cell:?})"
+                        ),
+                    });
+                }
 
-            let inv_d = 1.0 / dist;
-            let inv_d3 = inv_d * inv_d * inv_d;
-            let core_coeff = -ei.valence_charge * ej.valence_charge * inv_d3;
+                let inv_d = 1.0 / dist;
+                let inv_d3 = inv_d * inv_d * inv_d;
+                let core_coeff = -ei.valence_charge * ej.valence_charge * inv_d3;
 
-            let s_ij = frozen
-                .screening_factor(SpeciesId::new(sp_i.index()), SpeciesId::new(sp_j.index()))
-                .unwrap_or(1.0);
-            let s_ji = frozen
-                .screening_factor(SpeciesId::new(sp_j.index()), SpeciesId::new(sp_i.index()))
-                .unwrap_or(1.0);
-            let dj_ij = eval_j_derivative(
-                &quadratures[sp_i.index()],
-                |r| ei.eval_density(r),
-                |r| ej.eval_atomic_hartree_with_derivative(r),
-                dist,
-            )?;
-            let dj_ji = eval_j_derivative(
-                &quadratures[sp_j.index()],
-                |r| ej.eval_density(r),
-                |r| ei.eval_atomic_hartree_with_derivative(r),
-                dist,
-            )?;
-            let coeff = core_coeff - 0.5 * (s_ij * dj_ij + s_ji * dj_ji) * inv_d;
-            force[0] += coeff * tau[0];
-            force[1] += coeff * tau[1];
-            force[2] += coeff * tau[2];
+                let s_ij = frozen
+                    .screening_factor(SpeciesId::new(sp_i.index()), SpeciesId::new(sp_j.index()))
+                    .unwrap_or(1.0);
+                let s_ji = frozen
+                    .screening_factor(SpeciesId::new(sp_j.index()), SpeciesId::new(sp_i.index()))
+                    .unwrap_or(1.0);
+                let dj_ij = eval_j_derivative(
+                    &quadratures[sp_i.index()],
+                    |r| ei.eval_density(r),
+                    |r| ej.eval_atomic_hartree_with_derivative(r),
+                    dist,
+                )?;
+                let dj_ji = eval_j_derivative(
+                    &quadratures[sp_j.index()],
+                    |r| ej.eval_density(r),
+                    |r| ei.eval_atomic_hartree_with_derivative(r),
+                    dist,
+                )?;
+                let coeff = core_coeff - 0.5 * (s_ij * dj_ij + s_ji * dj_ji) * inv_d;
+                force[0] += coeff * tau[0];
+                force[1] += coeff * tau[1];
+                force[2] += coeff * tau[2];
+            }
+            local[row_atom.index()] = force;
         }
-        local[row_atom.index()] = force;
-    }
+        Ok(local)
+    })();
+    let local = agree_result(comm, local)?;
 
     let mut global = vec![0.0f64; 3 * structure.n_atoms()];
     comm.allreduce_ordered(local.as_flattened(), &mut global);

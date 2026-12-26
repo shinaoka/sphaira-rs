@@ -41,6 +41,11 @@ pub enum TwoCenterError {
         /// Underlying failure message.
         detail: String,
     },
+    /// Another rank failed locally before a collective reduction.
+    #[error(
+        "another rank failed while evaluating a two-center term; inspect the failing rank's error"
+    )]
+    PeerRankFailed,
     /// Batched contraction failed in `tenferro-einsum`.
     #[error("batched contraction failed: {detail}")]
     Contraction {
