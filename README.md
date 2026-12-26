@@ -111,22 +111,22 @@ fixtures; see [Known deviations](#known-deviations).
 The reference-force gate is `1e-7` Ha/bohr. Ten of the eleven reference systems pass it; Ndia2 (band) is the single
 known deviation, tracked as
 [ab-initio-common-rust-substrate#13](https://github.com/shinaoka/ab-initio-common-rust-substrate/issues/13). The table
-gives the maximum absolute difference `|F_sphaira - F_reference|` per system where it was recorded; for the other ten
-systems only the gate status was recorded, and the largest difference among them is `4.6e-8` Ha/bohr.
+gives the maximum absolute difference `|F_sphaira - F_reference|` per system, the largest over both orbital precisions
+(`f32` and `f64`) in `fixture_*_forces`.
 
 | System | Max \|F_sphaira - F_reference\| (Ha/bohr) | Gate (`1e-7` Ha/bohr) |
 | --- | --- | --- |
-| H2 | not recorded | pass |
-| H2O | not recorded | pass |
-| Methane | not recorded | pass |
-| Methane_VNA_off | not recorded | pass |
-| Benzene | not recorded | pass |
+| H2 | `1.2e-8` | pass |
+| H2O | `2.3e-8` | pass |
+| Methane | `8.9e-9` | pass |
+| Methane_VNA_off | `9.1e-9` | pass |
+| Benzene | `3.4e-8` | pass |
 | Ndia2 | `3.3e-6` | fail (known deviation) |
-| Graphite4 | not recorded | pass |
-| GaAs | not recorded | pass |
-| Cr2 | not recorded | pass |
-| Mol_MnO | not recorded | pass |
-| HMn | not recorded | pass |
+| Graphite4 | `4.6e-8` | pass |
+| GaAs | `5.8e-12` | pass |
+| Cr2 | `1.5e-8` | pass |
+| Mol_MnO | `7.5e-9` | pass |
+| HMn | `1.7e-8` | pass |
 
 `fixture_ndia2_forces` therefore does not pass: that is an accepted known deviation, not a passing test, and the gate
 is unchanged. Sphaira's analytic Ndia2 forces agree with its own finite-difference check to `4.9e-8` Ha/bohr, so
