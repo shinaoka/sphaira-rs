@@ -15,7 +15,8 @@
 //!   truncation derivative) and same-atom blocks.
 //!
 //! Each rank loops over its own rows, accumulates into an array over all atoms, and combines the
-//! arrays with [`Comm::allreduce_ordered`] (no other communication). Values and gradients of the
+//! arrays with [`Comm::allreduce_ordered`]. The only other communication is an agreement on the input
+//! validation, so an error on one rank is returned on every rank. Values and gradients of the
 //! block kernels come from the same evaluation (`eval_overlap_block` /
 //! `eval_vna_same_atom_neighbor_add_into`); no derivative [`BlockMatrix`] is stored.
 
@@ -25,7 +26,7 @@ use sphaira_blocks::BlockMatrix;
 use sphaira_comm::{Cell, Comm, Spin};
 use sphaira_structure::{AtomPartition, OrbitalLayout, PairGraph, Structure};
 
-use crate::error::TwoCenterError;
+use crate::error::{TwoCenterError, agree_result};
 use crate::gaunt::{RealGauntTable, damping_factor, damping_factor_derivative};
 use crate::neutral_atom::{
     VnaOverlapPrecision, VnaSameAtomScratch, VnaSpeciesTable, eval_vna_same_atom_neighbor_add_into,
@@ -190,7 +191,7 @@ fn compute_two_center_forces<C: Comm>(
         TwoCenterTerm::Overlap => "epsilon",
         TwoCenterTerm::Kinetic => "rho",
     };
-    validate_force_inputs(
+    let valid = validate_force_inputs(
         comm,
         structure,
         &graph,
@@ -200,7 +201,8 @@ fn compute_two_center_forces<C: Comm>(
         species_basis,
         weights,
         weights_name,
-    )?;
+    );
+    agree_result(comm, valid)?;
 
     let mut scratch = OverlapBlockScratch::new();
     let mut s_buf: Vec<f64> = Vec::new();
@@ -303,6 +305,8 @@ fn compute_two_center_forces<C: Comm>(
 /// * [`TwoCenterError::Mismatch`] if `comm`, `structure`, `graph`, `layout`, `partition`, or
 ///   `epsilon` disagree.
 /// * [`TwoCenterError::SpeciesOutOfRange`] if `structure` references an out-of-range species.
+/// * [`TwoCenterError::PeerRankFailed`] if the inputs of another rank are invalid; the ranks agree
+///   on this before the all-reduce.
 #[allow(clippy::too_many_arguments)]
 // INVARIANT: driver takes explicit immutable inputs per data-structures §9 (no global state).
 pub fn compute_pulay_forces<C: Comm>(
@@ -348,6 +352,8 @@ pub fn compute_pulay_forces<C: Comm>(
 /// * [`TwoCenterError::Mismatch`] if `comm`, `structure`, `graph`, `layout`, `partition`, or
 ///   `rho` disagree.
 /// * [`TwoCenterError::SpeciesOutOfRange`] if `structure` references an out-of-range species.
+/// * [`TwoCenterError::PeerRankFailed`] if the inputs of another rank are invalid; the ranks agree
+///   on this before the all-reduce.
 #[allow(clippy::too_many_arguments)]
 // INVARIANT: driver takes explicit immutable inputs per data-structures §9 (no global state).
 pub fn compute_kinetic_forces<C: Comm>(
@@ -510,6 +516,8 @@ fn contract_projector_derivatives(
 /// * [`TwoCenterError::Mismatch`] if `comm`, `structure`, `graph`, `layout`, `partition`,
 ///   `species_nl`, or `rho` disagree.
 /// * [`TwoCenterError::SpeciesOutOfRange`] if `structure` references an out-of-range species.
+/// * [`TwoCenterError::PeerRankFailed`] if the inputs of another rank are invalid; the ranks agree
+///   on this before the all-reduce.
 #[allow(clippy::too_many_arguments)]
 pub fn compute_vnl_forces<C: Comm>(
     comm: &C,
@@ -524,7 +532,7 @@ pub fn compute_vnl_forces<C: Comm>(
     gaunt: &RealGauntTable,
     rho: &BlockMatrix<f64>,
 ) -> Result<Vec<[f64; 3]>, TwoCenterError> {
-    validate_force_inputs(
+    let valid = validate_force_inputs(
         comm,
         structure,
         &graph,
@@ -534,16 +542,20 @@ pub fn compute_vnl_forces<C: Comm>(
         species_basis,
         rho,
         "rho",
-    )?;
-    if species_nl.len() != species_basis.len() {
-        return Err(TwoCenterError::Mismatch {
+    )
+    .and_then(|()| {
+        if species_nl.len() == species_basis.len() {
+            return Ok(());
+        }
+        Err(TwoCenterError::Mismatch {
             detail: format!(
                 "nonlocal table count {} != basis table count {}",
                 species_nl.len(),
                 species_basis.len()
             ),
-        });
-    }
+        })
+    });
+    agree_result(comm, valid)?;
 
     let g_s = if n_spin == 1 { 2.0 } else { 1.0 };
     let mut scratch = OverlapBlockScratch::new();
@@ -703,6 +715,8 @@ pub fn compute_vnl_forces<C: Comm>(
 /// * [`TwoCenterError::Mismatch`] if `comm`, `structure`, `graph`, `layout`, `partition`,
 ///   `species_vna`, or `rho` disagree.
 /// * [`TwoCenterError::SpeciesOutOfRange`] if `structure` references an out-of-range species.
+/// * [`TwoCenterError::PeerRankFailed`] if the inputs of another rank are invalid; the ranks agree
+///   on this before the all-reduce.
 #[allow(clippy::too_many_arguments)]
 pub fn compute_vna_forces<C: Comm>(
     comm: &C,
@@ -717,7 +731,7 @@ pub fn compute_vna_forces<C: Comm>(
     gaunt: &RealGauntTable,
     rho: &BlockMatrix<f64>,
 ) -> Result<Vec<[f64; 3]>, TwoCenterError> {
-    validate_force_inputs(
+    let valid = validate_force_inputs(
         comm,
         structure,
         &graph,
@@ -727,16 +741,20 @@ pub fn compute_vna_forces<C: Comm>(
         species_basis,
         rho,
         "rho",
-    )?;
-    if species_vna.len() != species_basis.len() {
-        return Err(TwoCenterError::Mismatch {
+    )
+    .and_then(|()| {
+        if species_vna.len() == species_basis.len() {
+            return Ok(());
+        }
+        Err(TwoCenterError::Mismatch {
             detail: format!(
                 "V_NA table count {} != basis table count {}",
                 species_vna.len(),
                 species_basis.len()
             ),
-        });
-    }
+        })
+    });
+    agree_result(comm, valid)?;
 
     let g_s = if n_spin == 1 { 2.0 } else { 1.0 };
     let zero_cell = Cell::new([0, 0, 0]);

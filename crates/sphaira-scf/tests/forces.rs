@@ -15,6 +15,7 @@ use sphaira_structure::{KGridMethod, Structure};
 use sphaira_twocenter::VnaOverlapPrecision;
 
 /// Target of sphaira-rs#77 in Ha/bohr (the book's guideline is `1e-4`).
+/// The Perdew-Zunger jump at `r_s = 1` can exceed it at a single step; see [`check_all_steps`].
 const TARGET: f64 = 1e-5;
 
 /// Displaced runs computed at the same time.
@@ -239,6 +240,8 @@ fn h2_force_is_the_derivative_of_the_free_energy_for_every_rank_count() {
     case.params.temperature = 20_000.0;
     let reference = case.forces(&SelfComm);
     let differences = case.compare("H2 small", &reference, 1, &[0], &[1e-4]);
+    // The Perdew-Zunger jump at r_s = 1 would add J / 2h if a point crossed it within this step (see
+    // `check_all_steps`); none does here.
     assert!(differences[0][0] < 1e-7, "{differences:?}");
 
     // Three ranks for two atoms: one rank owns no rows, also in the mixing stages.
