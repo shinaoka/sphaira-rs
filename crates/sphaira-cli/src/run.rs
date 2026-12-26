@@ -31,6 +31,9 @@ pub enum CliError {
     /// The SCF failed.
     #[error(transparent)]
     Scf(#[from] ScfError),
+    /// Another rank failed while loading the atomic data.
+    #[error("another rank failed while loading the atomic data; inspect the failing rank's error")]
+    PeerRankFailed,
     /// A file operation failed.
     #[error(transparent)]
     Io(#[from] std::io::Error),
@@ -249,7 +252,9 @@ impl<W: Write> Write for DeferredErrors<'_, W> {
 /// # Errors
 ///
 /// [`CliError`]. Not converging within `scf.maxIter` is reported in the result and the output.
-/// [`CliError::Io`] is returned only on the rank whose `out` failed, after the last collective call.
+/// If [`System::load`] fails on one rank, that rank returns its own error and every other rank
+/// [`CliError::PeerRankFailed`]. [`CliError::Io`] is returned only on the rank whose `out` failed,
+/// after the last collective call.
 pub fn run_scf<C: Comm>(
     input: &Input,
     data: &Path,
@@ -268,6 +273,18 @@ pub fn run_scf<C: Comm>(
     }
 }
 
+/// Makes a rank-local load failure visible on every rank before the first collective call, so
+/// that no rank enters it while another has already returned. Collective.
+fn agree_result<T, C: Comm>(comm: &C, local: Result<T, CliError>) -> Result<T, CliError> {
+    let failed = [u64::from(local.is_err())];
+    let mut total = [0u64];
+    comm.allreduce_ordered(&failed, &mut total);
+    match local {
+        Ok(_) if total[0] != 0 => Err(CliError::PeerRankFailed),
+        other => other,
+    }
+}
+
 /// Body of [`run_scf`]. Collective calls and output alternate here, so `out` must not fail.
 fn run_and_report<C: Comm, W: Write>(
     input: &Input,
@@ -281,7 +298,7 @@ fn run_and_report<C: Comm, W: Write>(
         zeta_clamp,
         forces: force_output,
     } = options;
-    let system = System::load(input, data)?;
+    let system = agree_result(comm, System::load(input, data))?;
     let mut scf = Scf::new(
         &system.structure,
         &system.species,

@@ -11,6 +11,10 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+# Runs the MPI load-failure test over `MpiComm` (needs system MPI and libclang).
+mpi = ["sphaira-comm/mpi", "dep:mpi"]
+
 [dependencies]
 sphaira-comm.workspace = true
 sphaira-atomdata.workspace = true
@@ -18,4 +22,5 @@ sphaira-structure.workspace = true
 sphaira-grid.workspace = true
 sphaira-scf.workspace = true
 sphaira-twocenter.workspace = true
+mpi = { workspace = true, optional = true }
 thiserror.workspace = true
