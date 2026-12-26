@@ -42,6 +42,6 @@ pub use overlap_kinetic::{
     overlap_and_kinetic_block_with_gradient_on_kgrid, overlap_block_with_gradient_on_kgrid,
 };
 pub use pair_energy::{
-    PAIR_ENERGY_GL_RHO_POINTS, PairEnergy, compute_pair_energy, compute_screening_factors,
-    coulomb_pair_integral_j,
+    PAIR_ENERGY_GL_RHO_POINTS, PairEnergy, compute_pair_energy, compute_pair_energy_forces,
+    compute_screening_factors, coulomb_pair_integral_j, coulomb_pair_integral_j_derivative,
 };

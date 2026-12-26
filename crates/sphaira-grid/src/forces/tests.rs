@@ -1,10 +1,10 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use sphaira_atomdata::SpeciesData;
+use sphaira_atomdata::{AtomicElectrostatics, SpeciesData};
 use sphaira_blocks::{BlockMatrix, col_major_index};
 use sphaira_comm::{Comm, SelfComm, SimComm, SpeciesId, Spin};
-use sphaira_structure::{AtomPartition, OrbitalLayout, PairGraph, Structure};
+use sphaira_structure::{AtomPartition, FrozenSettings, OrbitalLayout, PairGraph, Structure};
 
 use super::*;
 use crate::constants::{
@@ -24,6 +24,9 @@ use crate::test_util::max_finite_residual;
 use crate::xc::{
     AtomicXcQuadrature, GradFit27, XcFunctional, ZetaClampRule, compute_atomic_xc_grid_term,
     compute_atomic_xc_quadrature_term, compute_u_h1, compute_xc_grid,
+};
+use sphaira_twocenter::{
+    compute_pair_energy, compute_pair_energy_forces, compute_screening_factors,
 };
 
 fn dft_data_dir() -> std::path::PathBuf {
@@ -1167,6 +1170,62 @@ fn forces_are_translation_invariant_and_rank_independent_with_simcomm() {
             "translation invariance failed for {name}: max diff {max_diff:.3e}"
         );
     }
+}
+
+#[test]
+fn pair_energy_force_combines_with_grid_forces_matches_finite_differences() {
+    let (case, spec, gpart, atom_part) = setup_fixed_rho_case(
+        XcFunctional::LdaCaPz,
+        1,
+        false,
+        vec![PccOpenCore::Balanced; 2],
+    );
+    let electro: Vec<AtomicElectrostatics> = case
+        .species
+        .iter()
+        .map(|s| AtomicElectrostatics::build(s).unwrap())
+        .collect();
+    let s_table = compute_screening_factors(&electro).unwrap();
+    let frozen = FrozenSettings::new(None, None, case.species.len(), Some(s_table)).unwrap();
+    let structure = ch_system(case.positions.clone());
+    let graph = PairGraph::from_species(&structure, &case.species).unwrap();
+    let grid_forces = analytic_forces_fixed_rho(&case, &spec, &gpart, &atom_part);
+    let pair_forces =
+        compute_pair_energy_forces(&structure, &graph, &atom_part, &electro, &frozen, &SelfComm)
+            .unwrap();
+    let combined: Vec<[f64; 3]> = grid_forces
+        .iter()
+        .zip(&pair_forces)
+        .map(|(g, p)| [g[0] + p[0], g[1] + p[1], g[2] + p[2]])
+        .collect();
+
+    let energy = |positions: Vec<[f64; 3]>| {
+        let s = ch_system(positions.clone());
+        let g = PairGraph::from_species(&s, &case.species).unwrap();
+        let pe = compute_pair_energy(&s, &g, &atom_part, &electro, &frozen, &SelfComm)
+            .unwrap()
+            .total();
+        grid_energy_fixed_rho(&case, &spec, &gpart, &atom_part, positions) + pe
+    };
+
+    let h = 1.0e-4;
+    let mut residuals = Vec::new();
+    for axis in 0..3 {
+        let mut pp = case.positions.clone();
+        let mut pm = case.positions.clone();
+        pp[0][axis] += h;
+        pm[0][axis] -= h;
+        let fd = -(energy(pp) - energy(pm)) / (2.0 * h);
+        let diff = (combined[0][axis] - fd).abs();
+        residuals.push(diff);
+        assert!(
+            diff < 1e-6,
+            "combined pair+grid atom 0 axis {axis}: analytic={:+.12e} fd={fd:+.12e} diff={diff:.3e}",
+            combined[0][axis]
+        );
+    }
+    let max_res = max_finite_residual(residuals);
+    eprintln!("combined pair+grid force finite-difference max residual {max_res:.3e} Ha/bohr");
 }
 
 #[test]
