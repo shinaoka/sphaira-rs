@@ -15,7 +15,7 @@ use std::path::Path;
 
 use sphaira_atomdata::SpeciesData;
 use sphaira_comm::{Comm, SelfComm, SimComm, SpeciesId};
-use sphaira_grid::{OrbitalPrecision, PccOpenCore, XcFunctional};
+use sphaira_grid::{OrbitalPrecision, PccOpenCore, XcFunctional, ZetaClampRule};
 use sphaira_scf::{ClusterScf, IterationRecord, MixingMethod, MixingParams, ScfParams, SolverPath};
 use sphaira_structure::{KGridMethod, Structure};
 
@@ -88,6 +88,7 @@ fn non_magnetic_h2_spin_on_reproduces_spin_off() {
             criterion: 1e-10,
             vna_projector: true,
             orbital_precision: OrbitalPrecision::F64,
+            zeta_clamp: ZetaClampRule::Symmetric,
             mixing: MixingParams {
                 method,
                 start_pulay: 5,
@@ -145,10 +146,9 @@ fn spin_flip_symmetry_hydrogen_atom_and_distributed_consistency() {
     let s_up = make_structure([1.0, 0.0]);
     let s_dn = make_structure([0.0, 1.0]);
 
-    // Use LSDA-CA here because its `ζ` clamp (`|ζ| > 1 -> ±(1 - 1e-15)`) is spin-flip symmetric
-    // even at full polarization (`|ζ| = 1` on a 1-electron H atom), whereas `grid-poisson-xc.md`
-    // §4.3 specifies an asymmetric `ζ > 0.99 -> 0.99` vs `ζ < -1 -> -0.99` clamp for `LSDA-PW`
-    // and `GGA-PBE`.
+    // LSDA-CA clamps `|ζ| > 1 -> ±(1 - 1e-15)`, which is spin-flip symmetric even at full
+    // polarization (`|ζ| = 1` on a 1-electron H atom). LSDA-PW and GGA-PBE use the default
+    // symmetric ±0.99 clamp (`ZetaClampRule::Symmetric`), covered separately below.
     let params = ScfParams {
         solver: SolverPath::Cluster,
         kgrid: [1, 1, 1],
@@ -164,6 +164,7 @@ fn spin_flip_symmetry_hydrogen_atom_and_distributed_consistency() {
         criterion: 1e-10,
         vna_projector: true,
         orbital_precision: OrbitalPrecision::F64,
+        zeta_clamp: ZetaClampRule::Symmetric,
         mixing: MixingParams {
             method: MixingMethod::RmmDiisk,
             start_pulay: 4,
@@ -232,6 +233,69 @@ fn spin_flip_symmetry_hydrogen_atom_and_distributed_consistency() {
 }
 
 #[test]
+fn default_symmetric_clamp_keeps_hydrogen_spin_flip_symmetry_for_lsda_pw_and_gga_pbe() {
+    let species = [h_species()];
+    let make_structure = |init: [f64; 2]| {
+        Structure::new(
+            [[10.0, 0.0, 0.0], [0.0, 10.0, 0.0], [0.0, 0.0, 10.0]],
+            vec![[0.0; 3]],
+            vec![SpeciesId::new(0)],
+            vec![init],
+        )
+        .unwrap()
+    };
+    let s_up = make_structure([1.0, 0.0]);
+    let s_dn = make_structure([0.0, 1.0]);
+
+    for xc in [XcFunctional::LsdaPw92, XcFunctional::GgaPbe] {
+        let params = ScfParams {
+            solver: SolverPath::Cluster,
+            kgrid: [1, 1, 1],
+            kgrid_method: KGridMethod::GCenter,
+            xc,
+            spin_polarized: true,
+            pcc_open_core: Vec::new(),
+            energy_cutoff_ry: 40.0,
+            ngrid: None,
+            temperature: 300.0,
+            charge: 0.0,
+            max_iterations: 40,
+            criterion: 1e-10,
+            vna_projector: true,
+            orbital_precision: OrbitalPrecision::F64,
+            zeta_clamp: ZetaClampRule::default(),
+            mixing: MixingParams {
+                method: MixingMethod::RmmDiisk,
+                start_pulay: 4,
+                history: 10,
+                ..MixingParams::default()
+            },
+        };
+        let (conv_u, rec_u) = run_one(&s_up, &species, params.clone(), &SelfComm);
+        let (conv_d, rec_d) = run_one(&s_dn, &species, params.clone(), &SelfComm);
+        assert!(conv_u && conv_d, "{xc:?}: H spin-flip did not converge");
+        let d_utot = rec_u.energy.total() - rec_d.energy.total();
+        let d_uele = rec_u.energy.u_ele - rec_d.energy.u_ele;
+        eprintln!("{xc:?}: H [1,0] vs [0,1] Utot diff={d_utot:+.3e} Uele diff={d_uele:+.3e}");
+        assert!(
+            d_utot.abs() < 1e-10,
+            "{xc:?}: Utot diff {d_utot:+.3e} (u={:.15}, d={:.15})",
+            rec_u.energy.total(),
+            rec_d.energy.total()
+        );
+        assert!(
+            d_uele.abs() < 1e-10,
+            "{xc:?}: Uele diff {d_uele:+.3e} (u={:.15}, d={:.15})",
+            rec_u.energy.u_ele,
+            rec_d.energy.u_ele
+        );
+        assert!((rec_u.energy.u_xc0 - rec_d.energy.u_xc1).abs() < 1e-10);
+        assert!((rec_u.energy.u_xc1 - rec_d.energy.u_xc0).abs() < 1e-10);
+        assert!((rec_u.total_spin_moment + rec_d.total_spin_moment).abs() < 1e-10);
+    }
+}
+
+#[test]
 fn pcc_open_core_spin_flip_symmetry_and_distinct_from_balanced() {
     let species = [c_species()];
     assert!(
@@ -262,6 +326,7 @@ fn pcc_open_core_spin_flip_symmetry_and_distinct_from_balanced() {
         criterion: 1e-9,
         vna_projector: true,
         orbital_precision: OrbitalPrecision::F64,
+        zeta_clamp: ZetaClampRule::Symmetric,
         mixing: MixingParams {
             method: MixingMethod::RmmDiis,
             start_pulay: 5,
@@ -329,6 +394,7 @@ fn non_magnetic_h2_spin_on_reproduces_spin_off_on_band_path() {
         criterion: 1e-7,
         vna_projector: true,
         orbital_precision: OrbitalPrecision::F64,
+        zeta_clamp: ZetaClampRule::Symmetric,
         mixing: MixingParams {
             method: MixingMethod::RmmDiisk,
             init_weight: 0.3,
@@ -409,6 +475,7 @@ fn spin_polarized_band_path_reports_per_channel_band_energies() {
         criterion: 1e-10,
         vna_projector: true,
         orbital_precision: OrbitalPrecision::F64,
+        zeta_clamp: ZetaClampRule::Symmetric,
         mixing: MixingParams {
             method: MixingMethod::RmmDiisk,
             start_pulay: 4,

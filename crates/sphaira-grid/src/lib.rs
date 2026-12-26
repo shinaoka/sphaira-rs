@@ -65,8 +65,8 @@ pub use spheres::{
 pub use xc::{
     AtomicXcCorrection, AtomicXcQuadrature, DEFAULT_LEBEDEV_POINTS, DEFAULT_RADIAL_GL_POINTS,
     GgaPoint, GradFit27, LDA_CA_DENSITY_THRESHOLD, LdaPoint, LebedevRule, PW_PBE_DENSITY_THRESHOLD,
-    SUPPORTED_LEBEDEV_ORDERS, XcEnergy, XcFunctional, XcGridOutput, compute_atomic_xc_correction,
-    compute_atomic_xc_grid_term, compute_atomic_xc_quadrature_term, compute_u_h1, compute_u_xc,
-    compute_xc_grid, eval_gga_pbe, eval_gga_pbe_unpolarized, eval_lda_ca_pz, eval_lsda_ca_pz,
-    eval_lsda_pw92,
+    SUPPORTED_LEBEDEV_ORDERS, XcEnergy, XcFunctional, XcGridOutput, ZetaClampRule,
+    compute_atomic_xc_correction, compute_atomic_xc_grid_term, compute_atomic_xc_quadrature_term,
+    compute_u_h1, compute_u_xc, compute_xc_grid, eval_gga_pbe, eval_gga_pbe_unpolarized,
+    eval_lda_ca_pz, eval_lsda_ca_pz, eval_lsda_pw92,
 };
