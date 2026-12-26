@@ -425,6 +425,190 @@ fn small_density_thresholds_and_clamping_follow_section_4_3() {
 }
 
 #[test]
+fn lsda_pw_clamp_region_potentials_match_finite_differences() {
+    // Covers ζ ≈ +0.998, -0.998, +0.995, -0.995 (inside the clamp), ζ ≈ ±0.985 (just outside
+    // the clamp edge), and (0.08, 0.02) (ζ = 0.6, unclamped control). Fourth-order central
+    // differences use h = 1e-3 * n_σ, small enough that all ±h and ±2h points stay on the same
+    // side of the clamp edge and well inside the positive-density region. The tolerance is
+    // relative error < 1e-9 against the returned per-spin potentials.
+    let edge = |zeta: f64| 0.1 * (1.0 - zeta) / (1.0 + zeta);
+    let cases: [(f64, f64); 7] = [
+        (0.1, 1e-4),
+        (1e-4, 0.1),
+        (0.1, edge(0.995)),
+        (edge(0.995), 0.1),
+        (0.1, edge(0.985)),
+        (edge(0.985), 0.1),
+        (0.08, 0.02),
+    ];
+    for &(nu, nd) in &cases {
+        let pt = eval_lsda_pw92(nu, nd, ZetaClampRule::Symmetric);
+        let hu = 1e-3 * nu;
+        let hd = 1e-3 * nd;
+
+        let e_up = |delta: f64| {
+            let n = nu + delta + nd;
+            n * eval_lsda_pw92(nu + delta, nd, ZetaClampRule::Symmetric).eps_xc
+        };
+        let fd_up = fd4(hu, e_up);
+        let e_dn = |delta: f64| {
+            let n = nu + nd + delta;
+            n * eval_lsda_pw92(nu, nd + delta, ZetaClampRule::Symmetric).eps_xc
+        };
+        let fd_dn = fd4(hd, e_dn);
+
+        let rel_up = (pt.v_xc[0] - fd_up).abs() / pt.v_xc[0].abs();
+        let rel_dn = (pt.v_xc[1] - fd_dn).abs() / pt.v_xc[1].abs();
+        println!(
+            "LSDA-PW clamp FD ({nu},{nd}): v_up={} fd_up={fd_up} rel_up={rel_up:.3e}; \
+             v_dn={} fd_dn={fd_dn} rel_dn={rel_dn:.3e}",
+            pt.v_xc[0], pt.v_xc[1]
+        );
+        assert!(
+            rel_up < 1e-9,
+            "LSDA-PW v_up at ({nu},{nd}): {} vs fd {fd_up} rel={rel_up:.3e}",
+            pt.v_xc[0]
+        );
+        assert!(
+            rel_dn < 1e-9,
+            "LSDA-PW v_dn at ({nu},{nd}): {} vs fd {fd_dn} rel={rel_dn:.3e}",
+            pt.v_xc[1]
+        );
+    }
+}
+
+#[test]
+fn gga_pbe_clamp_region_density_potentials_match_finite_differences() {
+    // Same clamp-region and clamp-edge densities as the LSDA-PW check, with nonzero gradients
+    // so the PBE gradient-correction H term is active too. Fourth-order central differences
+    // with h = 1e-3 * n_σ, tolerance relative error < 1e-9 for de_dn per spin.
+    let edge = |zeta: f64| 0.1 * (1.0 - zeta) / (1.0 + zeta);
+    let gu_edge = [0.04, -0.02, 0.03];
+    let gd_edge = [-0.01, 0.02, -0.01];
+    let cases: [(f64, f64, [f64; 3], [f64; 3]); 7] = [
+        (0.1, 1e-4, gu_edge, gd_edge),
+        (1e-4, 0.1, gd_edge, gu_edge),
+        (0.1, edge(0.995), gu_edge, gd_edge),
+        (edge(0.995), 0.1, gd_edge, gu_edge),
+        (0.1, edge(0.985), gu_edge, gd_edge),
+        (edge(0.985), 0.1, gd_edge, gu_edge),
+        (0.08, 0.02, [0.05, 0.01, -0.02], [-0.01, 0.03, 0.02]),
+    ];
+    for &(nu, nd, gu, gd) in &cases {
+        let pt = eval_gga_pbe(nu + nd, nu, nd, gu, gd, ZetaClampRule::Symmetric);
+        let hu = 1e-3 * nu;
+        let hd = 1e-3 * nd;
+
+        let e_up = |delta: f64| {
+            let n = nu + delta + nd;
+            n * eval_gga_pbe(n, nu + delta, nd, gu, gd, ZetaClampRule::Symmetric).eps_xc
+        };
+        let fd_up = fd4(hu, e_up);
+        let e_dn = |delta: f64| {
+            let n = nu + nd + delta;
+            n * eval_gga_pbe(n, nu, nd + delta, gu, gd, ZetaClampRule::Symmetric).eps_xc
+        };
+        let fd_dn = fd4(hd, e_dn);
+
+        let rel_up = (pt.de_dn[0] - fd_up).abs() / pt.de_dn[0].abs();
+        let rel_dn = (pt.de_dn[1] - fd_dn).abs() / pt.de_dn[1].abs();
+        println!(
+            "GGA-PBE clamp FD ({nu},{nd}): de/dn_up={} fd={fd_up} rel={rel_up:.3e}; \
+             de/dn_dn={} fd={fd_dn} rel={rel_dn:.3e}",
+            pt.de_dn[0], pt.de_dn[1]
+        );
+        assert!(
+            rel_up < 1e-9,
+            "GGA-PBE de/dn_up at ({nu},{nd}): {} vs fd {fd_up} rel={rel_up:.3e}",
+            pt.de_dn[0]
+        );
+        assert!(
+            rel_dn < 1e-9,
+            "GGA-PBE de/dn_dn at ({nu},{nd}): {} vs fd {fd_dn} rel={rel_dn:.3e}",
+            pt.de_dn[1]
+        );
+    }
+}
+
+/// Fourth-order central-difference stencil for `f'(0)`.
+fn fd4(h: f64, f: impl Fn(f64) -> f64) -> f64 {
+    (-f(2.0 * h) + 8.0 * f(h) - 8.0 * f(-h) + f(-2.0 * h)) / (12.0 * h)
+}
+
+#[test]
+fn reference_clamp_region_potentials_keep_book_values() {
+    // Base (`origin/main`) values at the clamp-region densities: under Reference the book
+    // potential, including the ζ-derivative term, must not change when Symmetric drops it.
+    let lsda_cases = [
+        (
+            0.1,
+            1e-4,
+            -4.606_290_657_292_283_5e-1,
+            [-6.080_573_398_482_577e-1, -2.507_861_129_400_185e-1],
+        ),
+        (
+            1e-4,
+            0.1,
+            -4.599_614_873_732_759e-1,
+            [-2.642_921_083_593_698_4e-1, -6.079_124_838_804_344e-1],
+        ),
+    ];
+    for &(nu, nd, eps_ref, v_ref) in &lsda_cases {
+        let pt = eval_lsda_pw92(nu, nd, ZetaClampRule::Reference);
+        assert!((pt.eps_xc - eps_ref).abs() < 1e-12);
+        assert!(
+            (pt.v_xc[0] - v_ref[0]).abs() < 1e-12,
+            "LSDA-PW Reference v_up at ({nu},{nd}): {} vs {}",
+            pt.v_xc[0],
+            v_ref[0]
+        );
+        assert!(
+            (pt.v_xc[1] - v_ref[1]).abs() < 1e-12,
+            "LSDA-PW Reference v_dn at ({nu},{nd}): {} vs {}",
+            pt.v_xc[1],
+            v_ref[1]
+        );
+    }
+
+    let gu_edge = [0.04, -0.02, 0.03];
+    let gd_edge = [-0.01, 0.02, -0.01];
+    let gga_cases = [
+        (
+            0.1,
+            1e-4,
+            gu_edge,
+            gd_edge,
+            -4.618_123_373_199_08e-1,
+            [-6.065_115_527_249_638e-1, -2.951_786_669_608_461e-1],
+        ),
+        (
+            1e-4,
+            0.1,
+            gd_edge,
+            gu_edge,
+            -4.611_607_247_578_365e-1,
+            [-3.059_824_209_991_475e-1, -6.063_348_321_592_246e-1],
+        ),
+    ];
+    for &(nu, nd, gu, gd, eps_ref, de_ref) in &gga_cases {
+        let pt = eval_gga_pbe(nu + nd, nu, nd, gu, gd, ZetaClampRule::Reference);
+        assert!((pt.eps_xc - eps_ref).abs() < 1e-12);
+        assert!(
+            (pt.de_dn[0] - de_ref[0]).abs() < 1e-12,
+            "GGA-PBE Reference de/dn_up at ({nu},{nd}): {} vs {}",
+            pt.de_dn[0],
+            de_ref[0]
+        );
+        assert!(
+            (pt.de_dn[1] - de_ref[1]).abs() < 1e-12,
+            "GGA-PBE Reference de/dn_dn at ({nu},{nd}): {} vs {}",
+            pt.de_dn[1],
+            de_ref[1]
+        );
+    }
+}
+
+#[test]
 fn lsda_pw_default_symmetric_clamp_is_spin_flip_symmetric() {
     let rule = ZetaClampRule::default();
     assert_eq!(rule, ZetaClampRule::Symmetric);
