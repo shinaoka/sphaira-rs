@@ -48,49 +48,111 @@ fn pair_energy_z_points(r_cut: f64) -> usize {
     2 * half_steps + 1
 }
 
-/// Shared cylindrical quadrature of [`coulomb_pair_integral_j`] and
-/// [`coulomb_pair_integral_j_derivative`].
-fn cylindrical_pair_integral(
-    r_cut_i: f64,
-    distance: f64,
-    mut integrand: impl FnMut(f64, f64, f64) -> f64,
-) -> Result<f64, TwoCenterError> {
+fn validate_pair_integral_args(r_cut_i: f64, distance: f64) -> Result<(), TwoCenterError> {
     if !r_cut_i.is_finite() || r_cut_i < 0.0 || !distance.is_finite() || distance < 0.0 {
         return Err(TwoCenterError::InvalidParameter {
             detail: format!("invalid pair integral arguments: r_cut_i={r_cut_i}, d={distance}"),
         });
     }
-    if r_cut_i == 0.0 {
-        return Ok(0.0);
-    }
+    Ok(())
+}
 
-    let rho_grid = QuadratureGrid::gauss_legendre(0.0, r_cut_i, PAIR_ENERGY_GL_RHO_POINTS)?;
-    let n_z = pair_energy_z_points(r_cut_i);
-    let dz = (2.0 * r_cut_i) / ((n_z - 1) as f64);
+/// Precomputed cylindrical quadrature of [`coulomb_pair_integral_j`] and
+/// [`coulomb_pair_integral_j_derivative`] for one density cutoff radius `r_{c,I}`.
+struct PairQuadrature {
+    r_cut: f64,
+    rho_nodes: Vec<f64>,
+    rho_weights: Vec<f64>,
+    z_nodes: Vec<f64>,
+    z_weights: Vec<f64>,
+}
 
-    let mut total = 0.0;
-    for iz in 0..n_z {
-        let z = -r_cut_i + (iz as f64) * dz;
-        let wz = if iz == 0 || iz == n_z - 1 {
-            0.5 * dz
-        } else {
-            dz
-        };
-        let z2 = z * z;
-        let zd = z - distance;
-        let zd2 = zd * zd;
-        let mut rho_sum = 0.0;
-        for q in 0..rho_grid.len() {
-            let rho = rho_grid.nodes[q];
-            let rho2 = rho * rho;
-            let r_i = (rho2 + z2).sqrt();
-            let r_j = (rho2 + zd2).sqrt();
-            rho_sum += rho_grid.weights[q] * rho * integrand(z, r_i, r_j);
+impl PairQuadrature {
+    fn new(r_cut_i: f64) -> Result<Self, TwoCenterError> {
+        if !r_cut_i.is_finite() || r_cut_i < 0.0 {
+            return Err(TwoCenterError::InvalidParameter {
+                detail: format!("invalid pair integral arguments: r_cut_i={r_cut_i}, d=0"),
+            });
         }
-        total += wz * rho_sum;
+        if r_cut_i == 0.0 {
+            return Ok(Self {
+                r_cut: 0.0,
+                rho_nodes: Vec::new(),
+                rho_weights: Vec::new(),
+                z_nodes: Vec::new(),
+                z_weights: Vec::new(),
+            });
+        }
+
+        let rho_grid = QuadratureGrid::gauss_legendre(0.0, r_cut_i, PAIR_ENERGY_GL_RHO_POINTS)?;
+        let n_z = pair_energy_z_points(r_cut_i);
+        let dz = (2.0 * r_cut_i) / ((n_z - 1) as f64);
+        let mut z_nodes = Vec::with_capacity(n_z);
+        let mut z_weights = Vec::with_capacity(n_z);
+        for iz in 0..n_z {
+            z_nodes.push(-r_cut_i + (iz as f64) * dz);
+            z_weights.push(if iz == 0 || iz == n_z - 1 {
+                0.5 * dz
+            } else {
+                dz
+            });
+        }
+        Ok(Self {
+            r_cut: r_cut_i,
+            rho_nodes: rho_grid.nodes,
+            rho_weights: rho_grid.weights,
+            z_nodes,
+            z_weights,
+        })
     }
 
-    Ok(TAU * total)
+    fn integrate(
+        &self,
+        distance: f64,
+        mut integrand: impl FnMut(f64, f64, f64) -> f64,
+    ) -> Result<f64, TwoCenterError> {
+        if !distance.is_finite() || distance < 0.0 {
+            return Err(TwoCenterError::InvalidParameter {
+                detail: format!(
+                    "invalid pair integral arguments: r_cut_i={}, d={distance}",
+                    self.r_cut
+                ),
+            });
+        }
+        if self.r_cut == 0.0 {
+            return Ok(0.0);
+        }
+
+        let mut total = 0.0;
+        for (iz, &z) in self.z_nodes.iter().enumerate() {
+            let wz = self.z_weights[iz];
+            let z2 = z * z;
+            let zd = z - distance;
+            let zd2 = zd * zd;
+            let mut rho_sum = 0.0;
+            for q in 0..self.rho_nodes.len() {
+                let rho = self.rho_nodes[q];
+                let rho2 = rho * rho;
+                let r_i = (rho2 + z2).sqrt();
+                let r_j = (rho2 + zd2).sqrt();
+                rho_sum += self.rho_weights[q] * rho * integrand(z, r_i, r_j);
+            }
+            total += wz * rho_sum;
+        }
+        Ok(TAU * total)
+    }
+}
+
+fn eval_j_derivative(
+    quadrature: &PairQuadrature,
+    density_i: impl Fn(f64) -> f64,
+    hartree_j: impl Fn(f64) -> (f64, f64),
+    distance: f64,
+) -> Result<f64, TwoCenterError> {
+    quadrature.integrate(distance, |z, r_i, r_j| {
+        let (_, dv_dr) = hartree_j(r_j);
+        density_i(r_i) * dv_dr * (distance - z) / r_j
+    })
 }
 
 /// Evaluates the cylindrical-coordinate Coulomb integral
@@ -111,9 +173,9 @@ pub fn coulomb_pair_integral_j(
     r_cut_i: f64,
     distance: f64,
 ) -> Result<f64, TwoCenterError> {
-    cylindrical_pair_integral(r_cut_i, distance, |_, r_i, r_j| {
-        density_i(r_i) * hartree_j(r_j)
-    })
+    validate_pair_integral_args(r_cut_i, distance)?;
+    let quadrature = PairQuadrature::new(r_cut_i)?;
+    quadrature.integrate(distance, |_, r_i, r_j| density_i(r_i) * hartree_j(r_j))
 }
 
 /// Evaluates `dJ_{IJ}/dd` on the same cylindrical quadrature as [`coulomb_pair_integral_j`],
@@ -137,10 +199,9 @@ pub fn coulomb_pair_integral_j_derivative(
     r_cut_i: f64,
     distance: f64,
 ) -> Result<f64, TwoCenterError> {
-    cylindrical_pair_integral(r_cut_i, distance, |z, r_i, r_j| {
-        let (_, dv_dr) = hartree_j(r_j);
-        density_i(r_i) * dv_dr * (distance - z) / r_j
-    })
+    validate_pair_integral_args(r_cut_i, distance)?;
+    let quadrature = PairQuadrature::new(r_cut_i)?;
+    eval_j_derivative(&quadrature, density_i, hartree_j, distance)
 }
 
 /// Computes the species-pair screening table `s_{IJ} = (Z_I Z_J / (r_{c,I} + r_{c,J})) / J_{IJ}(r_{c,I} + r_{c,J})`
@@ -242,6 +303,7 @@ fn validate_pair_inputs<C: Comm>(
 ///
 /// * [`TwoCenterError::Mismatch`] if `comm`, `partition`, `graph`, `structure`, `electrostatics`,
 ///   or `frozen` screening factors are inconsistent or missing.
+/// * [`TwoCenterError::SpeciesOutOfRange`] if `structure` references an out-of-range species.
 /// * [`TwoCenterError::Quadrature`] or [`TwoCenterError::InvalidParameter`].
 pub fn compute_pair_energy<C: Comm>(
     structure: &Structure,
@@ -359,6 +421,7 @@ pub fn compute_pair_energy<C: Comm>(
 ///
 /// * [`TwoCenterError::Mismatch`] if `comm`, `partition`, `graph`, `structure`, `electrostatics`,
 ///   or `frozen` screening factors are inconsistent or missing.
+/// * [`TwoCenterError::SpeciesOutOfRange`] if `structure` references an out-of-range species.
 /// * [`TwoCenterError::Quadrature`] or [`TwoCenterError::InvalidParameter`].
 pub fn compute_pair_energy_forces<C: Comm>(
     structure: &Structure,
@@ -369,6 +432,11 @@ pub fn compute_pair_energy_forces<C: Comm>(
     comm: &C,
 ) -> Result<Vec<[f64; 3]>, TwoCenterError> {
     validate_pair_inputs(structure, graph, partition, electrostatics, frozen, comm)?;
+
+    let quadratures: Vec<PairQuadrature> = electrostatics
+        .iter()
+        .map(|e| PairQuadrature::new(e.cutoff_radius))
+        .collect::<Result<_, _>>()?;
 
     let mut local = vec![[0.0f64; 3]; structure.n_atoms()];
     for &row_atom in partition.local_atoms(comm.rank()) {
@@ -409,16 +477,16 @@ pub fn compute_pair_energy_forces<C: Comm>(
             let s_ji = frozen
                 .screening_factor(SpeciesId::new(sp_j.index()), SpeciesId::new(sp_i.index()))
                 .unwrap_or(1.0);
-            let dj_ij = coulomb_pair_integral_j_derivative(
+            let dj_ij = eval_j_derivative(
+                &quadratures[sp_i.index()],
                 |r| ei.eval_density(r),
                 |r| ej.eval_atomic_hartree_with_derivative(r),
-                ei.cutoff_radius,
                 dist,
             )?;
-            let dj_ji = coulomb_pair_integral_j_derivative(
+            let dj_ji = eval_j_derivative(
+                &quadratures[sp_j.index()],
                 |r| ej.eval_density(r),
                 |r| ei.eval_atomic_hartree_with_derivative(r),
-                ej.cutoff_radius,
                 dist,
             )?;
             let coeff = core_coeff - 0.5 * (s_ij * dj_ij + s_ji * dj_ji) * inv_d;
@@ -429,11 +497,7 @@ pub fn compute_pair_energy_forces<C: Comm>(
         local[row_atom.index()] = force;
     }
 
-    let mut flat = Vec::with_capacity(3 * structure.n_atoms());
-    for f in &local {
-        flat.extend_from_slice(f);
-    }
     let mut global = vec![0.0f64; 3 * structure.n_atoms()];
-    comm.allreduce_ordered(&flat, &mut global);
+    comm.allreduce_ordered(local.as_flattened(), &mut global);
     Ok(global.as_chunks::<3>().0.to_vec())
 }

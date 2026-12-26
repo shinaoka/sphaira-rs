@@ -246,7 +246,7 @@ fn pair_energy_forces_match_finite_difference_and_sum_to_zero() {
     let s_table = compute_screening_factors(&electro).unwrap();
     let frozen = FrozenSettings::new(None, None, 2, Some(s_table)).unwrap();
 
-    // Self term (I = J, L = 0): nonzero energy, zero force.
+    // Self term (I = J, L = 0) and periodic self-images: nonzero energy, zero force.
     let isolated_lattice = [[30.0, 0.0, 0.0], [0.0, 30.0, 0.0], [0.0, 0.0, 30.0]];
     for sp in [0usize, 1usize] {
         let (s, g, part) = pair_system(
@@ -260,6 +260,22 @@ fn pair_energy_forces_match_finite_difference_and_sum_to_zero() {
         let f = compute_pair_energy_forces(&s, &g, &part, &electro, &frozen, &SelfComm).unwrap();
         assert_eq!(f, vec![[0.0, 0.0, 0.0]], "species {sp}");
     }
+    // Lattice 7 < pair range 10 includes (I, I, L != 0) image pairs.
+    let image_lattice = [[7.0, 0.0, 0.0], [0.0, 7.0, 0.0], [0.0, 0.0, 7.0]];
+    let (s, g, part) = pair_system(
+        image_lattice,
+        vec![[0.5, 0.2, 0.1]],
+        vec![SpeciesId::new(0)],
+        &species,
+    );
+    assert!(
+        g.n_pairs() > 1,
+        "periodic self-images should be in the graph"
+    );
+    let e_img = compute_pair_energy(&s, &g, &part, &electro, &frozen, &SelfComm).unwrap();
+    assert!(e_img.u_h0 < 0.0);
+    let f_img = compute_pair_energy_forces(&s, &g, &part, &electro, &frozen, &SelfComm).unwrap();
+    assert_eq!(f_img, vec![[0.0, 0.0, 0.0]]);
 
     let h = 1.0e-4;
     let cases = [
