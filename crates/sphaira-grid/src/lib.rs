@@ -44,7 +44,8 @@ pub use density::{
 pub use error::GridError;
 pub use field::{GIndexConvention, MixingRecipField, RealField, RecipField, SpectrumKind};
 pub use forces::{
-    compute_atomic_density_grid_forces, compute_basis_grid_forces,
+    compute_atomic_density_grid_forces, compute_atomic_xc_grid_term_forces,
+    compute_atomic_xc_quadrature_term_forces, compute_basis_grid_forces,
     compute_partial_core_grid_forces, compute_v_na_grid_forces,
 };
 pub use matrix_elements::{

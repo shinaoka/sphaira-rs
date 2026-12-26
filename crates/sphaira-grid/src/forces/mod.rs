@@ -1,5 +1,5 @@
 //! Forces from the real-space grid terms (`energy-force.md`, "Derivatives of grid terms",
-//! items 1–4; `grid-poisson-xc.md` §6, §4.5, §4.7).
+//! items 1–5; `grid-poisson-xc.md` §6, §4.5, §4.7).
 //!
 //! Grid points stay fixed; only functions attached to atoms move. Each function returns the
 //! force `F_K = -∂U/∂R_K` (Hartree/bohr), one `[f64; 3]` per atom in `Structure` order, for one
@@ -16,6 +16,10 @@
 //!    in the energy (`PccOpenCore`).
 //! 4. [`compute_v_na_grid_forces`] — movement of `V_NA` in grid mode:
 //!    `+ΔV Σ_p n ∇V_{NA,K}`.
+//! 5. [`compute_atomic_xc_grid_term_forces`] and [`compute_atomic_xc_quadrature_term_forces`]
+//!    — movement of the atomic-density XC correction `ΔE_xc^(0)` (`grid-poisson-xc.md` §4.7):
+//!    `-ΔV Σ_p v^CA(n̂) ∇n̂_K` and the atom-centred quadrature pair forces
+//!    `+∫ n̂_I (dε^CA/dn) ∇n̂_J` on `J` (opposite on `I`), where `n̂ = n^a + n^pcc`.
 //!
 //! Grid potentials are brought to the atom spheres with the existing [`SpherePlan::gather_into`]
 //! plan. Gradients of `n^a`, `n^{pcc}`, and `V_NA` are derivatives of the same radial
@@ -29,7 +33,7 @@
 use sphaira_atomdata::SpeciesData;
 use sphaira_blocks::BlockMatrix;
 use sphaira_comm::{Cell, Comm, Spin};
-use sphaira_structure::Structure;
+use sphaira_structure::{AtomPartition, PairGraph, Structure};
 use tenferro_cpu::CpuEngine;
 use tenferro_einsum::EinsumOps;
 use tenferro_tensor::Tensor;
@@ -41,6 +45,7 @@ use crate::field::{RealField, check_comm};
 use crate::plans::SpherePlan;
 use crate::spec::vec_norm;
 use crate::spheres::{AtomSpheres, eval_species_orbitals_at, eval_species_orbitals_gradient_batch};
+use crate::xc::{AtomicXcQuadrature, LDA_CA_DENSITY_THRESHOLD, LebedevRule, eval_lda_ca_pz};
 
 #[cfg(test)]
 mod tests;
@@ -535,6 +540,286 @@ pub fn compute_v_na_grid_forces<C: Comm>(
             force[2] += w * grad[2];
         }
         forces[atom.index()] = force;
+    }
+    Ok(allreduce_forces(comm, forces))
+}
+
+/// Evaluates `n̂(r) = n^a(r) + n^{pcc}(r)` and `d n̂/dr` using the atom-centred partial-core
+/// table of `E_xc^(0)` (`grid-poisson-xc.md` §4.7 rule 2).
+#[inline]
+fn atom_centered_n_hat_with_derivative(table: &SpeciesGridTables, r: f64) -> (f64, f64) {
+    let (na, dna) = table.eval_atomic_density_with_derivative(r);
+    let (npcc, dnpcc) = table.eval_atom_centered_pcc_density_with_derivative(r);
+    (na + npcc, dna + dnpcc)
+}
+
+/// Force on every atom from the grid term of the atomic-density XC correction
+/// (`energy-force.md`, "Derivatives of grid terms", item 5; `grid-poisson-xc.md` §4.7, §6):
+///
+/// ```text
+/// F_K = -ΔV Σ_p v^CA(n̂(r_p)) ∇n̂_K(r_p - R_K),
+/// n̂ = n^a + n^pcc,   n̂_K = n^a_K + n^pcc_K,   v^CA = d(n ε^CA)/dn.
+/// ```
+///
+/// `atomic_density` is the total `n^a` field (`n_spin == 1`); `pcc_density` is the per-spin
+/// `n^pcc` field (`n_spin == 1` stores half per spin, `n_spin == 2` stores both channels, and
+/// their sum is the total `n^pcc`). The gradient of `n̂_K` is the derivative of the VPS-table
+/// radial interpolant used for the grid term (`grid-poisson-xc.md` §4.7 rule 1).
+///
+/// Returns one `[f64; 3]` force per atom in `Structure` order, replicated on every rank via an
+/// ordered reduction.
+///
+/// # Errors
+///
+/// * [`GridError::CommMismatch`] / [`GridError::GridMismatch`] if `comm`, `structure`, `tables`,
+///   `spheres`, `plan`, `atomic_density`, or `pcc_density` disagree.
+/// * [`GridError::InvalidParameter`] if `atomic_density.n_spin() != 1`.
+/// * [`GridError::InvalidSpinCount`] if `pcc_density.n_spin()` is not `1` or `2`.
+/// * [`GridError::Structure`] if `structure` references an out-of-range species.
+pub fn compute_atomic_xc_grid_term_forces<C: Comm>(
+    comm: &C,
+    structure: &Structure,
+    tables: &[SpeciesGridTables],
+    spheres: &AtomSpheres,
+    plan: &SpherePlan,
+    atomic_density: &RealField,
+    pcc_density: &RealField,
+) -> Result<Vec<[f64; 3]>, GridError> {
+    validate_force_plan(comm, spheres, plan)?;
+    validate_constant_inputs(structure, tables, spheres, plan)?;
+    if atomic_density.n_spin() != 1 {
+        return Err(GridError::InvalidParameter {
+            detail: format!(
+                "atomic_density n^a must have n_spin == 1 (total density), got {}",
+                atomic_density.n_spin()
+            ),
+        });
+    }
+    let pcc_spin = pcc_density.n_spin();
+    if pcc_spin != 1 && pcc_spin != 2 {
+        return Err(GridError::InvalidSpinCount { n_spin: pcc_spin });
+    }
+    if atomic_density.spec() != spheres.spec() || pcc_density.spec() != spheres.spec() {
+        return Err(GridError::GridMismatch {
+            detail: "atomic-density XC correction force fields do not match AtomSpheres GridSpec"
+                .to_string(),
+        });
+    }
+    if atomic_density.partition() != pcc_density.partition()
+        || atomic_density.rank() != pcc_density.rank()
+    {
+        return Err(GridError::GridMismatch {
+            detail: "atomic_density and pcc_density have incompatible grid partitions or ranks"
+                .to_string(),
+        });
+    }
+
+    let n_pts = spheres.n_points();
+    let mut sphere_na = vec![0.0f64; n_pts];
+    plan.gather_into(comm, atomic_density, Spin::new(0), &mut sphere_na)?;
+    let mut sphere_pcc = vec![0.0f64; n_pts];
+    let mut spin_buf = vec![0.0f64; n_pts];
+    if pcc_spin == 1 {
+        plan.gather_into(comm, pcc_density, Spin::new(0), &mut spin_buf)?;
+        for (dst, &v) in sphere_pcc.iter_mut().zip(&spin_buf) {
+            *dst = 2.0 * v;
+        }
+    } else {
+        for s in 0..2 {
+            plan.gather_into(comm, pcc_density, Spin::new(s), &mut spin_buf)?;
+            for (dst, &v) in sphere_pcc.iter_mut().zip(&spin_buf) {
+                *dst += v;
+            }
+        }
+    }
+
+    let dv = spheres.spec().voxel_volume();
+    let mut forces = vec![[0.0; 3]; structure.n_atoms()];
+    for (li, &atom) in spheres.local_atoms().iter().enumerate() {
+        let table = &tables[structure.species(atom).index()];
+        let range = spheres.atom_range(li);
+        let disps = spheres.atom_point_disps(li);
+        let mut force = [0.0f64; 3];
+        for (q, &disp) in disps.iter().enumerate() {
+            let pt = range.start + q;
+            let n_hat = sphere_na[pt] + sphere_pcc[pt];
+            let v_ca = eval_lda_ca_pz(n_hat).v_xc[0];
+            if v_ca == 0.0 {
+                continue;
+            }
+            let r = vec_norm(disp);
+            let (_, dna) = table.eval_atomic_density_with_derivative(r);
+            let (_, dpcc) = table.eval_pcc_density_with_derivative(r);
+            let grad = radial_gradient(disp, dna + dpcc);
+            let w = -dv * v_ca;
+            force[0] += w * grad[0];
+            force[1] += w * grad[1];
+            force[2] += w * grad[2];
+        }
+        forces[atom.index()] = force;
+    }
+    Ok(allreduce_forces(comm, forces))
+}
+
+/// Force on every atom from the atom-centred quadrature term of the atomic-density XC correction
+/// (`energy-force.md`, "Derivatives of grid terms", item 5; `grid-poisson-xc.md` §4.7, §6):
+///
+/// ```text
+/// F_J += +∫ n̂_I(x) (dε^CA/dn)(n̂(R_I + x)) ∇n̂_J(R_I + x - R_J) d³x,
+/// F_I -= same,
+/// n̂ = n^a + n^pcc.
+/// ```
+///
+/// The quadrature points move with the central atom `I`, so each neighbour image `(J, L)` gives
+/// the opposite pair force on `I`. Both the weight `n̂_I` and the neighbour `n̂_J` use the
+/// PAO-grid partial-core interpolant of `E_xc^(0)` (`grid-poisson-xc.md` §4.7 rule 2). Neighbours
+/// are found from the species table cutoffs with the same `PairGraph` rule as
+/// [`crate::compute_atomic_xc_quadrature_term`].
+///
+/// Returns one `[f64; 3]` force per atom in `Structure` order, replicated on every rank via an
+/// ordered reduction.
+///
+/// # Errors
+///
+/// * [`GridError::Structure`] if an atom's species is out of range or the neighbour graph
+///   cannot be built from the table cutoffs.
+/// * [`GridError::InvalidParameter`] if `quadrature.n_radial == 0`, `quadrature.n_lebedev` is
+///   unsupported, or `roots_legendre` fails.
+/// * [`GridError::CommMismatch`] / [`GridError::GridMismatch`] if `comm`, `structure`, `graph`,
+///   `atom_partition`, and `tables` are inconsistent.
+pub fn compute_atomic_xc_quadrature_term_forces<C: Comm>(
+    comm: &C,
+    structure: &Structure,
+    graph: &PairGraph,
+    atom_partition: &AtomPartition,
+    tables: &[SpeciesGridTables],
+    quadrature: AtomicXcQuadrature,
+) -> Result<Vec<[f64; 3]>, GridError> {
+    if quadrature.n_radial == 0 {
+        return Err(GridError::InvalidParameter {
+            detail: "radial Gauss-Legendre order must be >= 1".to_string(),
+        });
+    }
+    if comm.size() != atom_partition.n_ranks() {
+        return Err(GridError::CommMismatch {
+            detail: format!(
+                "comm.size() ({}) != AtomPartition n_ranks ({})",
+                comm.size(),
+                atom_partition.n_ranks()
+            ),
+        });
+    }
+    if structure.n_atoms() != graph.n_atoms() || structure.n_atoms() != atom_partition.n_atoms() {
+        return Err(GridError::GridMismatch {
+            detail: format!(
+                "atom count mismatch: structure={}, graph={}, atom_partition={}",
+                structure.n_atoms(),
+                graph.n_atoms(),
+                atom_partition.n_atoms()
+            ),
+        });
+    }
+    structure.validate_species_count(tables.len())?;
+    let atom_cutoffs: Vec<_> = structure
+        .species_ids()
+        .iter()
+        .map(|species| tables[species.index()].cutoff_radius())
+        .collect();
+    let quadrature_graph = PairGraph::from_atom_cutoffs(structure, &atom_cutoffs)?;
+
+    let gl_rule = tsci_specials::roots_legendre(quadrature.n_radial).map_err(|e| {
+        GridError::InvalidParameter {
+            detail: format!("roots_legendre({}) failed: {e}", quadrature.n_radial),
+        }
+    })?;
+    let leb = LebedevRule::new(quadrature.n_lebedev)?;
+    let leb_pts = leb.points();
+    let leb_wts = leb.weights();
+
+    let zero_cell = Cell::new([0, 0, 0]);
+    let mut forces = vec![[0.0; 3]; structure.n_atoms()];
+    let mut neighbors: Vec<([f64; 3], usize, f64, usize)> = Vec::new();
+    let mut grad_buf: Vec<[f64; 3]> = Vec::new();
+
+    for &atom_i in atom_partition.local_atoms(comm.rank()) {
+        let sp_i = structure.species(atom_i).index();
+        let tab_i = &tables[sp_i];
+        let rc_i = tab_i.cutoff_radius();
+        if rc_i <= 0.0 {
+            continue;
+        }
+
+        neighbors.clear();
+        for pair in quadrature_graph.row_pairs(atom_i) {
+            let atom_j = quadrature_graph.pair_col(pair);
+            let cell = quadrature_graph.pair_cell(pair);
+            if atom_j == atom_i && cell == zero_cell {
+                continue;
+            }
+            let sp_j = structure.species(atom_j).index();
+            let rc_j = tables[sp_j].cutoff_radius();
+            if rc_j <= 0.0 {
+                continue;
+            }
+            let tau = structure.displacement(atom_i, atom_j, cell);
+            neighbors.push((tau, sp_j, rc_j * rc_j, atom_j.index()));
+        }
+        if neighbors.is_empty() {
+            continue;
+        }
+        grad_buf.clear();
+        grad_buf.resize(neighbors.len(), [0.0; 3]);
+
+        let half_rc = 0.5 * rc_i;
+        for (&t_q, &w_q) in gl_rule.nodes().iter().zip(gl_rule.weights()) {
+            let r = half_rc * (1.0 + t_q);
+            let (n_hat_i, _) = atom_centered_n_hat_with_derivative(tab_i, r);
+            if n_hat_i == 0.0 {
+                continue;
+            }
+            let w_rad = half_rc * w_q * r * r;
+
+            for (&u, &w_ang) in leb_pts.iter().zip(leb_wts) {
+                let x = [r * u[0], r * u[1], r * u[2]];
+                let mut n_hat_tot = n_hat_i;
+                for (idx, &(tau, sp_j, rc_j_sq, _)) in neighbors.iter().enumerate() {
+                    let y = [x[0] - tau[0], x[1] - tau[1], x[2] - tau[2]];
+                    let dist_sq = y[0] * y[0] + y[1] * y[1] + y[2] * y[2];
+                    if dist_sq < rc_j_sq {
+                        let dist = dist_sq.sqrt();
+                        let (n_j, dn_j) = atom_centered_n_hat_with_derivative(&tables[sp_j], dist);
+                        n_hat_tot += n_j;
+                        grad_buf[idx] = radial_gradient(y, dn_j);
+                    } else {
+                        grad_buf[idx] = [0.0; 3];
+                    }
+                }
+                let pt = eval_lda_ca_pz(n_hat_tot);
+                let deps_dn = if n_hat_tot > LDA_CA_DENSITY_THRESHOLD {
+                    (pt.v_xc[0] - pt.eps_xc) / n_hat_tot
+                } else {
+                    0.0
+                };
+                let w = w_rad * w_ang * n_hat_i * deps_dn;
+                if w == 0.0 {
+                    continue;
+                }
+                for (idx, &(_, _, _, atom_j)) in neighbors.iter().enumerate() {
+                    // A periodic image of the central atom moves with it, so its relative
+                    // displacement is constant and its pair force cancels.
+                    if atom_j == atom_i.index() {
+                        continue;
+                    }
+                    let g = grad_buf[idx];
+                    forces[atom_j][0] += w * g[0];
+                    forces[atom_j][1] += w * g[1];
+                    forces[atom_j][2] += w * g[2];
+                    forces[atom_i.index()][0] -= w * g[0];
+                    forces[atom_i.index()][1] -= w * g[1];
+                    forces[atom_i.index()][2] -= w * g[2];
+                }
+            }
+        }
     }
     Ok(allreduce_forces(comm, forces))
 }
