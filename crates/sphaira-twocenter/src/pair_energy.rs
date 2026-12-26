@@ -454,8 +454,8 @@ pub fn compute_pair_energy_forces<C: Comm>(
 
     let owned = partition.local_atoms(comm.rank());
     let local = (|| -> Result<Vec<[f64; 3]>, TwoCenterError> {
-        let mut local = vec![[0.0f64; 3]; owned.len()];
-        for (li, &row_atom) in owned.iter().enumerate() {
+        let mut local = Vec::with_capacity(owned.len());
+        for &row_atom in owned {
             let sp_i = structure.species(row_atom);
             let ei = &electrostatics[sp_i.index()];
             let mut force = [0.0f64; 3];
@@ -506,7 +506,7 @@ pub fn compute_pair_energy_forces<C: Comm>(
                 force[1] += coeff * tau[1];
                 force[2] += coeff * tau[2];
             }
-            local[li] = force;
+            local.push(force);
         }
         Ok(local)
     })();

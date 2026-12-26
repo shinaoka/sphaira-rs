@@ -1188,12 +1188,10 @@ fn pair_energy_force_combines_with_grid_forces_matches_finite_differences() {
     let s_table = compute_screening_factors(&electro).unwrap();
     let frozen = FrozenSettings::new(None, None, case.species.len(), Some(s_table)).unwrap();
     let structure = ch_system(case.positions.clone());
-    let layout = OrbitalLayout::new(&structure, &case.species).unwrap();
     let graph = PairGraph::from_species(&structure, &case.species).unwrap();
-    let pair_part = AtomPartition::new(&structure, &layout, &graph, 1).unwrap();
     let grid_forces = analytic_forces_fixed_rho(&case, &spec, &gpart, &atom_part);
     let pair_forces =
-        compute_pair_energy_forces(&structure, &graph, &pair_part, &electro, &frozen, &SelfComm)
+        compute_pair_energy_forces(&structure, &graph, &atom_part, &electro, &frozen, &SelfComm)
             .unwrap();
     let combined: Vec<[f64; 3]> = grid_forces
         .iter()
@@ -1203,10 +1201,8 @@ fn pair_energy_force_combines_with_grid_forces_matches_finite_differences() {
 
     let energy = |positions: Vec<[f64; 3]>| {
         let s = ch_system(positions.clone());
-        let l = OrbitalLayout::new(&s, &case.species).unwrap();
         let g = PairGraph::from_species(&s, &case.species).unwrap();
-        let ap = AtomPartition::new(&s, &l, &g, 1).unwrap();
-        let pe = compute_pair_energy(&s, &g, &ap, &electro, &frozen, &SelfComm)
+        let pe = compute_pair_energy(&s, &g, &atom_part, &electro, &frozen, &SelfComm)
             .unwrap()
             .total();
         grid_energy_fixed_rho(&case, &spec, &gpart, &atom_part, positions) + pe
