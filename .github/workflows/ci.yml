@@ -40,3 +40,16 @@ jobs:
       # 4 ranks: the only one of these counts with both distributed axes split at once.
       - run: mpirun --timeout 120 --oversubscribe -n 4 target/ci/examples/mpi_poisson_check
         timeout-minutes: 5
+      # MPI-gated tests: compile every target of sphaira-cli and sphaira-grid with the feature (issue #95).
+      - run: cargo clippy -p sphaira-cli --features mpi --all-targets --profile ci -- -D warnings
+      - run: cargo test -p sphaira-cli --features mpi --all-targets --no-run --profile ci
+      - run: cargo test -p sphaira-grid --features mpi --all-targets --no-run --profile ci
+      # Run the two `#[ignore = "needs mpirun"]` tests: <= 6 ranks, 60 s mpirun time limit.
+      - name: Run MPI-gated tests
+        run: |
+          cli_test=$(cargo test -p sphaira-cli --features mpi --test load_failure --profile ci --no-run --message-format=json \
+            | jq -r 'select(.reason == "compiler-artifact" and .target.name == "load_failure") | .executable' | tail -n 1)
+          mpirun --timeout 60 --oversubscribe -n 2 "$cli_test" --ignored --exact unreadable_data_file_on_one_rank_is_reported_on_every_rank
+          grid_test=$(cargo test -p sphaira-grid --features mpi --lib --profile ci --no-run --message-format=json \
+            | jq -r 'select(.reason == "compiler-artifact" and .target.name == "sphaira_grid") | .executable' | tail -n 1)
+          mpirun --timeout 60 --oversubscribe -n 3 "$grid_test" --ignored --exact forces::tests::late_failure::contraction_failure_after_the_gathers_is_reported_on_every_mpi_rank
