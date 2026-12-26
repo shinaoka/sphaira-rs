@@ -40,7 +40,7 @@ use tenferro_tensor::Tensor;
 
 use crate::constants::{PccOpenCore, SpeciesGridTables, validate_constant_inputs};
 use crate::density::{validate_block_sphere_inputs, validate_driver_plan};
-use crate::error::GridError;
+use crate::error::{GridError, agree};
 use crate::field::{RealField, check_comm};
 use crate::plans::SpherePlan;
 use crate::spec::vec_norm;
@@ -87,6 +87,20 @@ fn validate_force_plan<C: Comm>(
     validate_driver_plan(spheres, plan)
 }
 
+/// Agrees on the input validation of all ranks before the first [`SpherePlan::gather_into`], and on
+/// the number of spin channels, which decides how many gathers follow. `local` is the validated
+/// spin count of this rank. Collective.
+fn agree_on_inputs<C: Comm>(comm: &C, local: Result<usize, GridError>) -> Result<usize, GridError> {
+    let n_spin = agree(comm, local)?;
+    let counts = comm.allgather_count(n_spin);
+    if counts.iter().any(|&c| c != n_spin) {
+        return Err(GridError::GridMismatch {
+            detail: format!("the ranks passed different spin counts {counts:?}"),
+        });
+    }
+    Ok(n_spin)
+}
+
 /// Evaluates `W_{αm} = Σ_β ρ_{αβ} φ_{Jβ}(m)` via `tenferro-einsum`, returning column-major
 /// `[n_i, n_active]` values.
 fn eval_pair_weight(
@@ -96,6 +110,8 @@ fn eval_pair_weight(
     phi_j_t: &Tensor,
     rho_block: &[f64],
 ) -> Result<Vec<f64>, GridError> {
+    #[cfg(test)]
+    tests::late_failure::injected_failure()?;
     let rho_t = Tensor::from_vec_col_major(vec![n_i, n_j], rho_block.to_vec()).map_err(|e| {
         GridError::Contraction {
             detail: format!("failed to build rho block tensor [{n_i}, {n_j}]: {e}"),
@@ -132,6 +148,8 @@ fn eval_pair_weight(
 ///
 /// # Errors
 ///
+/// * [`GridError::PeerRankFailed`] if another rank fails; the ranks agree on this before each
+///   collective exchange that a failed rank would miss.
 /// * [`GridError::CommMismatch`] / [`GridError::GridMismatch`] if `comm`, `spheres`, `plan`,
 ///   `structure`, `species`, `rho`, or `potential` disagree.
 /// * [`GridError::MissingOrbitalCache`] if `spheres` was built without cached row orbitals.
@@ -146,24 +164,28 @@ pub fn compute_basis_grid_forces<C: Comm>(
     rho: &BlockMatrix<f64>,
     potential: &RealField,
 ) -> Result<Vec<[f64; 3]>, GridError> {
-    validate_force_plan(comm, spheres, plan)?;
-    validate_block_sphere_inputs(structure, species, spheres, rho.graph(), rho.layout(), rho)?;
-    if potential.spec() != spheres.spec() {
-        return Err(GridError::GridMismatch {
-            detail: "effective potential GridSpec does not match AtomSpheres GridSpec".to_string(),
-        });
-    }
-    if potential.n_spin() != rho.n_spin() {
-        return Err(GridError::GridMismatch {
-            detail: format!(
-                "effective potential n_spin ({}) != density matrix n_spin ({})",
-                potential.n_spin(),
-                rho.n_spin()
-            ),
-        });
-    }
-
-    let n_spin = rho.n_spin();
+    let valid = (|| {
+        validate_force_plan(comm, spheres, plan)?;
+        validate_block_sphere_inputs(structure, species, spheres, rho.graph(), rho.layout(), rho)?;
+        if potential.spec() != spheres.spec() {
+            return Err(GridError::GridMismatch {
+                detail: "effective potential GridSpec does not match AtomSpheres GridSpec"
+                    .to_string(),
+            });
+        }
+        if potential.n_spin() != rho.n_spin() {
+            return Err(GridError::GridMismatch {
+                detail: format!(
+                    "effective potential n_spin ({}) != density matrix n_spin ({})",
+                    potential.n_spin(),
+                    rho.n_spin()
+                ),
+            });
+        }
+        plan.validate_field_and_comm(comm, potential, Spin::new(0))?;
+        Ok(rho.n_spin())
+    })();
+    let n_spin = agree_on_inputs(comm, valid)?;
     let n_total_pts = spheres.n_points();
     let mut sphere_potential = vec![0.0f64; n_spin * n_total_pts];
     for s in 0..n_spin {
@@ -171,135 +193,81 @@ pub fn compute_basis_grid_forces<C: Comm>(
         plan.gather_into(comm, potential, Spin::new(s), dst)?;
     }
 
-    let dv = spheres.spec().voxel_volume();
-    let g_s = if n_spin == 1 { 2.0 } else { 1.0 };
-    let precision = spheres.precision();
-    let mut engine = CpuEngine::serial();
-    let mut forces = vec![[0.0; 3]; structure.n_atoms()];
+    // The contractions below can fail on one rank: the ranks agree again before the reduction.
+    let local = (|| -> Result<Vec<[f64; 3]>, GridError> {
+        let dv = spheres.spec().voxel_volume();
+        let g_s = if n_spin == 1 { 2.0 } else { 1.0 };
+        let precision = spheres.precision();
+        let mut engine = CpuEngine::serial();
+        let mut forces = vec![[0.0; 3]; structure.n_atoms()];
 
-    let mut grad_i: Vec<[f64; 3]> = Vec::new();
-    let mut active_pts: Vec<usize> = Vec::new();
-    let mut phi_j_buf: Vec<f64> = Vec::new();
-    let mut local_pair_idx = 0usize;
+        let mut grad_i: Vec<[f64; 3]> = Vec::new();
+        let mut active_pts: Vec<usize> = Vec::new();
+        let mut phi_j_buf: Vec<f64> = Vec::new();
+        let mut local_pair_idx = 0usize;
 
-    for (li, &atom_i) in spheres.local_atoms().iter().enumerate() {
-        let atom_range = spheres.atom_range(li);
-        let atom_start = atom_range.start;
-        let n_pts_i = atom_range.len();
-        let row_disps = spheres.atom_point_disps(li);
-        let row_orbs = spheres
-            .atom_orbital_values(li)
-            .ok_or(GridError::MissingOrbitalCache)?;
-        let n_i = spheres.atom_n_orbitals(li);
-        let sp_i = &species[structure.species(atom_i).index()];
+        for (li, &atom_i) in spheres.local_atoms().iter().enumerate() {
+            let atom_range = spheres.atom_range(li);
+            let atom_start = atom_range.start;
+            let n_pts_i = atom_range.len();
+            let row_disps = spheres.atom_point_disps(li);
+            let row_orbs = spheres
+                .atom_orbital_values(li)
+                .ok_or(GridError::MissingOrbitalCache)?;
+            let n_i = spheres.atom_n_orbitals(li);
+            let sp_i = &species[structure.species(atom_i).index()];
 
-        grad_i.clear();
-        if n_pts_i > 0 && n_i > 0 {
-            grad_i.resize(n_pts_i * n_i, [0.0; 3]);
-            eval_species_orbitals_gradient_batch(sp_i, row_disps, &mut grad_i);
-        }
-
-        let self_tensor = if n_pts_i > 0 && n_i > 0 {
-            Some(
-                Tensor::from_vec_col_major(vec![n_i, n_pts_i], row_orbs.to_vec()).map_err(|e| {
-                    GridError::Contraction {
-                        detail: format!(
-                            "failed to build self-pair row tensor [{n_i}, {n_pts_i}]: {e}"
-                        ),
-                    }
-                })?,
-            )
-        } else {
-            None
-        };
-
-        let mut force = [0.0f64; 3];
-        for pair in rho.graph().row_pairs(atom_i) {
-            debug_assert_eq!(rho.local_pairs()[local_pair_idx], pair);
-            let col_atom = rho.graph().pair_col(pair);
-            let cell = rho.graph().pair_cell(pair);
-            let col_sp = &species[structure.species(col_atom).index()];
-            let n_j = col_sp.num_basis_functions();
-
-            if n_pts_i == 0 || n_i == 0 || n_j == 0 {
-                local_pair_idx += 1;
-                continue;
+            grad_i.clear();
+            if n_pts_i > 0 && n_i > 0 {
+                grad_i.resize(n_pts_i * n_i, [0.0; 3]);
+                eval_species_orbitals_gradient_batch(sp_i, row_disps, &mut grad_i);
             }
 
-            if col_atom == atom_i && cell == Cell::new([0, 0, 0]) {
-                let phi_j_t = self_tensor
-                    .as_ref()
-                    .expect("n_pts_i > 0 and n_i > 0 guarantees self_tensor is Some");
-                for s in 0..n_spin {
-                    let rho_blk = rho.local_block(Spin::new(s), local_pair_idx);
-                    let w = eval_pair_weight(&mut engine, n_i, n_j, phi_j_t, rho_blk)?;
-                    let pot_s = &sphere_potential
-                        [s * n_total_pts + atom_start..s * n_total_pts + atom_start + n_pts_i];
-                    let mut contrib = [0.0f64; 3];
-                    for (pt, &v) in pot_s.iter().enumerate() {
-                        if v == 0.0 {
-                            continue;
-                        }
-                        let base = pt * n_i;
-                        for a in 0..n_i {
-                            let wv = w[base + a];
-                            let g = grad_i[base + a];
-                            contrib[0] += v * wv * g[0];
-                            contrib[1] += v * wv * g[1];
-                            contrib[2] += v * wv * g[2];
-                        }
-                    }
-                    force[0] += contrib[0];
-                    force[1] += contrib[1];
-                    force[2] += contrib[2];
-                }
+            let self_tensor = if n_pts_i > 0 && n_i > 0 {
+                Some(
+                    Tensor::from_vec_col_major(vec![n_i, n_pts_i], row_orbs.to_vec()).map_err(
+                        |e| GridError::Contraction {
+                            detail: format!(
+                                "failed to build self-pair row tensor [{n_i}, {n_pts_i}]: {e}"
+                            ),
+                        },
+                    )?,
+                )
             } else {
-                let tau_ij = structure.displacement(atom_i, col_atom, cell);
-                let rc_j = col_sp.cutoff_radius();
-                let rc_j2 = rc_j * rc_j;
+                None
+            };
 
-                active_pts.clear();
-                phi_j_buf.clear();
-                for (pt, &d_i) in row_disps.iter().enumerate() {
-                    let d_j = [d_i[0] - tau_ij[0], d_i[1] - tau_ij[1], d_i[2] - tau_ij[2]];
-                    let dist2 = d_j[0] * d_j[0] + d_j[1] * d_j[1] + d_j[2] * d_j[2];
-                    if dist2 < rc_j2 {
-                        active_pts.push(pt);
-                        let start = phi_j_buf.len();
-                        phi_j_buf.resize(start + n_j, 0.0);
-                        eval_species_orbitals_at(
-                            col_sp,
-                            d_j,
-                            precision,
-                            &mut phi_j_buf[start..start + n_j],
-                        );
-                    }
+            let mut force = [0.0f64; 3];
+            for pair in rho.graph().row_pairs(atom_i) {
+                debug_assert_eq!(rho.local_pairs()[local_pair_idx], pair);
+                let col_atom = rho.graph().pair_col(pair);
+                let cell = rho.graph().pair_cell(pair);
+                let col_sp = &species[structure.species(col_atom).index()];
+                let n_j = col_sp.num_basis_functions();
+
+                if n_pts_i == 0 || n_i == 0 || n_j == 0 {
+                    local_pair_idx += 1;
+                    continue;
                 }
-                let n_active = active_pts.len();
-                if n_active > 0 {
-                    let phi_j_t =
-                        Tensor::from_vec_col_major(vec![n_j, n_active], phi_j_buf.clone())
-                            .map_err(|e| GridError::Contraction {
-                                detail: format!(
-                                    "failed to build active phi_j tensor [{n_j}, {n_active}]: {e}"
-                                ),
-                            })?;
+
+                if col_atom == atom_i && cell == Cell::new([0, 0, 0]) {
+                    let phi_j_t = self_tensor
+                        .as_ref()
+                        .expect("n_pts_i > 0 and n_i > 0 guarantees self_tensor is Some");
                     for s in 0..n_spin {
                         let rho_blk = rho.local_block(Spin::new(s), local_pair_idx);
-                        let w = eval_pair_weight(&mut engine, n_i, n_j, &phi_j_t, rho_blk)?;
+                        let w = eval_pair_weight(&mut engine, n_i, n_j, phi_j_t, rho_blk)?;
                         let pot_s = &sphere_potential
                             [s * n_total_pts + atom_start..s * n_total_pts + atom_start + n_pts_i];
                         let mut contrib = [0.0f64; 3];
-                        for (m, &pt) in active_pts.iter().enumerate() {
-                            let v = pot_s[pt];
+                        for (pt, &v) in pot_s.iter().enumerate() {
                             if v == 0.0 {
                                 continue;
                             }
-                            let base_w = m * n_i;
-                            let base_g = pt * n_i;
+                            let base = pt * n_i;
                             for a in 0..n_i {
-                                let wv = w[base_w + a];
-                                let g = grad_i[base_g + a];
+                                let wv = w[base + a];
+                                let g = grad_i[base + a];
                                 contrib[0] += v * wv * g[0];
                                 contrib[1] += v * wv * g[1];
                                 contrib[2] += v * wv * g[2];
@@ -309,16 +277,76 @@ pub fn compute_basis_grid_forces<C: Comm>(
                         force[1] += contrib[1];
                         force[2] += contrib[2];
                     }
+                } else {
+                    let tau_ij = structure.displacement(atom_i, col_atom, cell);
+                    let rc_j = col_sp.cutoff_radius();
+                    let rc_j2 = rc_j * rc_j;
+
+                    active_pts.clear();
+                    phi_j_buf.clear();
+                    for (pt, &d_i) in row_disps.iter().enumerate() {
+                        let d_j = [d_i[0] - tau_ij[0], d_i[1] - tau_ij[1], d_i[2] - tau_ij[2]];
+                        let dist2 = d_j[0] * d_j[0] + d_j[1] * d_j[1] + d_j[2] * d_j[2];
+                        if dist2 < rc_j2 {
+                            active_pts.push(pt);
+                            let start = phi_j_buf.len();
+                            phi_j_buf.resize(start + n_j, 0.0);
+                            eval_species_orbitals_at(
+                                col_sp,
+                                d_j,
+                                precision,
+                                &mut phi_j_buf[start..start + n_j],
+                            );
+                        }
+                    }
+                    let n_active = active_pts.len();
+                    if n_active > 0 {
+                        let phi_j_t = Tensor::from_vec_col_major(
+                            vec![n_j, n_active],
+                            phi_j_buf.clone(),
+                        )
+                        .map_err(|e| GridError::Contraction {
+                            detail: format!(
+                                "failed to build active phi_j tensor [{n_j}, {n_active}]: {e}"
+                            ),
+                        })?;
+                        for s in 0..n_spin {
+                            let rho_blk = rho.local_block(Spin::new(s), local_pair_idx);
+                            let w = eval_pair_weight(&mut engine, n_i, n_j, &phi_j_t, rho_blk)?;
+                            let pot_s = &sphere_potential[s * n_total_pts + atom_start
+                                ..s * n_total_pts + atom_start + n_pts_i];
+                            let mut contrib = [0.0f64; 3];
+                            for (m, &pt) in active_pts.iter().enumerate() {
+                                let v = pot_s[pt];
+                                if v == 0.0 {
+                                    continue;
+                                }
+                                let base_w = m * n_i;
+                                let base_g = pt * n_i;
+                                for a in 0..n_i {
+                                    let wv = w[base_w + a];
+                                    let g = grad_i[base_g + a];
+                                    contrib[0] += v * wv * g[0];
+                                    contrib[1] += v * wv * g[1];
+                                    contrib[2] += v * wv * g[2];
+                                }
+                            }
+                            force[0] += contrib[0];
+                            force[1] += contrib[1];
+                            force[2] += contrib[2];
+                        }
+                    }
                 }
+
+                local_pair_idx += 1;
             }
-
-            local_pair_idx += 1;
+            let scale = 2.0 * g_s * dv;
+            forces[atom_i.index()] = [scale * force[0], scale * force[1], scale * force[2]];
         }
-        let scale = 2.0 * g_s * dv;
-        forces[atom_i.index()] = [scale * force[0], scale * force[1], scale * force[2]];
-    }
-    debug_assert_eq!(local_pair_idx, rho.n_local_pairs());
-
+        debug_assert_eq!(local_pair_idx, rho.n_local_pairs());
+        Ok(forces)
+    })();
+    let forces = agree(comm, local)?;
     Ok(allreduce_forces(comm, forces))
 }
 
@@ -334,6 +362,8 @@ pub fn compute_basis_grid_forces<C: Comm>(
 ///
 /// # Errors
 ///
+/// * [`GridError::PeerRankFailed`] if another rank fails; the ranks agree on this before each
+///   collective exchange that a failed rank would miss.
 /// * [`GridError::CommMismatch`] / [`GridError::GridMismatch`] if `comm`, `structure`, `tables`,
 ///   `spheres`, `plan`, or `delta_v_h` disagree.
 /// * [`GridError::InvalidParameter`] if `delta_v_h.n_spin() != 1`.
@@ -346,21 +376,26 @@ pub fn compute_atomic_density_grid_forces<C: Comm>(
     plan: &SpherePlan,
     delta_v_h: &RealField,
 ) -> Result<Vec<[f64; 3]>, GridError> {
-    validate_force_plan(comm, spheres, plan)?;
-    validate_constant_inputs(structure, tables, spheres, plan)?;
-    if delta_v_h.n_spin() != 1 {
-        return Err(GridError::InvalidParameter {
-            detail: format!(
-                "delta_v_h must have n_spin == 1, got {}",
-                delta_v_h.n_spin()
-            ),
-        });
-    }
-    if delta_v_h.spec() != spheres.spec() {
-        return Err(GridError::GridMismatch {
-            detail: "delta_v_h GridSpec does not match AtomSpheres GridSpec".to_string(),
-        });
-    }
+    let valid = (|| {
+        validate_force_plan(comm, spheres, plan)?;
+        validate_constant_inputs(structure, tables, spheres, plan)?;
+        if delta_v_h.n_spin() != 1 {
+            return Err(GridError::InvalidParameter {
+                detail: format!(
+                    "delta_v_h must have n_spin == 1, got {}",
+                    delta_v_h.n_spin()
+                ),
+            });
+        }
+        if delta_v_h.spec() != spheres.spec() {
+            return Err(GridError::GridMismatch {
+                detail: "delta_v_h GridSpec does not match AtomSpheres GridSpec".to_string(),
+            });
+        }
+        plan.validate_field_and_comm(comm, delta_v_h, Spin::new(0))?;
+        Ok(delta_v_h.n_spin())
+    })();
+    agree_on_inputs(comm, valid)?;
     let n_pts = spheres.n_points();
     let mut sphere_v = vec![0.0f64; n_pts];
     plan.gather_into(comm, delta_v_h, Spin::new(0), &mut sphere_v)?;
@@ -400,6 +435,8 @@ pub fn compute_atomic_density_grid_forces<C: Comm>(
 ///
 /// # Errors
 ///
+/// * [`GridError::PeerRankFailed`] if another rank fails; the ranks agree on this before each
+///   collective exchange that a failed rank would miss.
 /// * [`GridError::CommMismatch`] / [`GridError::GridMismatch`] if `comm`, `structure`, `tables`,
 ///   `open_core`, `spheres`, `plan`, or `v_xc` disagree.
 /// * [`GridError::InvalidSpinCount`] if `v_xc.n_spin()` is not `1` or `2`.
@@ -415,32 +452,37 @@ pub fn compute_partial_core_grid_forces<C: Comm>(
     plan: &SpherePlan,
     v_xc: &RealField,
 ) -> Result<Vec<[f64; 3]>, GridError> {
-    validate_force_plan(comm, spheres, plan)?;
-    validate_constant_inputs(structure, tables, spheres, plan)?;
-    let n_spin = v_xc.n_spin();
-    if n_spin != 1 && n_spin != 2 {
-        return Err(GridError::InvalidSpinCount { n_spin });
-    }
-    if open_core.len() != tables.len() {
-        return Err(GridError::InvalidParameter {
-            detail: format!(
-                "open_core length ({}) does not match species tables length ({})",
-                open_core.len(),
-                tables.len()
-            ),
-        });
-    }
-    if n_spin == 1 && open_core.iter().any(|&oc| oc != PccOpenCore::Balanced) {
-        return Err(GridError::InvalidParameter {
+    let valid = (|| {
+        validate_force_plan(comm, spheres, plan)?;
+        validate_constant_inputs(structure, tables, spheres, plan)?;
+        let n_spin = v_xc.n_spin();
+        if n_spin != 1 && n_spin != 2 {
+            return Err(GridError::InvalidSpinCount { n_spin });
+        }
+        if open_core.len() != tables.len() {
+            return Err(GridError::InvalidParameter {
+                detail: format!(
+                    "open_core length ({}) does not match species tables length ({})",
+                    open_core.len(),
+                    tables.len()
+                ),
+            });
+        }
+        if n_spin == 1 && open_core.iter().any(|&oc| oc != PccOpenCore::Balanced) {
+            return Err(GridError::InvalidParameter {
             detail: "scf.pcc.opencore (+1/-1) is only valid for spin-polarized calculations (n_spin = 2)"
                 .to_string(),
         });
-    }
-    if v_xc.spec() != spheres.spec() {
-        return Err(GridError::GridMismatch {
-            detail: "v_xc GridSpec does not match AtomSpheres GridSpec".to_string(),
-        });
-    }
+        }
+        if v_xc.spec() != spheres.spec() {
+            return Err(GridError::GridMismatch {
+                detail: "v_xc GridSpec does not match AtomSpheres GridSpec".to_string(),
+            });
+        }
+        plan.validate_field_and_comm(comm, v_xc, Spin::new(0))?;
+        Ok(n_spin)
+    })();
+    let n_spin = agree_on_inputs(comm, valid)?;
     let n_pts = spheres.n_points();
     let mut sphere_v = vec![0.0f64; n_spin * n_pts];
     for s in 0..n_spin {
@@ -489,6 +531,8 @@ pub fn compute_partial_core_grid_forces<C: Comm>(
 ///
 /// # Errors
 ///
+/// * [`GridError::PeerRankFailed`] if another rank fails; the ranks agree on this before each
+///   collective exchange that a failed rank would miss.
 /// * [`GridError::CommMismatch`] / [`GridError::GridMismatch`] if `comm`, `structure`, `tables`,
 ///   `spheres`, `plan`, or `density` disagree.
 /// * [`GridError::InvalidSpinCount`] if `density.n_spin()` is not `1` or `2`.
@@ -501,17 +545,22 @@ pub fn compute_v_na_grid_forces<C: Comm>(
     plan: &SpherePlan,
     density: &RealField,
 ) -> Result<Vec<[f64; 3]>, GridError> {
-    validate_force_plan(comm, spheres, plan)?;
-    validate_constant_inputs(structure, tables, spheres, plan)?;
-    let n_spin = density.n_spin();
-    if n_spin != 1 && n_spin != 2 {
-        return Err(GridError::InvalidSpinCount { n_spin });
-    }
-    if density.spec() != spheres.spec() {
-        return Err(GridError::GridMismatch {
-            detail: "density GridSpec does not match AtomSpheres GridSpec".to_string(),
-        });
-    }
+    let valid = (|| {
+        validate_force_plan(comm, spheres, plan)?;
+        validate_constant_inputs(structure, tables, spheres, plan)?;
+        let n_spin = density.n_spin();
+        if n_spin != 1 && n_spin != 2 {
+            return Err(GridError::InvalidSpinCount { n_spin });
+        }
+        if density.spec() != spheres.spec() {
+            return Err(GridError::GridMismatch {
+                detail: "density GridSpec does not match AtomSpheres GridSpec".to_string(),
+            });
+        }
+        plan.validate_field_and_comm(comm, density, Spin::new(0))?;
+        Ok(n_spin)
+    })();
+    let n_spin = agree_on_inputs(comm, valid)?;
     let n_pts = spheres.n_points();
     let mut sphere_n = vec![0.0f64; n_pts];
     let mut spin_buf = vec![0.0f64; n_pts];
@@ -571,6 +620,8 @@ fn atom_centered_n_hat_with_derivative(table: &SpeciesGridTables, r: f64) -> (f6
 ///
 /// # Errors
 ///
+/// * [`GridError::PeerRankFailed`] if another rank fails; the ranks agree on this before each
+///   collective exchange that a failed rank would miss.
 /// * [`GridError::CommMismatch`] / [`GridError::GridMismatch`] if `comm`, `structure`, `tables`,
 ///   `spheres`, `plan`, `atomic_density`, or `pcc_density` disagree.
 /// * [`GridError::InvalidParameter`] if `atomic_density.n_spin() != 1`.
@@ -585,35 +636,41 @@ pub fn compute_atomic_xc_grid_term_forces<C: Comm>(
     atomic_density: &RealField,
     pcc_density: &RealField,
 ) -> Result<Vec<[f64; 3]>, GridError> {
-    validate_force_plan(comm, spheres, plan)?;
-    validate_constant_inputs(structure, tables, spheres, plan)?;
-    if atomic_density.n_spin() != 1 {
-        return Err(GridError::InvalidParameter {
-            detail: format!(
-                "atomic_density n^a must have n_spin == 1 (total density), got {}",
-                atomic_density.n_spin()
-            ),
-        });
-    }
-    let pcc_spin = pcc_density.n_spin();
-    if pcc_spin != 1 && pcc_spin != 2 {
-        return Err(GridError::InvalidSpinCount { n_spin: pcc_spin });
-    }
-    if atomic_density.spec() != spheres.spec() || pcc_density.spec() != spheres.spec() {
-        return Err(GridError::GridMismatch {
-            detail: "atomic-density XC correction force fields do not match AtomSpheres GridSpec"
-                .to_string(),
-        });
-    }
-    if atomic_density.partition() != pcc_density.partition()
-        || atomic_density.rank() != pcc_density.rank()
-    {
-        return Err(GridError::GridMismatch {
-            detail: "atomic_density and pcc_density have incompatible grid partitions or ranks"
-                .to_string(),
-        });
-    }
-
+    let valid = (|| {
+        validate_force_plan(comm, spheres, plan)?;
+        validate_constant_inputs(structure, tables, spheres, plan)?;
+        if atomic_density.n_spin() != 1 {
+            return Err(GridError::InvalidParameter {
+                detail: format!(
+                    "atomic_density n^a must have n_spin == 1 (total density), got {}",
+                    atomic_density.n_spin()
+                ),
+            });
+        }
+        let pcc_spin = pcc_density.n_spin();
+        if pcc_spin != 1 && pcc_spin != 2 {
+            return Err(GridError::InvalidSpinCount { n_spin: pcc_spin });
+        }
+        if atomic_density.spec() != spheres.spec() || pcc_density.spec() != spheres.spec() {
+            return Err(GridError::GridMismatch {
+                detail:
+                    "atomic-density XC correction force fields do not match AtomSpheres GridSpec"
+                        .to_string(),
+            });
+        }
+        if atomic_density.partition() != pcc_density.partition()
+            || atomic_density.rank() != pcc_density.rank()
+        {
+            return Err(GridError::GridMismatch {
+                detail: "atomic_density and pcc_density have incompatible grid partitions or ranks"
+                    .to_string(),
+            });
+        }
+        plan.validate_field_and_comm(comm, atomic_density, Spin::new(0))?;
+        plan.validate_field_and_comm(comm, pcc_density, Spin::new(0))?;
+        Ok(pcc_spin)
+    })();
+    let pcc_spin = agree_on_inputs(comm, valid)?;
     let n_pts = spheres.n_points();
     let mut sphere_na = vec![0.0f64; n_pts];
     plan.gather_into(comm, atomic_density, Spin::new(0), &mut sphere_na)?;
@@ -683,6 +740,8 @@ pub fn compute_atomic_xc_grid_term_forces<C: Comm>(
 ///
 /// # Errors
 ///
+/// * [`GridError::PeerRankFailed`] if another rank fails; the ranks agree on this before each
+///   collective exchange that a failed rank would miss.
 /// * [`GridError::Structure`] if an atom's species is out of range or the neighbour graph
 ///   cannot be built from the table cutoffs.
 /// * [`GridError::InvalidParameter`] if `quadrature.n_radial == 0`, `quadrature.n_lebedev` is
@@ -697,44 +756,49 @@ pub fn compute_atomic_xc_quadrature_term_forces<C: Comm>(
     tables: &[SpeciesGridTables],
     quadrature: AtomicXcQuadrature,
 ) -> Result<Vec<[f64; 3]>, GridError> {
-    if quadrature.n_radial == 0 {
-        return Err(GridError::InvalidParameter {
-            detail: "radial Gauss-Legendre order must be >= 1".to_string(),
-        });
-    }
-    if comm.size() != atom_partition.n_ranks() {
-        return Err(GridError::CommMismatch {
-            detail: format!(
-                "comm.size() ({}) != AtomPartition n_ranks ({})",
-                comm.size(),
-                atom_partition.n_ranks()
-            ),
-        });
-    }
-    if structure.n_atoms() != graph.n_atoms() || structure.n_atoms() != atom_partition.n_atoms() {
-        return Err(GridError::GridMismatch {
-            detail: format!(
-                "atom count mismatch: structure={}, graph={}, atom_partition={}",
-                structure.n_atoms(),
-                graph.n_atoms(),
-                atom_partition.n_atoms()
-            ),
-        });
-    }
-    structure.validate_species_count(tables.len())?;
-    let atom_cutoffs: Vec<_> = structure
-        .species_ids()
-        .iter()
-        .map(|species| tables[species.index()].cutoff_radius())
-        .collect();
-    let quadrature_graph = PairGraph::from_atom_cutoffs(structure, &atom_cutoffs)?;
-
-    let gl_rule = tsci_specials::roots_legendre(quadrature.n_radial).map_err(|e| {
-        GridError::InvalidParameter {
-            detail: format!("roots_legendre({}) failed: {e}", quadrature.n_radial),
+    let prepared = (|| {
+        if quadrature.n_radial == 0 {
+            return Err(GridError::InvalidParameter {
+                detail: "radial Gauss-Legendre order must be >= 1".to_string(),
+            });
         }
-    })?;
-    let leb = LebedevRule::new(quadrature.n_lebedev)?;
+        if comm.size() != atom_partition.n_ranks() {
+            return Err(GridError::CommMismatch {
+                detail: format!(
+                    "comm.size() ({}) != AtomPartition n_ranks ({})",
+                    comm.size(),
+                    atom_partition.n_ranks()
+                ),
+            });
+        }
+        if structure.n_atoms() != graph.n_atoms() || structure.n_atoms() != atom_partition.n_atoms()
+        {
+            return Err(GridError::GridMismatch {
+                detail: format!(
+                    "atom count mismatch: structure={}, graph={}, atom_partition={}",
+                    structure.n_atoms(),
+                    graph.n_atoms(),
+                    atom_partition.n_atoms()
+                ),
+            });
+        }
+        structure.validate_species_count(tables.len())?;
+        let atom_cutoffs: Vec<_> = structure
+            .species_ids()
+            .iter()
+            .map(|species| tables[species.index()].cutoff_radius())
+            .collect();
+        let quadrature_graph = PairGraph::from_atom_cutoffs(structure, &atom_cutoffs)?;
+
+        let gl_rule = tsci_specials::roots_legendre(quadrature.n_radial).map_err(|e| {
+            GridError::InvalidParameter {
+                detail: format!("roots_legendre({}) failed: {e}", quadrature.n_radial),
+            }
+        })?;
+        let leb = LebedevRule::new(quadrature.n_lebedev)?;
+        Ok((quadrature_graph, gl_rule, leb))
+    })();
+    let (quadrature_graph, gl_rule, leb) = agree(comm, prepared)?;
     let leb_pts = leb.points();
     let leb_wts = leb.weights();
 

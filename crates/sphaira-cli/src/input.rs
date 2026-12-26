@@ -105,6 +105,8 @@ pub struct Input {
     pub energy_cutoff_ry: f64,
     /// `scf.Ngrid`.
     pub ngrid: Option<[usize; 3]>,
+    /// `scf.fixed.grid`: grid origin in bohr; `None` for the default origin.
+    pub grid_origin: Option<[f64; 3]>,
     /// `scf.maxIter`.
     pub max_iterations: usize,
     /// `scf.criterion` (Hartree).
@@ -133,6 +135,7 @@ const SCALARS: &[&str] = &[
     "scf.electronictemperature",
     "scf.energycutoff",
     "scf.ngrid",
+    "scf.fixed.grid",
     "scf.maxiter",
     "scf.eigenvaluesolver",
     "scf.kgrid",
@@ -603,6 +606,10 @@ impl Input {
         }
 
         let ngrid = raw.triple::<usize>("scf.ngrid")?.filter(|&n| n != [0; 3]);
+        let grid_origin = raw.triple::<f64>("scf.fixed.grid")?;
+        if grid_origin.is_some_and(|o| o.iter().any(|x| !x.is_finite())) {
+            return Err(value_error("scf.fixed.grid", "expected finite numbers"));
+        }
         Ok(Self {
             name: raw.word("system.name")?.map(str::to_string),
             data_path: raw.word("data.path")?.map(str::to_string),
@@ -618,6 +625,7 @@ impl Input {
             temperature: raw.parsed("scf.electronictemperature", 300.0)?,
             energy_cutoff_ry: raw.parsed("scf.energycutoff", 220.0)?,
             ngrid,
+            grid_origin,
             max_iterations: raw.parsed("scf.maxiter", 40)?,
             criterion: raw.parsed("scf.criterion", 1e-6)?,
             charge: raw.parsed("scf.system.charge", 0.0)?,

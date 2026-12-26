@@ -38,7 +38,7 @@ use super::{
     PoissonConfig, PoissonSolver, apply_kernel_full, apply_kernel_half, check_complex_finite,
     check_real_finite,
 };
-use crate::error::GridError;
+use crate::error::{GridError, agree};
 use crate::field::{RealField, RecipField, SpectrumKind, check_comm, validate_spin_count};
 use crate::partition::GridPartition;
 use crate::spec::GridSpec;
@@ -141,17 +141,6 @@ impl fmt::Debug for MpiPoissonSolver {
             .field("spectrum", &self.spectrum)
             .finish_non_exhaustive()
     }
-}
-
-/// Fails on every rank if `local` failed on any rank, so that no rank enters a collective alone.
-fn agree(comm: &MpiComm, local: Result<(), GridError>) -> Result<(), GridError> {
-    let mut failed = [0u64];
-    comm.allreduce_ordered(&[u64::from(local.is_err())], &mut failed);
-    local?;
-    if failed[0] != 0 {
-        return Err(GridError::PeerRankFailed);
-    }
-    Ok(())
 }
 
 /// Checks collectively that every rank passed the same `n_spin` before local preflight or

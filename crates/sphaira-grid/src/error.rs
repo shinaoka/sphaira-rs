@@ -2,7 +2,7 @@
 
 use sphaira_atomdata::AtomDataError;
 use sphaira_blocks::BlocksError;
-use sphaira_comm::{AtomId, Spin};
+use sphaira_comm::{AtomId, Comm, Spin};
 use sphaira_structure::StructureError;
 use thiserror::Error;
 
@@ -149,8 +149,7 @@ pub enum GridError {
     #[error("local C2C FFT error: {0}")]
     LocalC2cFft(#[from] pencil_fft::LocalC2cNdError),
     /// A collective operation was abandoned because it failed on another rank.
-    #[cfg(feature = "mpi")]
-    #[error("the operation failed on another MPI rank; see that rank's error")]
+    #[error("the operation failed on another rank; see that rank's error")]
     PeerRankFailed,
     /// pencil-rs could not build the MPI process topology.
     #[cfg(feature = "mpi")]
@@ -175,4 +174,15 @@ pub enum GridError {
     /// Underlying error from `sphaira-blocks`.
     #[error("blocks error: {0}")]
     Blocks(#[from] BlocksError),
+}
+
+/// Fails on every rank if `local` failed on any rank, so that no rank enters a collective alone.
+/// Collective.
+pub(crate) fn agree<T, C: Comm>(comm: &C, local: Result<T, GridError>) -> Result<T, GridError> {
+    let mut failed = [0u64];
+    comm.allreduce_ordered(&[u64::from(local.is_err())], &mut failed);
+    match local {
+        Ok(_) if failed[0] != 0 => Err(GridError::PeerRankFailed),
+        other => other,
+    }
 }

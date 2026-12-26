@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use sphaira_atomdata::{AtomicElectrostatics, SpeciesData};
 use sphaira_blocks::{BlockMatrix, col_major_index};
-use sphaira_comm::{Comm, SelfComm, SimComm, SpeciesId, Spin};
+use sphaira_comm::{AtomId, Comm, SelfComm, SimComm, SpeciesId, Spin};
 use sphaira_structure::{AtomPartition, FrozenSettings, OrbitalLayout, PairGraph, Structure};
 
 use super::*;
@@ -28,6 +28,8 @@ use crate::xc::{
 use sphaira_twocenter::{
     compute_pair_energy, compute_pair_energy_forces, compute_screening_factors,
 };
+
+pub(super) mod late_failure;
 
 fn dft_data_dir() -> std::path::PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/DFT_DATA19")
@@ -426,25 +428,29 @@ fn assert_fixed_rho_case(
     atom_part: &Arc<AtomPartition>,
 ) {
     let analytic = analytic_forces_fixed_rho(case, spec, gpart, atom_part);
-    let k = 0usize;
     let h = 1.0e-4;
     let mut residuals = Vec::new();
-    for axis in 0..3 {
-        let mut pp = case.positions.clone();
-        let mut pm = case.positions.clone();
-        pp[k][axis] += h;
-        pm[k][axis] -= h;
-        let ep = grid_energy_fixed_rho(case, spec, gpart, atom_part, pp);
-        let em = grid_energy_fixed_rho(case, spec, gpart, atom_part, pm);
-        let fd = -(ep - em) / (2.0 * h);
-        let diff = (analytic[k][axis] - fd).abs();
-        eprintln!(
-            "{name}: atom {k} axis {axis}: analytic={:+.12e} fd={fd:+.12e} diff={diff:.3e}",
-            analytic[k][axis]
-        );
-        residuals.push(diff);
+    for k in 0..2 {
+        for axis in 0..3 {
+            let mut pp = case.positions.clone();
+            let mut pm = case.positions.clone();
+            pp[k][axis] += h;
+            pm[k][axis] -= h;
+            let ep = grid_energy_fixed_rho(case, spec, gpart, atom_part, pp);
+            let em = grid_energy_fixed_rho(case, spec, gpart, atom_part, pm);
+            let fd = -(ep - em) / (2.0 * h);
+            let diff = (analytic[k][axis] - fd).abs();
+            eprintln!(
+                "{name}: atom {k} axis {axis}: analytic={:+.12e} fd={fd:+.12e} diff={diff:.3e}",
+                analytic[k][axis]
+            );
+            residuals.push(diff);
+        }
     }
     let max_res = max_finite_residual(residuals);
+    // The LDA and LSDA-CA cases use the Perdew-Zunger (PZ81) correlation, which jumps at r_s = 1
+    // by 3.2e-5 Ha per electron: a grid point crossing that density within ±h would add J / 2h to
+    // this residual. None does here.
     assert!(
         max_res < 1e-6,
         "{name}: fixed-rho grid force finite-difference residual {max_res:.3e} Ha/bohr"
@@ -678,26 +684,28 @@ fn basis_force_matches_finite_difference_of_fixed_potential_energy() {
     .unwrap();
     let h = 1.0e-4;
     let mut residuals = Vec::new();
-    for axis in 0..3 {
-        let mut pp = ch_positions();
-        let mut pm = ch_positions();
-        pp[0][axis] += h;
-        pm[0][axis] -= h;
-        let sp = displaced_structure(pp);
-        let sm = displaced_structure(pm);
-        let ep = density_energy_term1(
-            &sp, &species, &spec, &gpart, &atom_part, &rho, &potential, 1,
-        );
-        let em = density_energy_term1(
-            &sm, &species, &spec, &gpart, &atom_part, &rho, &potential, 1,
-        );
-        let fd = -(ep - em) / (2.0 * h);
-        eprintln!(
-            "basis axis {axis}: analytic={:+.12e} fd={fd:+.12e} diff={:.3e}",
-            force[0][axis],
-            (force[0][axis] - fd).abs()
-        );
-        residuals.push((force[0][axis] - fd).abs());
+    for k in 0..2 {
+        for axis in 0..3 {
+            let mut pp = ch_positions();
+            let mut pm = ch_positions();
+            pp[k][axis] += h;
+            pm[k][axis] -= h;
+            let sp = displaced_structure(pp);
+            let sm = displaced_structure(pm);
+            let ep = density_energy_term1(
+                &sp, &species, &spec, &gpart, &atom_part, &rho, &potential, 1,
+            );
+            let em = density_energy_term1(
+                &sm, &species, &spec, &gpart, &atom_part, &rho, &potential, 1,
+            );
+            let fd = -(ep - em) / (2.0 * h);
+            eprintln!(
+                "basis atom {k} axis {axis}: analytic={:+.12e} fd={fd:+.12e} diff={:.3e}",
+                force[k][axis],
+                (force[k][axis] - fd).abs()
+            );
+            residuals.push((force[k][axis] - fd).abs());
+        }
     }
     let max_res = max_finite_residual(residuals);
     assert!(
@@ -746,13 +754,15 @@ fn atomic_density_force_matches_finite_difference() {
     };
     let h = 1.0e-4;
     let mut residuals = Vec::new();
-    for axis in 0..3 {
-        let mut pp = ch_positions();
-        let mut pm = ch_positions();
-        pp[0][axis] += h;
-        pm[0][axis] -= h;
-        let fd = (energy(pp) - energy(pm)) / (2.0 * h);
-        residuals.push((force[0][axis] - fd).abs());
+    for k in 0..2 {
+        for axis in 0..3 {
+            let mut pp = ch_positions();
+            let mut pm = ch_positions();
+            pp[k][axis] += h;
+            pm[k][axis] -= h;
+            let fd = (energy(pp) - energy(pm)) / (2.0 * h);
+            residuals.push((force[k][axis] - fd).abs());
+        }
     }
     let max_res = max_finite_residual(residuals);
     assert!(
@@ -813,13 +823,15 @@ fn partial_core_force_matches_finite_difference_for_balanced_and_open_core() {
         };
         let h = 1.0e-4;
         let mut residuals = Vec::new();
-        for axis in 0..3 {
-            let mut pp = ch_positions();
-            let mut pm = ch_positions();
-            pp[0][axis] += h;
-            pm[0][axis] -= h;
-            let fd = -(energy(pp) - energy(pm)) / (2.0 * h);
-            residuals.push((force[0][axis] - fd).abs());
+        for k in 0..2 {
+            for axis in 0..3 {
+                let mut pp = ch_positions();
+                let mut pm = ch_positions();
+                pp[k][axis] += h;
+                pm[k][axis] -= h;
+                let fd = -(energy(pp) - energy(pm)) / (2.0 * h);
+                residuals.push((force[k][axis] - fd).abs());
+            }
         }
         let max_res = max_finite_residual(residuals);
         assert!(
@@ -866,13 +878,15 @@ fn v_na_force_matches_finite_difference() {
     };
     let h = 1.0e-4;
     let mut residuals = Vec::new();
-    for axis in 0..3 {
-        let mut pp = ch_positions();
-        let mut pm = ch_positions();
-        pp[0][axis] += h;
-        pm[0][axis] -= h;
-        let fd = -(energy(pp) - energy(pm)) / (2.0 * h);
-        residuals.push((force[0][axis] - fd).abs());
+    for k in 0..2 {
+        for axis in 0..3 {
+            let mut pp = ch_positions();
+            let mut pm = ch_positions();
+            pp[k][axis] += h;
+            pm[k][axis] -= h;
+            let fd = -(energy(pp) - energy(pm)) / (2.0 * h);
+            residuals.push((force[k][axis] - fd).abs());
+        }
     }
     let max_res = max_finite_residual(residuals);
     assert!(
@@ -1210,19 +1224,24 @@ fn pair_energy_force_combines_with_grid_forces_matches_finite_differences() {
 
     let h = 1.0e-4;
     let mut residuals = Vec::new();
-    for axis in 0..3 {
-        let mut pp = case.positions.clone();
-        let mut pm = case.positions.clone();
-        pp[0][axis] += h;
-        pm[0][axis] -= h;
-        let fd = -(energy(pp) - energy(pm)) / (2.0 * h);
-        let diff = (combined[0][axis] - fd).abs();
-        residuals.push(diff);
-        assert!(
-            diff < 1e-6,
-            "combined pair+grid atom 0 axis {axis}: analytic={:+.12e} fd={fd:+.12e} diff={diff:.3e}",
-            combined[0][axis]
-        );
+    for k in 0..2 {
+        for axis in 0..3 {
+            let mut pp = case.positions.clone();
+            let mut pm = case.positions.clone();
+            pp[k][axis] += h;
+            pm[k][axis] -= h;
+            let fd = -(energy(pp) - energy(pm)) / (2.0 * h);
+            let diff = (combined[k][axis] - fd).abs();
+            residuals.push(diff);
+            // Any energy with the PZ81 correlation jumps at r_s = 1 by 3.2e-5 Ha per electron: a grid
+            // or quadrature point crossing that density within ±h would add J / 2h to this residual.
+            // None does here.
+            assert!(
+                diff < 1e-6,
+                "combined pair+grid atom {k} axis {axis}: analytic={:+.12e} fd={fd:+.12e} diff={diff:.3e}",
+                combined[k][axis]
+            );
+        }
     }
     let max_res = max_finite_residual(residuals);
     eprintln!("combined pair+grid force finite-difference max residual {max_res:.3e} Ha/bohr");
@@ -1243,11 +1262,6 @@ fn atomic_xc_correction_forces_match_finite_differences_with_partial_core() {
     let spec =
         Arc::new(GridSpec::from_divisions(&structure, [10, 10, 10], Some([0.0; 3])).unwrap());
     let gpart = Arc::new(GridPartition::new(spec.divisions(), 1).unwrap());
-    // 64 radial x 194 Lebedev avoids a quadrature point crossing the PZ81 correlation
-    // branch at r_s = 1 (n ~ 0.2387 bohr^-3) inside the ±1e-4 displacement; the book's
-    // §4.2 coefficients jump by 3.2066e-5 Ha there. The hard r_c cut is not the cause:
-    // the largest density at r_c is the C partial core at 8.8e-10 bohr^-3 (n^a ~ -6e-15
-    // for C and -5e-12 for H), so it does not limit agreement at the 1e-6 level here.
     let quad = AtomicXcQuadrature {
         n_radial: 64,
         n_lebedev: 194,
@@ -1358,6 +1372,11 @@ fn atomic_xc_correction_forces_match_finite_differences_with_partial_core() {
     eprintln!(
         "atomic XC correction FD max residuals: grid={grid_res:.3e} quadrature={atomic_res:.3e} sum={sum_res:.3e} Ha/bohr"
     );
+    // Any energy with the PZ81 correlation jumps at r_s = 1 by 3.2e-5 Ha per electron: a grid
+    // or quadrature point crossing that density within ±h would add J / 2h to this residual.
+    // The 64 x 194 quadrature is chosen so that none does here (n ~ 0.2387 bohr^-3 at r_s = 1, book
+    // §4.2). The hard r_c cut does not limit the agreement: the largest density at r_c is the C
+    // partial core at 8.8e-10 bohr^-3 (n^a ~ -6e-15 for C and -5e-12 for H).
     assert!(
         grid_res < 1e-6,
         "grid correction force finite-difference residual {grid_res:.3e} Ha/bohr"
@@ -1389,9 +1408,8 @@ fn atomic_xc_correction_forces_are_rank_independent_and_repeatable_with_simcomm(
         n_radial: 32,
         n_lebedev: 110,
     };
-    let open_core = [PccOpenCore::Balanced; 2];
 
-    let run_at = |p_ranks: usize| {
+    let run_at = |p_ranks: usize, n_spin: usize, open_core: [PccOpenCore; 2]| {
         let structure_c = structure.clone();
         let layout_c = Arc::clone(&layout);
         let graph_c = Arc::clone(&graph);
@@ -1421,7 +1439,7 @@ fn atomic_xc_correction_forces_are_rank_independent_and_repeatable_with_simcomm(
                 &open_core_c,
                 &spheres,
                 &plan,
-                1,
+                n_spin,
                 false,
             )
             .unwrap();
@@ -1448,33 +1466,39 @@ fn atomic_xc_correction_forces_are_rank_independent_and_repeatable_with_simcomm(
         })
     };
 
-    let reference = run_at(1);
-    for p_ranks in [1usize, 2, 3, 5] {
-        let first = run_at(p_ranks);
-        let second = run_at(p_ranks);
-        for rank in 0..p_ranks {
-            for term in 0..2 {
-                for atom in 0..structure.n_atoms() {
-                    for axis in 0..3 {
-                        let a = first[rank].0[atom][axis];
-                        let b = first[rank].1[atom][axis];
-                        let a2 = second[rank].0[atom][axis];
-                        let b2 = second[rank].1[atom][axis];
-                        let (got, got2, exp) = if term == 0 {
-                            (a, a2, reference[0].0[atom][axis])
-                        } else {
-                            (b, b2, reference[0].1[atom][axis])
-                        };
-                        assert_eq!(
-                            got.to_bits(),
-                            got2.to_bits(),
-                            "P={p_ranks} term={term} rank={rank} atom={atom} axis={axis} not bitwise repeatable"
-                        );
-                        assert!(
-                            (got - exp).abs() < 1e-13,
-                            "P={p_ranks} term={term} rank={rank} atom={atom} axis={axis} differs from P=1 by {:.3e}",
-                            (got - exp).abs()
-                        );
+    for (n_spin, open_core) in [
+        (1, [PccOpenCore::Balanced; 2]),
+        (2, [PccOpenCore::Balanced; 2]),
+        (2, [PccOpenCore::Up, PccOpenCore::Balanced]),
+    ] {
+        let reference = run_at(1, n_spin, open_core);
+        for p_ranks in [1usize, 2, 3, 5] {
+            let first = run_at(p_ranks, n_spin, open_core);
+            let second = run_at(p_ranks, n_spin, open_core);
+            for rank in 0..p_ranks {
+                for term in 0..2 {
+                    for atom in 0..structure.n_atoms() {
+                        for axis in 0..3 {
+                            let a = first[rank].0[atom][axis];
+                            let b = first[rank].1[atom][axis];
+                            let a2 = second[rank].0[atom][axis];
+                            let b2 = second[rank].1[atom][axis];
+                            let (got, got2, exp) = if term == 0 {
+                                (a, a2, reference[0].0[atom][axis])
+                            } else {
+                                (b, b2, reference[0].1[atom][axis])
+                            };
+                            assert_eq!(
+                                got.to_bits(),
+                                got2.to_bits(),
+                                "n_spin={n_spin} {open_core:?} P={p_ranks} term={term} rank={rank} atom={atom} axis={axis} not bitwise repeatable"
+                            );
+                            assert!(
+                                (got - exp).abs() < 1e-13,
+                                "n_spin={n_spin} {open_core:?} P={p_ranks} term={term} rank={rank} atom={atom} axis={axis} differs from P=1 by {:.3e}",
+                                (got - exp).abs()
+                            );
+                        }
                     }
                 }
             }
@@ -1744,16 +1768,22 @@ fn combined_grid_and_twocenter_forces_match_finite_difference() {
     };
     let h = 1.0e-5;
     let mut residuals = Vec::new();
-    for axis in 0..3 {
-        let mut pp = case.positions.clone();
-        let mut pm = case.positions.clone();
-        pp[0][axis] += h;
-        pm[0][axis] -= h;
-        let fd = -(total_energy(pp) - total_energy(pm)) / (2.0 * h);
-        residuals.push((combined[0][axis] - fd).abs());
+    for k in 0..2 {
+        for axis in 0..3 {
+            let mut pp = case.positions.clone();
+            let mut pm = case.positions.clone();
+            pp[k][axis] += h;
+            pm[k][axis] -= h;
+            let fd = -(total_energy(pp) - total_energy(pm)) / (2.0 * h);
+            residuals.push((combined[k][axis] - fd).abs());
+        }
     }
     let max_res = max_finite_residual(residuals);
     eprintln!("combined grid + twocenter force max residual {max_res:.3e} Ha/bohr");
+    // Any energy with the PZ81 correlation jumps at r_s = 1 by 3.2e-5 Ha per electron: a grid
+    // or quadrature point crossing that density within ±h would add J / 2h to this residual.
+    // None does here.
+    // The 1e-7 tolerance holds only because of this.
     assert!(
         max_res < 1e-7,
         "combined grid + twocenter force residual {max_res:.3e} Ha/bohr"

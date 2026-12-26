@@ -532,3 +532,25 @@ fn number_of_states_and_path_selection_follow_the_chapter() {
         Err(ScfError::Input { .. })
     ));
 }
+
+/// Entropy in units of `k_B` (`energy-force.md`, "Electronic temperature and forces"): `ln 2` per
+/// half-filled spin orbital, `0` in a gap.
+#[test]
+fn entropy_of_half_filled_and_gapped_levels() {
+    let occupations = |levels: Vec<f64>, n_electrons: f64| {
+        chemical_potential(
+            &[vec![levels]],
+            &[1],
+            &OccupationParams {
+                n_electrons,
+                temperature: 300.0,
+                interval: [-30.0, 30.0],
+            },
+        )
+        .unwrap()
+    };
+    let half = occupations(vec![0.1], 1.0).entropy;
+    assert!((half - 2.0 * 2.0f64.ln()).abs() < 1e-12, "{half}");
+    let gapped = occupations(vec![-0.5, 0.5], 2.0).entropy;
+    assert!((0.0..1e-20).contains(&gapped), "{gapped:e}");
+}

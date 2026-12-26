@@ -340,7 +340,7 @@ impl SpherePlan {
         Ok(field)
     }
 
-    fn validate_field_and_comm<C: Comm>(
+    pub(crate) fn validate_field_and_comm<C: Comm>(
         &self,
         comm: &C,
         field: &RealField,

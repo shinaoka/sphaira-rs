@@ -1463,3 +1463,122 @@ fn periodic_image_forces_match_finite_difference() {
         "periodic combined force residual {max_res:.3e} Ha/bohr"
     );
 }
+
+/// Invalid input on one rank only must reach every rank as an error: a rank that returned before
+/// the collective would leave the others waiting in it (here `SimComm` panics instead).
+#[test]
+fn one_rank_validation_failure_is_reported_on_every_rank() {
+    use crate::error::TwoCenterError;
+    use crate::{compute_pair_energy, compute_pair_energy_forces, compute_screening_factors};
+    use sphaira_structure::FrozenSettings;
+
+    let (species, tables) = fixture();
+    let structure = make_structure(vec![[0.0, 0.0, 0.0], [1.6, 0.3, -0.2], [0.2, 2.2, 0.4]]);
+    let layout = Arc::new(OrbitalLayout::new(&structure, species).unwrap());
+    let graph = Arc::new(PairGraph::from_species(&structure, species).unwrap());
+    let screening = compute_screening_factors(&tables.electrostatics).unwrap();
+    let frozen = FrozenSettings::new(None, None, species.len(), Some(screening)).unwrap();
+    let bad_rank = 1;
+    // Four ranks for three atoms: one rank also owns no rows.
+    // The bad input is either missing species tables, or a weight matrix of another rank (which the
+    // pair energies do not take).
+    for (p, wrong_matrix) in [(2usize, false), (4, false), (2, true), (4, true)] {
+        let part = Arc::new(AtomPartition::new(&structure, &layout, &graph, p).unwrap());
+        let results = SimComm::run(p, |comm| {
+            let bad = comm.rank() == bad_rank && !wrong_matrix;
+            let matrix_rank = if comm.rank() == bad_rank && wrong_matrix {
+                0
+            } else {
+                comm.rank()
+            };
+            let n_basis = if bad { 0 } else { tables.species_basis.len() };
+            let n_nl = if bad { 0 } else { tables.species_nl.len() };
+            let n_vna = if bad { 0 } else { tables.species_vna.len() };
+            let n_electro = if bad { 0 } else { tables.electrostatics.len() };
+            let m = make_symmetric_matrix(
+                Arc::clone(&graph),
+                Arc::clone(&layout),
+                Arc::clone(&part),
+                matrix_rank,
+                1,
+                131,
+                [1.0, 1.0],
+            );
+            let (g, l, a) = (
+                || Arc::clone(&graph),
+                || Arc::clone(&layout),
+                || Arc::clone(&part),
+            );
+            let electro = &tables.electrostatics[..n_electro];
+            [
+                compute_pulay_forces(
+                    comm,
+                    &structure,
+                    g(),
+                    l(),
+                    a(),
+                    1,
+                    &tables.species_basis[..n_basis],
+                    &tables.k_grid_uniform,
+                    &tables.gaunt,
+                    &m,
+                )
+                .err(),
+                compute_kinetic_forces(
+                    comm,
+                    &structure,
+                    g(),
+                    l(),
+                    a(),
+                    1,
+                    &tables.species_basis[..n_basis],
+                    &tables.k_grid_uniform,
+                    &tables.gaunt,
+                    &m,
+                )
+                .err(),
+                compute_vnl_forces(
+                    comm,
+                    &structure,
+                    g(),
+                    l(),
+                    a(),
+                    1,
+                    &tables.species_basis,
+                    &tables.species_nl[..n_nl],
+                    &tables.k_grid_uniform,
+                    &tables.gaunt,
+                    &m,
+                )
+                .err(),
+                compute_vna_forces(
+                    comm,
+                    &structure,
+                    g(),
+                    l(),
+                    a(),
+                    1,
+                    &tables.species_basis,
+                    &tables.species_vna[..n_vna],
+                    &tables.k_grid_gl,
+                    &tables.gaunt,
+                    &m,
+                )
+                .err(),
+                compute_pair_energy(&structure, &graph, &part, electro, &frozen, comm).err(),
+                compute_pair_energy_forces(&structure, &graph, &part, electro, &frozen, comm).err(),
+            ]
+        });
+        for (rank, errors) in results.iter().enumerate() {
+            let n_terms = if wrong_matrix { 4 } else { 6 };
+            for (term, error) in errors.iter().take(n_terms).enumerate() {
+                let error = error.as_ref().expect("every rank reports the failure");
+                assert_eq!(
+                    matches!(error, TwoCenterError::PeerRankFailed),
+                    rank != bad_rank,
+                    "P={p} wrong_matrix={wrong_matrix} rank={rank} term={term}: {error}"
+                );
+            }
+        }
+    }
+}

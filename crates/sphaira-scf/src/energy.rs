@@ -28,6 +28,8 @@ pub struct EnergyTerms {
     pub u_xc1: f64,
     /// Core-core point-charge energy.
     pub u_core: f64,
+    /// Entropy term `T S = k_B T · S/k_B` of the occupations (not part of `Utot`).
+    pub entropy_energy: f64,
     /// `ΔV Σ n δV_H` with the potential of the Hamiltonian (double counting).
     pub double_counting_hartree: f64,
     /// `ΔV Σ Σ_σ n_σ v_xc,σ` with the potential of the Hamiltonian (double counting).
@@ -45,6 +47,12 @@ impl EnergyTerms {
             + self.u_xc0
             + self.u_xc1
             + self.u_core
+    }
+
+    /// Free energy `A = Utot - T S`, whose derivative the analytic forces are (`energy-force.md`,
+    /// "Electronic temperature and forces").
+    pub fn free_energy(&self) -> f64 {
+        self.total() - self.entropy_energy
     }
 
     /// The Harris-type (double-counting) form of `Utot`; equals [`Self::total`] only for a

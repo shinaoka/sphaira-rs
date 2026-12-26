@@ -9,6 +9,7 @@ use sphaira_comm::{Comm, SelfComm, SimComm, SpeciesId};
 use sphaira_grid::{OrbitalPrecision, XcFunctional, ZetaClampRule};
 use sphaira_scf::{EnergyTerms, MixingMethod, MixingParams, Scf, ScfParams, SolverPath};
 use sphaira_structure::{KGridMethod, Structure};
+use sphaira_twocenter::VnaOverlapPrecision;
 
 fn run<C: Comm>(comm: &C) -> (bool, Vec<EnergyTerms>, Vec<Vec<f64>>) {
     let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/DFT_DATA19");
@@ -35,11 +36,13 @@ fn run<C: Comm>(comm: &C) -> (bool, Vec<EnergyTerms>, Vec<Vec<f64>>) {
         kgrid_method: KGridMethod::GCenter,
         energy_cutoff_ry: 40.0,
         ngrid: None,
+        grid_origin: None,
         temperature: 300.0,
         charge: 0.0,
         max_iterations: 20,
         criterion: 1e-9,
         vna_projector: true,
+        vna_overlap_precision: VnaOverlapPrecision::F32,
         orbital_precision: OrbitalPrecision::F64,
         zeta_clamp: ZetaClampRule::Symmetric,
         mixing: MixingParams {

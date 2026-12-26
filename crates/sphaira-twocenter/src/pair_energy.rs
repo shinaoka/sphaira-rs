@@ -7,7 +7,7 @@ use std::f64::consts::{PI, TAU};
 use sphaira_comm::{AtomId, Cell, Comm};
 use sphaira_structure::{AtomPartition, FrozenSettings, PairGraph, Structure};
 
-use crate::error::TwoCenterError;
+use crate::error::{TwoCenterError, agree_result};
 use crate::neutral_atom::AtomicElectrostatics;
 use crate::overlap_kinetic::QuadratureGrid;
 
@@ -288,20 +288,6 @@ fn validate_pair_inputs<C: Comm>(
     Ok(())
 }
 
-/// Makes a rank-local failure visible on every rank before a collective reduction.
-fn agree_result<T, C: Comm>(
-    comm: &C,
-    local: Result<T, TwoCenterError>,
-) -> Result<T, TwoCenterError> {
-    let failed = [u64::from(local.is_err())];
-    let mut total = [0u64];
-    comm.allreduce_ordered(&failed, &mut total);
-    match local {
-        Ok(_) if total[0] != 0 => Err(TwoCenterError::PeerRankFailed),
-        other => other,
-    }
-}
-
 /// Computes `Ucore` and `UH0` over the pair graph using the frozen `s_IJ` table in `frozen`
 /// (`energy-force.md`, "Screened interatomic terms: Ucore and UH0"; `data-structures.md` §8.1).
 ///
@@ -313,7 +299,8 @@ fn agree_result<T, C: Comm>(
 /// * [`TwoCenterError::Mismatch`] if `comm`, `partition`, `graph`, `structure`, `electrostatics`,
 ///   or `frozen` screening factors are inconsistent or missing.
 /// * [`TwoCenterError::SpeciesOutOfRange`] if `structure` references an out-of-range species.
-/// * [`TwoCenterError::PeerRankFailed`] if another rank fails before the reduction.
+/// * [`TwoCenterError::PeerRankFailed`] if another rank fails, including in input validation;
+///   the ranks agree on this before the all-reduce of the energies.
 /// * [`TwoCenterError::Quadrature`] or [`TwoCenterError::InvalidParameter`].
 pub fn compute_pair_energy<C: Comm>(
     structure: &Structure,
@@ -323,13 +310,13 @@ pub fn compute_pair_energy<C: Comm>(
     frozen: &FrozenSettings,
     comm: &C,
 ) -> Result<PairEnergy, TwoCenterError> {
-    validate_pair_inputs(structure, graph, partition, electrostatics, frozen, comm)?;
-    let quadratures: Vec<PairQuadrature> = electrostatics
-        .iter()
-        .map(|e| PairQuadrature::new(e.cutoff_radius))
-        .collect::<Result<_, _>>()?;
-
     let local = (|| -> Result<[f64; 2], TwoCenterError> {
+        validate_pair_inputs(structure, graph, partition, electrostatics, frozen, comm)?;
+        let quadratures: Vec<PairQuadrature> = electrostatics
+            .iter()
+            .map(|e| PairQuadrature::new(e.cutoff_radius))
+            .collect::<Result<_, _>>()?;
+
         let zero_cell = Cell::new([0, 0, 0]);
         let mut local_u_core = 0.0;
         let mut local_u_h0 = 0.0;
@@ -436,7 +423,9 @@ pub fn compute_pair_energy<C: Comm>(
 /// * [`TwoCenterError::Mismatch`] if `comm`, `partition`, `graph`, `structure`, `electrostatics`,
 ///   or `frozen` screening factors are inconsistent or missing.
 /// * [`TwoCenterError::SpeciesOutOfRange`] if `structure` references an out-of-range species.
-/// * [`TwoCenterError::PeerRankFailed`] if another rank fails before the reduction.
+/// * [`TwoCenterError::PeerRankFailed`] if another rank fails, including in input validation;
+///   the ranks agree on this before the all-gather of the owned rows (a rank without atoms
+///   sends none).
 /// * [`TwoCenterError::Quadrature`] or [`TwoCenterError::InvalidParameter`].
 pub fn compute_pair_energy_forces<C: Comm>(
     structure: &Structure,
@@ -446,14 +435,14 @@ pub fn compute_pair_energy_forces<C: Comm>(
     frozen: &FrozenSettings,
     comm: &C,
 ) -> Result<Vec<[f64; 3]>, TwoCenterError> {
-    validate_pair_inputs(structure, graph, partition, electrostatics, frozen, comm)?;
-    let quadratures: Vec<PairQuadrature> = electrostatics
-        .iter()
-        .map(|e| PairQuadrature::new(e.cutoff_radius))
-        .collect::<Result<_, _>>()?;
-
-    let owned = partition.local_atoms(comm.rank());
     let local = (|| -> Result<Vec<[f64; 3]>, TwoCenterError> {
+        validate_pair_inputs(structure, graph, partition, electrostatics, frozen, comm)?;
+        let quadratures: Vec<PairQuadrature> = electrostatics
+            .iter()
+            .map(|e| PairQuadrature::new(e.cutoff_radius))
+            .collect::<Result<_, _>>()?;
+
+        let owned = partition.local_atoms(comm.rank());
         let mut local = Vec::with_capacity(owned.len());
         for &row_atom in owned {
             let sp_i = structure.species(row_atom);

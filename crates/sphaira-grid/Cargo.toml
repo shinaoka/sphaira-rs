@@ -40,6 +40,10 @@ sphaira-twocenter.workspace = true
 name = "mpi_poisson_check"
 required-features = ["mpi"]
 
+[[example]]
+name = "mpi_force_check"
+required-features = ["mpi"]
+
 [[test]]
 name = "partition_pencil_array"
 required-features = ["mpi-partition-test"]

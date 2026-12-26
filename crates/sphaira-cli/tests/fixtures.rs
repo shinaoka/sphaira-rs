@@ -11,7 +11,7 @@
 
 use std::path::{Path, PathBuf};
 
-use sphaira_cli::{Input, run_scf};
+use sphaira_cli::{ForceOutput, Input, RunOptions, RunResult, run_scf};
 use sphaira_comm::SelfComm;
 use sphaira_grid::{OrbitalPrecision, ZetaClampRule};
 use sphaira_scf::ScfResult;
@@ -37,6 +37,16 @@ fn run(
     max_iterations: Option<usize>,
     precision: OrbitalPrecision,
 ) -> ScfResult {
+    run_with_forces(root, name, max_iterations, precision, ForceOutput::Off).scf
+}
+
+fn run_with_forces(
+    root: &Path,
+    name: &str,
+    max_iterations: Option<usize>,
+    precision: OrbitalPrecision,
+    forces: ForceOutput,
+) -> RunResult {
     let deck = read(&root.join(format!("#2/{name}/{name}.dat")));
     let mut input = Input::parse(&deck).unwrap();
     if let Some(n) = max_iterations {
@@ -55,8 +65,11 @@ fn run(
     run_scf(
         &input,
         &data,
-        precision,
-        ZetaClampRule::Reference,
+        RunOptions {
+            precision,
+            zeta_clamp: ZetaClampRule::Reference,
+            forces,
+        },
         &SelfComm,
         &mut std::io::sink(),
     )
@@ -487,4 +500,119 @@ fn fixture_graphite4_acceptance_utot_f32() {
 #[ignore = "requires private fixtures"]
 fn fixture_gaas_acceptance_utot_f32() {
     check_acceptance("GaAs");
+}
+
+// --- Forces (`sphaira-rs#77`) ---
+
+/// The three force components (Ha/bohr) per atom of the `<coordinates.forces` block of a `.out`
+/// file: index, element, coordinates (Å), force (`energy-force.md`, "Sign and units").
+fn reference_forces(out: &str) -> Vec<[f64; 3]> {
+    out.lines()
+        .skip_while(|l| !l.trim_start().starts_with("<coordinates.forces"))
+        .skip(1)
+        .take_while(|l| !l.trim_start().starts_with("coordinates.forces>"))
+        .filter_map(|l| {
+            let words: Vec<&str> = l.split_whitespace().collect();
+            (words.len() == 8).then(|| [5, 6, 7].map(|i| words[i].parse().unwrap()))
+        })
+        .collect()
+}
+
+/// Every component of the total forces against the reference, for both orbital precisions. The
+/// largest differences are printed before the gate is applied.
+fn check_forces(name: &str) {
+    let Some(root) = fixtures() else { return };
+    let reference = reference_forces(&read(&root.join(format!("#2/{name}/{name}.out"))));
+    let largest = [OrbitalPrecision::F32, OrbitalPrecision::F64].map(|precision| {
+        let result = run_with_forces(&root, name, None, precision, ForceOutput::Total);
+        assert!(result.scf.converged, "{name} did not converge");
+        assert_eq!(result.scf.overlap_modified, 0, "{name}: S was regularized");
+        let forces = result.forces.unwrap();
+        assert_eq!(forces.total.len(), reference.len(), "{name}: atoms");
+        let ours = forces.total.as_flattened().iter();
+        let largest = ours
+            .zip(reference.as_flattened())
+            .enumerate()
+            .map(|(i, (a, b))| {
+                let difference = (a - b).abs();
+                // `f64::max` drops a NaN.
+                assert!(
+                    difference.is_finite(),
+                    "{name} {precision:?}: atom={} axis={}: non-finite difference {difference}",
+                    i / 3,
+                    i % 3
+                );
+                difference
+            })
+            .fold(0.0, f64::max);
+        println!("{name} {precision:?}: largest force difference {largest:.3e} Ha/bohr");
+        largest
+    });
+    assert!(largest.iter().all(|&d| d < GATE), "{name}: {largest:?}");
+}
+
+#[test]
+#[ignore = "requires private fixtures"]
+fn fixture_h2_forces() {
+    check_forces("H2");
+}
+
+#[test]
+#[ignore = "requires private fixtures"]
+fn fixture_h2o_forces() {
+    check_forces("H2O");
+}
+
+#[test]
+#[ignore = "requires private fixtures"]
+fn fixture_methane_forces() {
+    check_forces("Methane");
+}
+
+#[test]
+#[ignore = "requires private fixtures"]
+fn fixture_methane_vna_off_forces() {
+    check_forces("Methane_VNA_off");
+}
+
+#[test]
+#[ignore = "requires private fixtures"]
+fn fixture_benzene_forces() {
+    check_forces("Benzene");
+}
+
+#[test]
+#[ignore = "requires private fixtures"]
+fn fixture_ndia2_forces() {
+    check_forces("Ndia2");
+}
+
+#[test]
+#[ignore = "requires private fixtures"]
+fn fixture_graphite4_forces() {
+    check_forces("Graphite4");
+}
+
+#[test]
+#[ignore = "requires private fixtures"]
+fn fixture_gaas_forces() {
+    check_forces("GaAs");
+}
+
+#[test]
+#[ignore = "requires private fixtures"]
+fn fixture_cr2_forces() {
+    check_forces("Cr2");
+}
+
+#[test]
+#[ignore = "requires private fixtures"]
+fn fixture_mol_mno_forces() {
+    check_forces("Mol_MnO");
+}
+
+#[test]
+#[ignore = "requires private fixtures"]
+fn fixture_hmn_forces() {
+    check_forces("HMn");
 }
