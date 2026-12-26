@@ -467,6 +467,23 @@ fn fixed_rho_gga_pbe_matches_finite_differences() {
 }
 
 #[test]
+fn fixed_rho_gga_pbe_with_vna_on_grid_matches_finite_differences() {
+    let (case, spec, gpart, atom_part) = setup_fixed_rho_case(
+        XcFunctional::GgaPbe,
+        1,
+        true,
+        vec![PccOpenCore::Balanced, PccOpenCore::Balanced],
+    );
+    assert_fixed_rho_case(
+        "GGA-PBE with V_NA on grid",
+        &case,
+        &spec,
+        &gpart,
+        &atom_part,
+    );
+}
+
+#[test]
 fn fixed_rho_collinear_spin_matches_finite_differences() {
     let (case, spec, gpart, atom_part) = setup_fixed_rho_case(
         XcFunctional::GgaPbe,
