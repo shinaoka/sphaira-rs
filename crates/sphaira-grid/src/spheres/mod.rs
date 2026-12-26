@@ -13,7 +13,7 @@ use std::fmt;
 use std::ops::Range;
 use std::sync::Arc;
 
-use sphaira_atomdata::{RadialIndex, SpeciesData, real_ylm_into};
+use sphaira_atomdata::{RadialIndex, SpeciesData, real_ylm_into, real_ylm_with_gradient};
 use sphaira_comm::{AtomId, GridIndex};
 use sphaira_structure::{AtomPartition, Structure};
 
@@ -136,6 +136,92 @@ pub fn eval_species_orbitals_batch(
     for (pt, &disp) in disps.iter().enumerate() {
         let start = pt * n_orb;
         eval_species_orbitals_at(species, disp, precision, &mut out[start..start + n_orb]);
+    }
+}
+
+/// Pure kernel: evaluates the Cartesian gradients `∇φ_{α}(disp)` of all selected basis orbitals
+/// of `species` at one displacement `disp` (bohr), writing into `out` in
+/// [`SpeciesData::orbitals`] order (`energy-force.md`, "Derivatives of grid terms", item 1).
+///
+/// Each gradient is built from the derivative of the same radial interpolant used by
+/// [`eval_species_orbitals_at`] (`RadialTable::eval_with_derivative`) and
+/// `real_ylm_with_gradient`. For `|disp| >= species.cutoff_radius()`, `out` is zero-filled.
+/// Gradients are evaluated in `f64` regardless of [`OrbitalPrecision`].
+///
+/// # Panics
+///
+/// If `out.len() != species.num_basis_functions()`.
+pub fn eval_species_orbitals_gradient_at(
+    species: &SpeciesData,
+    disp: [f64; 3],
+    out: &mut [[f64; 3]],
+) {
+    let n_orb = species.num_basis_functions();
+    assert_eq!(
+        out.len(),
+        n_orb,
+        "output slice length ({}) must equal species.num_basis_functions() ({n_orb})",
+        out.len()
+    );
+    let r = vec_norm(disp);
+    if r >= species.cutoff_radius() {
+        out.fill([0.0; 3]);
+        return;
+    }
+    let unit = if r > 0.0 {
+        [disp[0] / r, disp[1] / r, disp[2] / r]
+    } else {
+        [0.0; 3]
+    };
+
+    let mut ylm_values: Vec<f64> = Vec::new();
+    let mut ylm_gradients: Vec<[f64; 3]> = Vec::new();
+    let mut cached_l: Option<usize> = None;
+    let mut pos = 0usize;
+    for (rad_idx, &RadialIndex { l, .. }) in species.selected_radial().iter().enumerate() {
+        if cached_l != Some(l) {
+            let (values, gradients) = real_ylm_with_gradient(l, disp);
+            ylm_values = values;
+            ylm_gradients = gradients;
+            cached_l = Some(l);
+        }
+        let (rv, drv) = species.basis_radial(rad_idx).eval_with_derivative(r);
+        for (mu, &y) in ylm_values.iter().enumerate() {
+            let gy = ylm_gradients[mu];
+            out[pos] = [
+                drv * y * unit[0] + rv * gy[0],
+                drv * y * unit[1] + rv * gy[1],
+                drv * y * unit[2] + rv * gy[2],
+            ];
+            pos += 1;
+        }
+    }
+    debug_assert_eq!(pos, n_orb);
+}
+
+/// Pure kernel: evaluates the Cartesian gradients `∇φ_{α}(disp)` of `species` orbitals at a
+/// slice of Cartesian displacements `disps`, writing point-major output
+/// `[pt * n_orb + alpha]` into `out` (`energy-force.md`, "Derivatives of grid terms", item 1).
+///
+/// # Panics
+///
+/// If `out.len() != disps.len() * species.num_basis_functions()`.
+pub fn eval_species_orbitals_gradient_batch(
+    species: &SpeciesData,
+    disps: &[[f64; 3]],
+    out: &mut [[f64; 3]],
+) {
+    let n_orb = species.num_basis_functions();
+    assert_eq!(
+        out.len(),
+        disps.len() * n_orb,
+        "batch output length ({}) must equal disps.len() * n_orb ({})",
+        out.len(),
+        disps.len() * n_orb
+    );
+    for (pt, &disp) in disps.iter().enumerate() {
+        let start = pt * n_orb;
+        eval_species_orbitals_gradient_at(species, disp, &mut out[start..start + n_orb]);
     }
 }
 

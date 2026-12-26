@@ -243,9 +243,17 @@ impl SpeciesGridTables {
     /// Evaluates the renormalized atomic density `n^a(r)` (`0` outside `r_c`).
     #[inline]
     pub fn eval_atomic_density(&self, r: f64) -> f64 {
+        self.eval_atomic_density_with_derivative(r).0
+    }
+
+    /// Evaluates the renormalized atomic density `n^a(r)` and its radial derivative
+    /// `d n^a / dr` from the same radial interpolant used by [`Self::eval_atomic_density`]
+    /// (`energy-force.md`, "Derivatives of grid terms", item 2).
+    #[inline]
+    pub fn eval_atomic_density_with_derivative(&self, r: f64) -> (f64, f64) {
         match &self.renorm_atomic_density {
-            Some(t) => t.eval(r),
-            None => 0.0,
+            Some(t) => t.eval_with_derivative(r),
+            None => (0.0, 0.0),
         }
     }
 
@@ -253,9 +261,17 @@ impl SpeciesGridTables {
     /// `r_c` or if absent).
     #[inline]
     pub fn eval_pcc_density(&self, r: f64) -> f64 {
+        self.eval_pcc_density_with_derivative(r).0
+    }
+
+    /// Evaluates the grid partial core density `n^pcc(r)` and its radial derivative
+    /// `d n^pcc / dr` from the same radial interpolant used by [`Self::eval_pcc_density`]
+    /// (`grid-poisson-xc.md` §4.7; `energy-force.md`, "Derivatives of grid terms", item 3).
+    #[inline]
+    pub fn eval_pcc_density_with_derivative(&self, r: f64) -> (f64, f64) {
         match &self.pcc_density {
-            Some(t) => t.eval(r),
-            None => 0.0,
+            Some(t) => t.eval_with_derivative(r),
+            None => (0.0, 0.0),
         }
     }
 
@@ -264,18 +280,35 @@ impl SpeciesGridTables {
     /// §4.7). It differs from [`Self::eval_pcc_density`] between the grid points.
     #[inline]
     pub fn eval_atom_centered_pcc_density(&self, r: f64) -> f64 {
+        self.eval_atom_centered_pcc_density_with_derivative(r).0
+    }
+
+    /// Evaluates the atom-centred partial core density of `E_xc^(0)` and its radial derivative
+    /// `d n^pcc / dr` from the same PAO-grid interpolant used by
+    /// [`Self::eval_atom_centered_pcc_density`] (`grid-poisson-xc.md` §4.7; `energy-force.md`,
+    /// "Derivatives of grid terms", item 5).
+    #[inline]
+    pub fn eval_atom_centered_pcc_density_with_derivative(&self, r: f64) -> (f64, f64) {
         match &self.atom_centered_pcc_density {
-            Some(t) => t.eval(r),
-            None => 0.0,
+            Some(t) => t.eval_with_derivative(r),
+            None => (0.0, 0.0),
         }
     }
 
     /// Evaluates the neutral-atom potential `V^{na}(r)` (`0` outside `r_c` or for empty atoms).
     #[inline]
     pub fn eval_v_na(&self, r: f64) -> f64 {
+        self.eval_v_na_with_derivative(r).0
+    }
+
+    /// Evaluates the grid neutral-atom potential `V^{na}(r)` and its radial derivative
+    /// `d V^{na} / dr` from the same radial interpolant used by [`Self::eval_v_na`]
+    /// (`energy-force.md`, "Derivatives of grid terms", item 4).
+    #[inline]
+    pub fn eval_v_na_with_derivative(&self, r: f64) -> (f64, f64) {
         match &self.v_na {
-            Some(t) => t.eval(r),
-            None => 0.0,
+            Some(t) => t.eval_with_derivative(r),
+            None => (0.0, 0.0),
         }
     }
 }
@@ -544,7 +577,7 @@ pub fn build_v_na_grid<C: Comm>(
     plan.scatter_add(comm, Arc::clone(spheres.spec()), &sphere_vals)
 }
 
-fn validate_constant_inputs(
+pub(crate) fn validate_constant_inputs(
     structure: &Structure,
     tables: &[SpeciesGridTables],
     spheres: &AtomSpheres,
