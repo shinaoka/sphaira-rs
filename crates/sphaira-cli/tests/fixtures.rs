@@ -532,12 +532,15 @@ fn check_forces(name: &str) {
         let ours = forces.total.as_flattened().iter();
         let largest = ours
             .zip(reference.as_flattened())
-            .map(|(a, b)| {
+            .enumerate()
+            .map(|(i, (a, b))| {
                 let difference = (a - b).abs();
                 // `f64::max` drops a NaN.
                 assert!(
                     difference.is_finite(),
-                    "{name} {precision:?}: non-finite force difference, {a} and {b}"
+                    "{name} {precision:?}: atom={} axis={}: non-finite difference {difference}",
+                    i / 3,
+                    i % 3
                 );
                 difference
             })
