@@ -9,6 +9,6 @@ mod rank_failures;
 fn one_invalid_rank_fails_the_forces_on_every_rank() {
     // Four ranks for two atoms: some ranks own no atoms.
     for p in [1, 2, 3, 4] {
-        SimComm::run(p, |comm| rank_failures::check(comm));
+        SimComm::run(p, rank_failures::check);
     }
 }
