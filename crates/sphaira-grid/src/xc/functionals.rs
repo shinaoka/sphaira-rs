@@ -187,9 +187,10 @@ fn pw92_corr_rs_zeta(rs: f64, zeta: f64) -> (f64, f64, f64) {
 /// `ζ < -0.99` to `-0.99`, so exchanging up and down leaves the energy unchanged
 /// and swaps the spin channels of the potentials. [`Self::Reference`] selects the
 /// book's §4.3 rule for comparison with the reference fixtures: `ζ > 0.99`
-/// becomes `0.99`, and only `ζ < -1` becomes `-0.99`. The kernels evaluate the
-/// analytic PW92 `ζ` derivative at the clamped `ζ` (the potentials are not the
-/// derivative of a piecewise-clamped energy).
+/// becomes `0.99`, and only `ζ < -1` becomes `-0.99`. The correlation energy is
+/// evaluated at the clamped `ζ`; where the clamp is active, the `ζ`-derivative
+/// contribution to the correlation potential is dropped so that the potential is
+/// the derivative of the energy actually evaluated.
 ///
 /// # Examples
 ///
@@ -354,11 +355,19 @@ pub fn eval_lsda_pw92(n_up: f64, n_dn: f64, zeta_clamp: ZetaClampRule) -> LdaPoi
 
     // PW92 correlation with §4.3 ζ clamping.
     let rs = c_rs() / n.cbrt();
-    let zeta_c = zeta_clamp.clamp((n_up - n_dn) / n);
+    let zeta_raw = (n_up - n_dn) / n;
+    let zeta_c = zeta_clamp.clamp(zeta_raw);
     let (eps_c, deps_c_drs, deps_c_dz) = pw92_corr_rs_zeta(rs, zeta_c);
     let vc_base = eps_c - ONE_THIRD * rs * deps_c_drs;
-    let vc_up = vc_base + (1.0 - zeta_c) * deps_c_dz;
-    let vc_dn = vc_base - (1.0 + zeta_c) * deps_c_dz;
+    // Inside the clamp region the energy is flat in the raw ζ, so drop its ζ-derivative.
+    let (vc_up, vc_dn) = if zeta_c != zeta_raw {
+        (vc_base, vc_base)
+    } else {
+        (
+            vc_base + (1.0 - zeta_c) * deps_c_dz,
+            vc_base - (1.0 + zeta_c) * deps_c_dz,
+        )
+    };
 
     LdaPoint {
         eps_xc: eps_x + eps_c,
@@ -409,11 +418,20 @@ pub fn eval_gga_pbe(
 
     // 2. PBE correlation: PW92 + H(r_s, ζ, t).
     let rs = c_rs() / n.cbrt();
-    let zeta = zeta_clamp.clamp((nu - nd) / n);
+    let zeta_raw = (nu - nd) / n;
+    let zeta = zeta_clamp.clamp(zeta_raw);
+    let clamped = zeta != zeta_raw;
     let (ecu, decu_drs, decu_dz) = pw92_corr_rs_zeta(rs, zeta);
     let vc_pw_base = ecu - ONE_THIRD * rs * decu_drs;
-    let vc_pw_up = vc_pw_base + (1.0 - zeta) * decu_dz;
-    let vc_pw_dn = vc_pw_base - (1.0 + zeta) * decu_dz;
+    // Inside the clamp region the energy is flat in the raw ζ, so drop its ζ-derivative.
+    let (vc_pw_up, vc_pw_dn) = if clamped {
+        (vc_pw_base, vc_pw_base)
+    } else {
+        (
+            vc_pw_base + (1.0 - zeta) * decu_dz,
+            vc_pw_base - (1.0 + zeta) * decu_dz,
+        )
+    };
 
     let grad_tot = [
         grad_up[0] + grad_dn[0],
@@ -461,8 +479,14 @@ pub fn eval_gga_pbe(
     let n_dh_dn = dh_decu * (-ONE_THIRD * rs * decu_drs) + dh_dt * (-7.0 / 6.0 * t);
     let dh_dz = dh_decu * decu_dz + dh_dphi_fixed * dphi_dz + dh_dt * (-dphi_dz / phi * t);
 
-    let vh_up = h + n_dh_dn + (1.0 - zeta) * dh_dz;
-    let vh_dn = h + n_dh_dn - (1.0 + zeta) * dh_dz;
+    let (vh_up, vh_dn) = if clamped {
+        (h + n_dh_dn, h + n_dh_dn)
+    } else {
+        (
+            h + n_dh_dn + (1.0 - zeta) * dh_dz,
+            h + n_dh_dn - (1.0 + zeta) * dh_dz,
+        )
+    };
 
     // Gradient derivative of correlation: ∂(n H)/∂σ_tot, where σ_tot = |∇n_↑ + ∇n_↓|² = σ_↑↑ + 2σ_↑↓ + σ_↓↓.
     let v_sig_c_tot = BETA * phi * (1.0 + 2.0 * y) / (4.0 * ks2 * n * one_plus_b * q2);
