@@ -556,7 +556,13 @@ fn orbital_and_radial_gradients_match_finite_differences() {
             eval_species_orbitals_at(&species, dm, OrbitalPrecision::F64, &mut vm);
             for a in 0..n_orb {
                 let fd = (vp[a] - vm[a]) / (2.0 * h);
-                max_orb_err = max_orb_err.max((grads[a][axis] - fd).abs());
+                let difference = grads[a][axis] - fd;
+                // `f64::max` drops a NaN, so it must not reach the fold below.
+                assert!(
+                    difference.is_finite(),
+                    "orbital gradient difference disp={disp:?} axis={axis} orbital={a} is not finite: {difference}"
+                );
+                max_orb_err = max_orb_err.max(difference.abs());
             }
         }
     }
@@ -1081,15 +1087,25 @@ fn forces_are_translation_invariant_and_rank_independent_with_simcomm() {
                         );
                     }
                 }
-                let max_err =
-                    max_finite_residual(first[rank][term].iter().zip(&ref_forces[term]).map(
-                        |(a, b)| {
-                            (a[0] - b[0])
-                                .abs()
-                                .max((a[1] - b[1]).abs())
-                                .max((a[2] - b[2]).abs())
-                        },
-                    ));
+                let max_err = max_finite_residual(
+                    first[rank][term]
+                        .iter()
+                        .zip(&ref_forces[term])
+                        .enumerate()
+                        .map(|(atom, (a, b))| {
+                            let mut max = 0.0f64;
+                            for (axis, (&x, &y)) in a.iter().zip(b).enumerate() {
+                                let difference = x - y;
+                                // `f64::max` drops a NaN component, so assert each before folding.
+                                assert!(
+                                    difference.is_finite(),
+                                    "P={p_ranks} term={term} rank={rank} atom={atom} axis={axis}: non-finite difference {difference}"
+                                );
+                                max = max.max(difference.abs());
+                            }
+                            max
+                        }),
+                );
                 assert!(
                     max_err < 1e-13,
                     "P={p_ranks} term={term} rank={rank} differs from P=1 by {max_err:.3e}"

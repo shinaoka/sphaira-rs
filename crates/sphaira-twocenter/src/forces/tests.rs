@@ -1238,7 +1238,13 @@ fn twocenter_forces_are_rank_independent_and_bitwise_repeatable() {
                 for (axis, &value) in force.iter().enumerate() {
                     let reference = ref_forces[term][atom][axis];
                     assert!(reference.is_finite(), "P=1 non-finite force");
-                    max_diff = max_diff.max((value - reference).abs());
+                    let difference = value - reference;
+                    // `f64::max` drops a NaN, so it must not reach the fold below.
+                    assert!(
+                        difference.is_finite(),
+                        "P={p} term {term} atom {atom} axis {axis}: non-finite difference {difference}"
+                    );
+                    max_diff = max_diff.max(difference.abs());
                 }
             }
         }
