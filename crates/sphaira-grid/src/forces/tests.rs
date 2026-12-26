@@ -1422,6 +1422,7 @@ fn atomic_xc_correction_forces_are_rank_independent_and_repeatable_with_simcomm(
         }
     }
 }
+
 #[test]
 fn combined_grid_and_twocenter_forces_match_finite_difference() {
     use sphaira_atomdata::BesselParams;
@@ -1461,6 +1462,47 @@ fn combined_grid_and_twocenter_forces_match_finite_difference() {
         overlap_precision: VnaOverlapPrecision::F64,
     };
     let tc_tables = TwoCenterTables::build_with_params(&case.species, bessel, vna_params).unwrap();
+    let quad = AtomicXcQuadrature {
+        n_radial: 64,
+        n_lebedev: 194,
+    };
+
+    let atomic_xc_correction_energy = |positions: Vec<[f64; 3]>| -> f64 {
+        let structure = ch_system(positions);
+        let spheres = AtomSpheres::new(
+            Arc::clone(&spec),
+            &structure,
+            &case.species,
+            Arc::clone(&atom_part),
+            0,
+            OrbitalPrecision::F64,
+        )
+        .unwrap();
+        let plan = SpherePlan::build(&SelfComm, Arc::clone(&gpart), &spheres).unwrap();
+        let na =
+            build_atomic_density(&SelfComm, &structure, &case.tables, &spheres, &plan).unwrap();
+        let pcc = build_pcc_density(
+            &SelfComm,
+            &structure,
+            &case.tables,
+            &case.open_core,
+            &spheres,
+            &plan,
+            1,
+        )
+        .unwrap();
+        let grid = compute_atomic_xc_grid_term(&SelfComm, &na, &pcc).unwrap();
+        let atomic = compute_atomic_xc_quadrature_term(
+            &SelfComm,
+            &structure,
+            &graph,
+            &atom_part,
+            &case.tables,
+            quad,
+        )
+        .unwrap();
+        atomic - grid
+    };
 
     let twocenter_energy = |positions: Vec<[f64; 3]>| -> f64 {
         let structure = ch_system(positions);
@@ -1568,21 +1610,80 @@ fn combined_grid_and_twocenter_forces_match_finite_difference() {
         &case.rho,
     )
     .unwrap();
+    let spheres = AtomSpheres::new(
+        Arc::clone(&spec),
+        &structure,
+        &case.species,
+        Arc::clone(&atom_part),
+        0,
+        OrbitalPrecision::F64,
+    )
+    .unwrap();
+    let plan = SpherePlan::build(&SelfComm, Arc::clone(&gpart), &spheres).unwrap();
+    let na = build_atomic_density(&SelfComm, &structure, &case.tables, &spheres, &plan).unwrap();
+    let pcc = build_pcc_density(
+        &SelfComm,
+        &structure,
+        &case.tables,
+        &case.open_core,
+        &spheres,
+        &plan,
+        1,
+    )
+    .unwrap();
+    let corr_grid = compute_atomic_xc_grid_term_forces(
+        &SelfComm,
+        &structure,
+        &case.tables,
+        &spheres,
+        &plan,
+        &na,
+        &pcc,
+    )
+    .unwrap();
+    let corr_atomic = compute_atomic_xc_quadrature_term_forces(
+        &SelfComm,
+        &structure,
+        &graph,
+        &atom_part,
+        &case.tables,
+        quad,
+    )
+    .unwrap();
     let combined: Vec<[f64; 3]> = (0..structure.n_atoms())
         .map(|i| {
             [
-                grid_forces[i][0] + pulay[i][0] + kinetic[i][0] + vnl[i][0] + vna[i][0],
-                grid_forces[i][1] + pulay[i][1] + kinetic[i][1] + vnl[i][1] + vna[i][1],
-                grid_forces[i][2] + pulay[i][2] + kinetic[i][2] + vnl[i][2] + vna[i][2],
+                grid_forces[i][0]
+                    + corr_grid[i][0]
+                    + corr_atomic[i][0]
+                    + pulay[i][0]
+                    + kinetic[i][0]
+                    + vnl[i][0]
+                    + vna[i][0],
+                grid_forces[i][1]
+                    + corr_grid[i][1]
+                    + corr_atomic[i][1]
+                    + pulay[i][1]
+                    + kinetic[i][1]
+                    + vnl[i][1]
+                    + vna[i][1],
+                grid_forces[i][2]
+                    + corr_grid[i][2]
+                    + corr_atomic[i][2]
+                    + pulay[i][2]
+                    + kinetic[i][2]
+                    + vnl[i][2]
+                    + vna[i][2],
             ]
         })
         .collect();
 
     let total_energy = |positions: Vec<[f64; 3]>| -> f64 {
         grid_energy_fixed_rho(&case, &spec, &gpart, &atom_part, positions.clone())
+            + atomic_xc_correction_energy(positions.clone())
             + twocenter_energy(positions)
     };
-    let h = 1.0e-4;
+    let h = 1.0e-5;
     let mut residuals = Vec::new();
     for axis in 0..3 {
         let mut pp = case.positions.clone();

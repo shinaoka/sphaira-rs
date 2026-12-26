@@ -792,25 +792,10 @@ pub fn compute_vna_forces<C: Comm>(
                         &mut same_scratch,
                     );
                 }
-                let mut c = [0.0f64; 3];
-                for s in 0..n_spin {
-                    let rho_blk = rho.local_block(Spin::new(s), local_idx);
-                    // contraction-kernel-ok: contraction of the small same-atom V_NA gradient
-                    // block with the density matrix; no derivative matrix is stored.
-                    for idx in 0..len {
-                        let rv = rho_blk[idx];
-                        if rv == 0.0 {
-                            continue;
-                        }
-                        c[0] += rv * same_grad_buf[idx][0];
-                        c[1] += rv * same_grad_buf[idx][1];
-                        c[2] += rv * same_grad_buf[idx][2];
-                    }
-                }
+                let c = contract_block_gradient(rho, local_idx, len, &same_grad_buf[..len], n_spin);
                 for d in 0..3 {
-                    let cd = g_s * c[d];
-                    local[row_atom.index()][d] += cd;
-                    local[k_atom.index()][d] -= cd;
+                    local[row_atom.index()][d] += c[d];
+                    local[k_atom.index()][d] -= c[d];
                 }
             }
             continue;
