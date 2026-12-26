@@ -96,7 +96,7 @@ fn eval_atomic_hartree_with_derivative_matches_finite_difference_and_tail() {
     let vals: Vec<f64> = (0..grid.len())
         .map(|i| {
             let r = grid.r(i);
-            (-0.7 * r) * (1.0 + r * r).exp() / (1.0 + r * r)
+            (-0.7 * r).exp() / (1.0 + r * r)
         })
         .collect();
     let table = RadialTable::new(grid, vals, InnerBehavior::EvenQuadratic)
