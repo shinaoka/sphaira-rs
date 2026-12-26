@@ -212,15 +212,7 @@ impl ZetaClampRule {
     #[inline]
     pub fn clamp(self, zeta: f64) -> f64 {
         match self {
-            Self::Symmetric => {
-                if zeta > 0.99 {
-                    0.99
-                } else if zeta < -0.99 {
-                    -0.99
-                } else {
-                    zeta
-                }
-            }
+            Self::Symmetric => zeta.clamp(-0.99, 0.99),
             Self::Reference => {
                 if zeta > 0.99 {
                     0.99
