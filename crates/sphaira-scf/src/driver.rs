@@ -20,7 +20,7 @@ use sphaira_grid::{
     AtomSpheres, AtomicXcCorrection, AtomicXcQuadrature, ConstantFields, GradFit27, GridPartition,
     GridSpec, HaloPlan, LocalPoissonSolver, OrbitalPrecision, PccOpenCore, PoissonConfig,
     PoissonSolver, RealField, RecipField, SpeciesGridTables, SpherePlan, XcFunctional,
-    XcGridOutput, build_electron_density, build_grid_matrix_elements_add_into,
+    XcGridOutput, ZetaClampRule, build_electron_density, build_grid_matrix_elements_add_into,
     compute_atomic_xc_correction, compute_u_h1, compute_u_xc, compute_xc_grid,
 };
 use sphaira_structure::{
@@ -74,6 +74,10 @@ pub struct ScfParams {
     pub vna_projector: bool,
     /// Precision of the orbital values on the grid; `F32` is the reference's storage.
     pub orbital_precision: OrbitalPrecision,
+    /// `ζ` clamp rule for `LSDA-PW` and `GGA-PBE` correlation (`grid-poisson-xc.md` §4.3).
+    /// Defaults to [`ZetaClampRule::Symmetric`]; select [`ZetaClampRule::Reference`] for
+    /// comparisons with the reference fixtures. Ignored by `LDA` and `LSDA-CA`.
+    pub zeta_clamp: ZetaClampRule,
     /// `scf.Mixing.*`.
     pub mixing: MixingParams,
 }
@@ -351,6 +355,7 @@ impl<'a> Scf<'a> {
             density,
             &self.fields.pcc_density,
             Some((&self.halo, &self.fit)),
+            self.params.zeta_clamp,
         )?;
         Ok(Potentials { delta_v_h, xc })
     }

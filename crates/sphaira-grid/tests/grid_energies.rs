@@ -18,7 +18,7 @@ use sphaira_comm::{AtomId, Cell, SelfComm, SpeciesId, Spin};
 use sphaira_grid::{
     AtomSpheres, AtomicXcQuadrature, ConstantFields, GradFit27, GridPartition, GridSpec, HaloPlan,
     LocalPoissonSolver, OrbitalPrecision, PccOpenCore, PoissonConfig, PoissonSolver, RealField,
-    SpeciesGridTables, SpherePlan, XcFunctional, build_electron_density,
+    SpeciesGridTables, SpherePlan, XcFunctional, ZetaClampRule, build_electron_density,
     compute_atomic_xc_correction, compute_u_h1, compute_xc_grid,
 };
 use sphaira_structure::{AtomPartition, FrozenSettings, OrbitalLayout, PairGraph, Structure};
@@ -195,12 +195,14 @@ fn grid_energies(
 
     let halo = HaloPlan::build(&SelfComm, Arc::clone(&gpart)).unwrap();
     let fit = GradFit27::from_grid_spec(&spec).unwrap();
+    // Fixture comparisons select the book §4.3 asymmetric rule.
     let xc = compute_xc_grid(
         &SelfComm,
         functional,
         &density,
         &fields.pcc_density,
         Some((&halo, &fit)),
+        ZetaClampRule::Reference,
     )
     .unwrap();
     let correction = compute_atomic_xc_correction(
@@ -625,12 +627,14 @@ fn compute_total_energy(
 
     let halo = HaloPlan::build(&SelfComm, Arc::clone(&gpart)).unwrap();
     let fit = GradFit27::from_grid_spec(&spec).unwrap();
+    // Fixture comparisons select the book §4.3 asymmetric rule.
     let xc = compute_xc_grid(
         &SelfComm,
         functional,
         &density,
         &fields.pcc_density,
         Some((&halo, &fit)),
+        ZetaClampRule::Reference,
     )
     .unwrap();
     let correction = compute_atomic_xc_correction(

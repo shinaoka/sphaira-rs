@@ -1,6 +1,6 @@
 use crate::xc::functionals::{
-    LDA_CA_DENSITY_THRESHOLD, PW_PBE_DENSITY_THRESHOLD, eval_gga_pbe, eval_gga_pbe_unpolarized,
-    eval_lda_ca_pz, eval_lsda_ca_pz, eval_lsda_pw92,
+    LDA_CA_DENSITY_THRESHOLD, PW_PBE_DENSITY_THRESHOLD, ZetaClampRule, eval_gga_pbe,
+    eval_gga_pbe_unpolarized, eval_lda_ca_pz, eval_lsda_ca_pz, eval_lsda_pw92,
 };
 
 /// Compares all four functionals against the libxc 7.1.2 reference table in `grid-poisson-xc.md`
@@ -49,7 +49,7 @@ fn book_section_7_libxc_7_1_2_reference_table() {
         (1.0_f64, -0.809_759_080_0, -1.064_202_242_2),
     ];
     for (n, ref_eps, ref_v) in pw_unpol {
-        let pt = eval_lsda_pw92(0.5 * n, 0.5 * n);
+        let pt = eval_lsda_pw92(0.5 * n, 0.5 * n, ZetaClampRule::Symmetric);
         let rel_eps = (pt.eps_xc - ref_eps).abs() / ref_eps.abs();
         let rel_v = (pt.v_xc[0] - ref_v).abs() / ref_v.abs();
         println!("LDA,PW  n={n:<6} rel_eps={rel_eps:.2e} rel_v={rel_v:.2e}");
@@ -96,7 +96,7 @@ fn book_section_7_libxc_7_1_2_reference_table() {
 
     // Polarized PW92 (n_up = 0.08, n_dn = 0.02).
     // Note: §4.2 uses exact f''(0) = 1.70992093416137 while libxc LDA_C_PW uses 1.709921.
-    let pw_pol = eval_lsda_pw92(0.08, 0.02);
+    let pw_pol = eval_lsda_pw92(0.08, 0.02, ZetaClampRule::Symmetric);
     let ref_pw_pol = (-0.417_579_479_8, -0.577_261_758_7, -0.429_785_676_7);
     println!(
         "LSDA,PW (0.08,0.02) rel_eps={:.2e} rel_vu={:.2e} rel_vd={:.2e}",
@@ -216,12 +216,12 @@ fn lda_potentials_match_finite_differences_of_energy_density() {
         );
 
         // LSDA-PW
-        let pw = eval_lsda_pw92(nu, nd);
-        let e_up_p = (nu + hu + nd) * eval_lsda_pw92(nu + hu, nd).eps_xc;
-        let e_up_m = (nu - hu + nd) * eval_lsda_pw92(nu - hu, nd).eps_xc;
+        let pw = eval_lsda_pw92(nu, nd, ZetaClampRule::Symmetric);
+        let e_up_p = (nu + hu + nd) * eval_lsda_pw92(nu + hu, nd, ZetaClampRule::Symmetric).eps_xc;
+        let e_up_m = (nu - hu + nd) * eval_lsda_pw92(nu - hu, nd, ZetaClampRule::Symmetric).eps_xc;
         let fd_up = (e_up_p - e_up_m) / (2.0 * hu);
-        let e_dn_p = (nu + nd + hd) * eval_lsda_pw92(nu, nd + hd).eps_xc;
-        let e_dn_m = (nu + nd - hd) * eval_lsda_pw92(nu, nd - hd).eps_xc;
+        let e_dn_p = (nu + nd + hd) * eval_lsda_pw92(nu, nd + hd, ZetaClampRule::Symmetric).eps_xc;
+        let e_dn_m = (nu + nd - hd) * eval_lsda_pw92(nu, nd - hd, ZetaClampRule::Symmetric).eps_xc;
         let fd_dn = (e_dn_p - e_dn_m) / (2.0 * hd);
         assert!(
             (pw.v_xc[0] - fd_up).abs() / pw.v_xc[0].abs() < 1e-9,
@@ -256,12 +256,14 @@ fn gga_pbe_partial_derivatives_match_finite_differences_and_symmetries() {
 
     for &(nu, nd, gu, gd) in &cases {
         let n = nu + nd;
-        let pt = eval_gga_pbe(n, nu, nd, gu, gd);
+        let pt = eval_gga_pbe(n, nu, nd, gu, gd, ZetaClampRule::Symmetric);
 
         // Density derivatives ∂e/∂n_up, ∂e/∂n_dn (step O(eps_mach^(1/3) * n)).
         let hu = (1e-5 * n).min(0.1 * nu);
-        let ep = (nu + hu + nd) * eval_gga_pbe(n + hu, nu + hu, nd, gu, gd).eps_xc;
-        let em = (nu - hu + nd) * eval_gga_pbe(n - hu, nu - hu, nd, gu, gd).eps_xc;
+        let ep = (nu + hu + nd)
+            * eval_gga_pbe(n + hu, nu + hu, nd, gu, gd, ZetaClampRule::Symmetric).eps_xc;
+        let em = (nu - hu + nd)
+            * eval_gga_pbe(n - hu, nu - hu, nd, gu, gd, ZetaClampRule::Symmetric).eps_xc;
         let fd_nu = (ep - em) / (2.0 * hu);
         assert!(
             (pt.de_dn[0] - fd_nu).abs() / pt.de_dn[0].abs() < 1e-8,
@@ -270,8 +272,10 @@ fn gga_pbe_partial_derivatives_match_finite_differences_and_symmetries() {
         );
 
         let hd = (1e-5 * n).min(0.1 * nd);
-        let ep = (nu + nd + hd) * eval_gga_pbe(n + hd, nu, nd + hd, gu, gd).eps_xc;
-        let em = (nu + nd - hd) * eval_gga_pbe(n - hd, nu, nd - hd, gu, gd).eps_xc;
+        let ep = (nu + nd + hd)
+            * eval_gga_pbe(n + hd, nu, nd + hd, gu, gd, ZetaClampRule::Symmetric).eps_xc;
+        let em = (nu + nd - hd)
+            * eval_gga_pbe(n - hd, nu, nd - hd, gu, gd, ZetaClampRule::Symmetric).eps_xc;
         let fd_nd = (ep - em) / (2.0 * hd);
         assert!(
             (pt.de_dn[1] - fd_nd).abs() / pt.de_dn[1].abs() < 1e-8,
@@ -296,7 +300,7 @@ fn gga_pbe_partial_derivatives_match_finite_differences_and_symmetries() {
             let eval_gu = |delta: f64| {
                 let mut g = gu;
                 g[axis] += delta;
-                n * eval_gga_pbe(n, nu, nd, g, gd).eps_xc
+                n * eval_gga_pbe(n, nu, nd, g, gd, ZetaClampRule::Symmetric).eps_xc
             };
             let fd = (-eval_gu(2.0 * hg) + 8.0 * eval_gu(hg) - 8.0 * eval_gu(-hg)
                 + eval_gu(-2.0 * hg))
@@ -312,7 +316,7 @@ fn gga_pbe_partial_derivatives_match_finite_differences_and_symmetries() {
             let eval_gd = |delta: f64| {
                 let mut g = gd;
                 g[axis] += delta;
-                n * eval_gga_pbe(n, nu, nd, gu, g).eps_xc
+                n * eval_gga_pbe(n, nu, nd, gu, g, ZetaClampRule::Symmetric).eps_xc
             };
             let fd = (-eval_gd(2.0 * hg) + 8.0 * eval_gd(hg) - 8.0 * eval_gd(-hg)
                 + eval_gd(-2.0 * hg))
@@ -335,7 +339,7 @@ fn gga_pbe_partial_derivatives_match_finite_differences_and_symmetries() {
         }
 
         // Spin-swap symmetry (for |ζ| <= 0.99).
-        let swapped = eval_gga_pbe(n, nd, nu, gd, gu);
+        let swapped = eval_gga_pbe(n, nd, nu, gd, gu, ZetaClampRule::Symmetric);
         assert!((swapped.eps_xc - pt.eps_xc).abs() < 1e-14);
         assert!((swapped.de_dn[0] - pt.de_dn[1]).abs() < 1e-14);
         assert!((swapped.de_dn[1] - pt.de_dn[0]).abs() < 1e-14);
@@ -346,8 +350,15 @@ fn gga_pbe_partial_derivatives_match_finite_differences_and_symmetries() {
     }
 
     // Zero-gradient limit of GGA-PBE reduces cleanly to LSDA-PW without NaN/Inf.
-    let pbe_zero = eval_gga_pbe(0.2, 0.14, 0.06, [0.0; 3], [0.0; 3]);
-    let pw = eval_lsda_pw92(0.14, 0.06);
+    let pbe_zero = eval_gga_pbe(
+        0.2,
+        0.14,
+        0.06,
+        [0.0; 3],
+        [0.0; 3],
+        ZetaClampRule::Symmetric,
+    );
+    let pw = eval_lsda_pw92(0.14, 0.06, ZetaClampRule::Symmetric);
     assert!((pbe_zero.eps_xc - pw.eps_xc).abs() < 1e-14);
     assert!((pbe_zero.de_dn[0] - pw.v_xc[0]).abs() < 1e-14);
     assert!((pbe_zero.de_dn[1] - pw.v_xc[1]).abs() < 1e-14);
@@ -374,14 +385,15 @@ fn small_density_thresholds_and_clamping_follow_section_4_3() {
     assert!(over_neg.eps_xc.is_finite() && over_neg.v_xc.iter().all(|v| v.is_finite()));
     assert!((over_pos.eps_xc - over_neg.eps_xc).abs() < 1e-14);
 
-    // LSDA-PW: < 1e-14 -> 0; ζ > 0.99 clamped to 0.99, ζ < -1 clamped to -0.99.
-    let z_pw = eval_lsda_pw92(0.4e-14, 0.4e-14);
+    // LSDA-PW: < 1e-14 -> 0; reference rule clamps ζ > 0.99 to 0.99, ζ < -1 to -0.99.
+    let z_pw = eval_lsda_pw92(0.4e-14, 0.4e-14, ZetaClampRule::Reference);
     assert_eq!(z_pw.eps_xc, 0.0);
-    let hi_z = eval_lsda_pw92(0.999, 0.001);
-    let hi_z2 = eval_lsda_pw92(0.998, 0.002);
+    let hi_z = eval_lsda_pw92(0.999, 0.001, ZetaClampRule::Reference);
+    let hi_z2 = eval_lsda_pw92(0.998, 0.002, ZetaClampRule::Reference);
     assert!(hi_z.eps_xc.is_finite() && hi_z2.eps_xc.is_finite());
-    let neg_over = eval_lsda_pw92(-1e-3, 0.1);
+    let neg_over = eval_lsda_pw92(-1e-3, 0.1, ZetaClampRule::Reference);
     assert!(neg_over.eps_xc.is_finite() && neg_over.v_xc.iter().all(|v| v.is_finite()));
+    assert_eq!(ZetaClampRule::Reference.clamp(-1.0), -1.0);
 
     // GGA-PBE: threshold is checked on VALENCE density before adding PCC!
     // Even if PCC makes n_up + n_dn = 1.0, valence_total < 1e-14 must zero everything.
@@ -391,6 +403,7 @@ fn small_density_thresholds_and_clamping_follow_section_4_3() {
         0.5,
         [0.1, 0.2, 0.3],
         [0.1, 0.2, 0.3],
+        ZetaClampRule::Reference,
     );
     assert_eq!(masked.eps_xc, 0.0);
     assert_eq!(masked.de_dn, [0.0, 0.0]);
@@ -398,8 +411,139 @@ fn small_density_thresholds_and_clamping_follow_section_4_3() {
     assert_eq!(masked.v_sigma, [0.0; 3]);
 
     // Active GGA-PBE point with zero/negative minority spin and zero gradient stays finite via floors.
-    let floored = eval_gga_pbe(0.05, 0.05, -1e-10, [0.0; 3], [0.0; 3]);
+    let floored = eval_gga_pbe(
+        0.05,
+        0.05,
+        -1e-10,
+        [0.0; 3],
+        [0.0; 3],
+        ZetaClampRule::Reference,
+    );
     assert!(floored.eps_xc.is_finite());
     assert!(floored.de_dn.iter().all(|v| v.is_finite()));
     assert!(floored.v_sigma.iter().all(|v| v.is_finite()));
+}
+
+#[test]
+fn lsda_pw_default_symmetric_clamp_is_spin_flip_symmetric() {
+    let rule = ZetaClampRule::default();
+    assert_eq!(rule, ZetaClampRule::Symmetric);
+
+    for &(nu, nd) in &[(0.08, 0.02), (0.999, 0.001), (0.1, 0.0)] {
+        let up = eval_lsda_pw92(nu, nd, rule);
+        let dn = eval_lsda_pw92(nd, nu, rule);
+        let label = format!("({nu}, {nd})");
+        assert!(
+            (up.eps_xc - dn.eps_xc).abs() < 1e-14,
+            "LSDA-PW eps at {label} vs swap: {} vs {}",
+            up.eps_xc,
+            dn.eps_xc
+        );
+        assert!(
+            (up.v_xc[0] - dn.v_xc[1]).abs() < 1e-13,
+            "LSDA-PW v_up at {label} vs swapped v_dn: {} vs {}",
+            up.v_xc[0],
+            dn.v_xc[1]
+        );
+        assert!(
+            (up.v_xc[1] - dn.v_xc[0]).abs() < 1e-13,
+            "LSDA-PW v_dn at {label} vs swapped v_up: {} vs {}",
+            up.v_xc[1],
+            dn.v_xc[0]
+        );
+    }
+
+    // Fully polarized case: ζ = ±1 clamps to ±0.99 symmetrically.
+    let up = eval_lsda_pw92(0.1, 0.0, rule);
+    let dn = eval_lsda_pw92(0.0, 0.1, rule);
+    assert!((up.eps_xc - dn.eps_xc).abs() < 1e-14);
+    assert!((up.v_xc[0] - dn.v_xc[1]).abs() < 1e-13);
+    assert!((up.v_xc[1] - dn.v_xc[0]).abs() < 1e-13);
+
+    // The reference rule is asymmetric where ζ < -0.99.
+    let ref_up = eval_lsda_pw92(0.999, 0.001, ZetaClampRule::Reference);
+    let ref_dn = eval_lsda_pw92(0.001, 0.999, ZetaClampRule::Reference);
+    assert!((ref_up.eps_xc - ref_dn.eps_xc).abs() > 1e-12);
+}
+
+#[test]
+fn gga_pbe_default_symmetric_clamp_is_spin_flip_symmetric() {
+    let rule = ZetaClampRule::default();
+    assert_eq!(rule, ZetaClampRule::Symmetric);
+
+    let cases = [
+        (0.08, 0.02, [0.05, 0.01, -0.02], [-0.01, 0.03, 0.02]),
+        (0.999, 0.001, [0.04, -0.02, 0.03], [0.02, 0.01, -0.01]),
+        (0.1, 0.0, [0.03, -0.01, 0.02], [0.0; 3]),
+    ];
+    for &(nu, nd, gu, gd) in &cases {
+        let n = nu + nd;
+        let up = eval_gga_pbe(n, nu, nd, gu, gd, rule);
+        let dn = eval_gga_pbe(n, nd, nu, gd, gu, rule);
+        let label = format!("({nu}, {nd})");
+        assert!(
+            (up.eps_xc - dn.eps_xc).abs() < 1e-14,
+            "GGA-PBE eps at {label} vs swap: {} vs {}",
+            up.eps_xc,
+            dn.eps_xc
+        );
+        assert!(
+            (up.de_dn[0] - dn.de_dn[1]).abs() < 1e-13,
+            "GGA-PBE de/dn_up at {label} vs swapped de/dn_dn: {} vs {}",
+            up.de_dn[0],
+            dn.de_dn[1]
+        );
+        assert!(
+            (up.de_dn[1] - dn.de_dn[0]).abs() < 1e-13,
+            "GGA-PBE de/dn_dn at {label} vs swapped de/dn_up: {} vs {}",
+            up.de_dn[1],
+            dn.de_dn[0]
+        );
+        for axis in 0..3 {
+            assert!(
+                (up.de_dgrad[0][axis] - dn.de_dgrad[1][axis]).abs() < 1e-13,
+                "GGA-PBE de/dgrad_up[{axis}] at {label}"
+            );
+            assert!(
+                (up.de_dgrad[1][axis] - dn.de_dgrad[0][axis]).abs() < 1e-13,
+                "GGA-PBE de/dgrad_dn[{axis}] at {label}"
+            );
+        }
+        assert!((up.v_sigma[0] - dn.v_sigma[2]).abs() < 1e-13);
+        assert!((up.v_sigma[1] - dn.v_sigma[1]).abs() < 1e-13);
+        assert!((up.v_sigma[2] - dn.v_sigma[0]).abs() < 1e-13);
+    }
+
+    // Fully polarized case explicitly, including the spin-flipped potentials.
+    let up = eval_gga_pbe(0.1, 0.1, 0.0, [0.03, -0.01, 0.02], [0.0; 3], rule);
+    let dn = eval_gga_pbe(0.1, 0.0, 0.1, [0.0; 3], [0.03, -0.01, 0.02], rule);
+    assert!((up.eps_xc - dn.eps_xc).abs() < 1e-14);
+    assert!((up.de_dn[0] - dn.de_dn[1]).abs() < 1e-13);
+    assert!((up.de_dn[1] - dn.de_dn[0]).abs() < 1e-13);
+    for axis in 0..3 {
+        assert!((up.de_dgrad[0][axis] - dn.de_dgrad[1][axis]).abs() < 1e-13);
+        assert!((up.de_dgrad[1][axis] - dn.de_dgrad[0][axis]).abs() < 1e-13);
+    }
+    assert!((up.v_sigma[0] - dn.v_sigma[2]).abs() < 1e-13);
+    assert!((up.v_sigma[1] - dn.v_sigma[1]).abs() < 1e-13);
+    assert!((up.v_sigma[2] - dn.v_sigma[0]).abs() < 1e-13);
+
+    // The reference rule is asymmetric where ζ < -0.99.
+    let ref_up = eval_gga_pbe(
+        1.0,
+        0.999,
+        0.001,
+        [0.04, -0.02, 0.03],
+        [0.02, 0.01, -0.01],
+        ZetaClampRule::Reference,
+    );
+    let ref_dn = eval_gga_pbe(
+        1.0,
+        0.001,
+        0.999,
+        [0.02, 0.01, -0.01],
+        [0.04, -0.02, 0.03],
+        ZetaClampRule::Reference,
+    );
+    assert!((ref_up.eps_xc - ref_dn.eps_xc).abs() > 1e-12);
 }

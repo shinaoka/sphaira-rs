@@ -16,7 +16,7 @@ use crate::spheres::AtomSpheres;
 use crate::test_util::max_finite_residual;
 use crate::xc::{
     AtomicXcQuadrature, DEFAULT_LEBEDEV_POINTS, LebedevRule, SUPPORTED_LEBEDEV_ORDERS,
-    XcFunctional, compute_atomic_xc_correction, compute_atomic_xc_grid_term,
+    XcFunctional, ZetaClampRule, compute_atomic_xc_correction, compute_atomic_xc_grid_term,
     compute_atomic_xc_quadrature_term, compute_u_h1, compute_u_xc, compute_xc_grid, eval_lda_ca_pz,
 };
 
@@ -378,6 +378,7 @@ fn atomic_xc_correction_two_atoms_cancels_egg_box_and_is_rank_independent() {
             &consts.initial_density,
             &consts.pcc_density,
             None,
+            ZetaClampRule::Symmetric,
         )
         .unwrap();
         (

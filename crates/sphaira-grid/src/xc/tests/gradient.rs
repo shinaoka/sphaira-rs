@@ -10,7 +10,7 @@ use crate::partition::GridPartition;
 use crate::plans::HaloPlan;
 use crate::spec::GridSpec;
 use crate::test_util::max_finite_residual;
-use crate::xc::{GradFit27, XcFunctional, compute_xc_grid};
+use crate::xc::{GradFit27, XcFunctional, ZetaClampRule, compute_xc_grid};
 
 #[test]
 fn grad_fit_27_exact_for_quadratic_polynomials_on_skewed_cell() {
@@ -173,6 +173,7 @@ fn gga_same_partition_different_fit_step_vector_returns_grid_mismatch() {
             &density,
             &pcc,
             Some((&halo, fit)),
+            ZetaClampRule::Symmetric,
         )
     };
     assert!(evaluate(&matching_fit).is_ok());
@@ -254,6 +255,7 @@ fn gga_pbe_two_pass_potential_matches_discrete_variational_derivative_on_skewed_
         &dens,
         &pcc,
         Some((&halo, &fit)),
+        ZetaClampRule::Symmetric,
     )
     .unwrap();
     let analytic_dir_deriv =
@@ -271,6 +273,7 @@ fn gga_pbe_two_pass_potential_matches_discrete_variational_derivative_on_skewed_
         &dens_p,
         &pcc,
         Some((&halo, &fit)),
+        ZetaClampRule::Symmetric,
     )
     .unwrap()
     .grid_energy
@@ -281,6 +284,7 @@ fn gga_pbe_two_pass_potential_matches_discrete_variational_derivative_on_skewed_
         &dens_m,
         &pcc,
         Some((&halo, &fit)),
+        ZetaClampRule::Symmetric,
     )
     .unwrap()
     .grid_energy
@@ -337,8 +341,28 @@ fn distributed_xc_grid_matches_across_ranks_including_empty_ranks_and_is_bitwise
             .unwrap();
 
     // Error checks: LDA rejects n_spin == 2; GGA rejects missing context.
-    assert!(compute_xc_grid(&SelfComm, XcFunctional::LdaCaPz, &d1, &pcc1, None).is_err());
-    assert!(compute_xc_grid(&SelfComm, XcFunctional::GgaPbe, &d1, &pcc1, None).is_err());
+    assert!(
+        compute_xc_grid(
+            &SelfComm,
+            XcFunctional::LdaCaPz,
+            &d1,
+            &pcc1,
+            None,
+            ZetaClampRule::Symmetric,
+        )
+        .is_err()
+    );
+    assert!(
+        compute_xc_grid(
+            &SelfComm,
+            XcFunctional::GgaPbe,
+            &d1,
+            &pcc1,
+            None,
+            ZetaClampRule::Symmetric,
+        )
+        .is_err()
+    );
 
     let ref_pbe = compute_xc_grid(
         &SelfComm,
@@ -346,9 +370,18 @@ fn distributed_xc_grid_matches_across_ranks_including_empty_ranks_and_is_bitwise
         &d1,
         &pcc1,
         Some((&halo1, &fit)),
+        ZetaClampRule::Symmetric,
     )
     .unwrap();
-    let ref_ca = compute_xc_grid(&SelfComm, XcFunctional::LsdaCaPz, &d1, &pcc1, None).unwrap();
+    let ref_ca = compute_xc_grid(
+        &SelfComm,
+        XcFunctional::LsdaCaPz,
+        &d1,
+        &pcc1,
+        None,
+        ZetaClampRule::Symmetric,
+    )
+    .unwrap();
 
     let ref_pbe_vu = ref_pbe.v_xc.gather_full(&SelfComm, Spin::new(0)).unwrap();
     let ref_pbe_vd = ref_pbe.v_xc.gather_full(&SelfComm, Spin::new(1)).unwrap();
@@ -382,10 +415,24 @@ fn distributed_xc_grid_matches_across_ranks_including_empty_ranks_and_is_bitwise
                     &[&pu_c, &pd_c],
                 )
                 .unwrap();
-                let pbe =
-                    compute_xc_grid(comm, XcFunctional::GgaPbe, &d, &pcc, Some((&halo, &fit_c)))
-                        .unwrap();
-                let ca = compute_xc_grid(comm, XcFunctional::LsdaCaPz, &d, &pcc, None).unwrap();
+                let pbe = compute_xc_grid(
+                    comm,
+                    XcFunctional::GgaPbe,
+                    &d,
+                    &pcc,
+                    Some((&halo, &fit_c)),
+                    ZetaClampRule::Symmetric,
+                )
+                .unwrap();
+                let ca = compute_xc_grid(
+                    comm,
+                    XcFunctional::LsdaCaPz,
+                    &d,
+                    &pcc,
+                    None,
+                    ZetaClampRule::Symmetric,
+                )
+                .unwrap();
                 let vu = pbe.v_xc.gather_full(comm, Spin::new(0)).unwrap();
                 let vd = pbe.v_xc.gather_full(comm, Spin::new(1)).unwrap();
                 let eps = pbe.eps_xc.gather_full(comm, Spin::new(0)).unwrap();

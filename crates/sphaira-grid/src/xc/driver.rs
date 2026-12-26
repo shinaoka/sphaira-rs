@@ -16,8 +16,8 @@ use crate::field::RealField;
 use crate::plans::{HaloBuffer, HaloPlan};
 use crate::xc::correction::AtomicXcCorrection;
 use crate::xc::functionals::{
-    PW_PBE_DENSITY_THRESHOLD, XcFunctional, eval_gga_pbe, eval_lda_ca_pz, eval_lsda_ca_pz,
-    eval_lsda_pw92,
+    PW_PBE_DENSITY_THRESHOLD, XcFunctional, ZetaClampRule, eval_gga_pbe, eval_lda_ca_pz,
+    eval_lsda_ca_pz, eval_lsda_pw92,
 };
 use crate::xc::gradient::GradFit27;
 
@@ -76,6 +76,9 @@ pub struct XcGridOutput {
 /// - For [`XcFunctional::GgaPbe`], `gga_ctx` must be `Some((halo_plan, grad_fit))`; the 27-point
 ///   fit is applied twice through `halo_plan` (once for `∇ñ_σ`, once for
 ///   `∇ · (∂e_xc / ∂∇ñ_σ)`). For LDA/LSDA functionals, `gga_ctx` is ignored.
+/// - `zeta_clamp`: `ζ` clamp rule for `LSDA-PW` and `GGA-PBE` correlation
+///   (`grid-poisson-xc.md` §4.3). Ignored for `LDA` and `LSDA-CA`. Use
+///   [`ZetaClampRule::Reference`] for comparisons with the reference fixtures.
 ///
 /// # Errors
 ///
@@ -92,7 +95,7 @@ pub struct XcGridOutput {
 /// ```
 /// use std::sync::Arc;
 /// use sphaira_comm::{SelfComm, SpeciesId, Spin};
-/// use sphaira_grid::{compute_xc_grid, GradFit27, GridPartition, GridSpec, HaloPlan, RealField, XcFunctional};
+/// use sphaira_grid::{compute_xc_grid, GradFit27, GridPartition, GridSpec, HaloPlan, RealField, XcFunctional, ZetaClampRule};
 /// use sphaira_structure::Structure;
 ///
 /// let cell = [[4.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 4.0]];
@@ -104,7 +107,14 @@ pub struct XcGridOutput {
 /// let pcc = RealField::zeros(spec, partition, 0, 1)?;
 /// let mut density = pcc.clone();
 /// density.spin_slice_mut(Spin::new(0)).fill(0.1);
-/// let xc = compute_xc_grid(&SelfComm, XcFunctional::GgaPbe, &density, &pcc, Some((&halo, &fit)))?;
+/// let xc = compute_xc_grid(
+///     &SelfComm,
+///     XcFunctional::GgaPbe,
+///     &density,
+///     &pcc,
+///     Some((&halo, &fit)),
+///     ZetaClampRule::default(),
+/// )?;
 /// assert!(xc.grid_energy.total < 0.0);
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
@@ -114,6 +124,7 @@ pub fn compute_xc_grid<C: Comm>(
     density: &RealField,
     pcc_density: &RealField,
     gga_ctx: Option<(&HaloPlan, &GradFit27)>,
+    zeta_clamp: ZetaClampRule,
 ) -> Result<XcGridOutput, GridError> {
     let n_spin = density.n_spin();
     if !functional.supports_spin_polarized() && n_spin == 2 {
@@ -133,7 +144,14 @@ pub fn compute_xc_grid<C: Comm>(
     let mut eps_xc = RealField::zeros(Arc::clone(&spec), Arc::clone(&partition), rank, 1)?;
 
     let local_u_xc: [f64; 2] = if !functional.is_gga() {
-        eval_lda_local(functional, density, pcc_density, &mut v_xc, &mut eps_xc)
+        eval_lda_local(
+            functional,
+            density,
+            pcc_density,
+            zeta_clamp,
+            &mut v_xc,
+            &mut eps_xc,
+        )
     } else {
         let (halo_plan, grad_fit) = gga_ctx.ok_or_else(|| GridError::InvalidParameter {
             detail: "GGA-PBE grid evaluation requires Some((halo_plan, grad_fit))".to_string(),
@@ -155,6 +173,7 @@ pub fn compute_xc_grid<C: Comm>(
             halo_plan,
             grad_fit,
             local_len,
+            zeta_clamp,
             &mut v_xc,
             &mut eps_xc,
         )?
@@ -180,6 +199,7 @@ fn eval_lda_local(
     functional: XcFunctional,
     density: &RealField,
     pcc_density: &RealField,
+    zeta_clamp: ZetaClampRule,
     v_xc: &mut RealField,
     eps_xc: &mut RealField,
 ) -> [f64; 2] {
@@ -195,7 +215,7 @@ fn eval_lda_local(
             let pt = match functional {
                 XcFunctional::LdaCaPz => eval_lda_ca_pz(2.0 * n_spin_eff),
                 XcFunctional::LsdaCaPz => eval_lsda_ca_pz(n_spin_eff, n_spin_eff),
-                XcFunctional::LsdaPw92 => eval_lsda_pw92(n_spin_eff, n_spin_eff),
+                XcFunctional::LsdaPw92 => eval_lsda_pw92(n_spin_eff, n_spin_eff, zeta_clamp),
                 XcFunctional::GgaPbe => unreachable!("GGA handled in eval_gga_pbe_distributed"),
             };
             eps_out[i] = pt.eps_xc;
@@ -217,7 +237,7 @@ fn eval_lda_local(
             let td = nd[i] + pd[i];
             let pt = match functional {
                 XcFunctional::LsdaCaPz => eval_lsda_ca_pz(tu, td),
-                XcFunctional::LsdaPw92 => eval_lsda_pw92(tu, td),
+                XcFunctional::LsdaPw92 => eval_lsda_pw92(tu, td, zeta_clamp),
                 XcFunctional::LdaCaPz | XcFunctional::GgaPbe => {
                     unreachable!("validated before calling eval_lda_local")
                 }
@@ -241,6 +261,7 @@ fn eval_gga_pbe_distributed<C: Comm>(
     halo_plan: &HaloPlan,
     grad_fit: &GradFit27,
     local_len: usize,
+    zeta_clamp: ZetaClampRule,
     v_xc: &mut RealField,
     eps_xc: &mut RealField,
 ) -> Result<[f64; 2], GridError> {
@@ -283,7 +304,7 @@ fn eval_gga_pbe_distributed<C: Comm>(
         for i in 0..local_len {
             let n_val_tot = 2.0 * val0[i];
             let t0 = til0[i];
-            let pt = eval_gga_pbe(n_val_tot, t0, t0, g0[i], g0[i]);
+            let pt = eval_gga_pbe(n_val_tot, t0, t0, g0[i], g0[i], zeta_clamp);
             eps_out[i] = pt.eps_xc;
             v0[i] = pt.de_dn[0];
             fx[i] = pt.de_dgrad[0][0];
@@ -309,7 +330,7 @@ fn eval_gga_pbe_distributed<C: Comm>(
             let n_val_tot = val_u[i] + val_d[i];
             let tu = til_u[i];
             let td = til_d[i];
-            let pt = eval_gga_pbe(n_val_tot, tu, td, gu[i], gd[i]);
+            let pt = eval_gga_pbe(n_val_tot, tu, td, gu[i], gd[i], zeta_clamp);
             eps_out[i] = pt.eps_xc;
             vu[i] = pt.de_dn[0];
             vd[i] = pt.de_dn[1];
@@ -471,11 +492,18 @@ pub fn compute_u_h1<C: Comm>(
 /// # let spec = Arc::new(GridSpec::from_divisions(&structure, [4; 3], None)?);
 /// # let pcc = RealField::zeros(spec.clone(), Arc::new(GridPartition::new(spec.divisions(), 1)?), 0, 1)?;
 /// use sphaira_comm::{SelfComm, Spin};
-/// use sphaira_grid::{compute_u_xc, compute_xc_grid, XcFunctional};
+/// use sphaira_grid::{compute_u_xc, compute_xc_grid, XcFunctional, ZetaClampRule};
 ///
 /// let mut density = pcc.clone();
 /// density.spin_slice_mut(Spin::new(0)).fill(0.125);
-/// let xc = compute_xc_grid(&SelfComm, XcFunctional::LdaCaPz, &density, &pcc, None)?;
+/// let xc = compute_xc_grid(
+///     &SelfComm,
+///     XcFunctional::LdaCaPz,
+///     &density,
+///     &pcc,
+///     None,
+///     ZetaClampRule::default(),
+/// )?;
 /// let energy = compute_u_xc(&SelfComm, &density, &pcc, &xc.eps_xc, None)?;
 /// assert_eq!(energy, xc.grid_energy);
 /// # Ok::<(), Box<dyn std::error::Error>>(())

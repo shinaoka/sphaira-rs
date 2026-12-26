@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 
 use sphaira_cli::{Input, run_scf};
 use sphaira_comm::SelfComm;
-use sphaira_grid::OrbitalPrecision;
+use sphaira_grid::{OrbitalPrecision, ZetaClampRule};
 use sphaira_scf::ScfResult;
 
 /// Gate on every compared energy (Ha).
@@ -51,7 +51,16 @@ fn run(
     } else {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/DFT_DATA19")
     };
-    run_scf(&input, &data, precision, &SelfComm, &mut std::io::sink()).unwrap()
+    // Fixture comparisons select the book §4.3 asymmetric ζ clamp rule.
+    run_scf(
+        &input,
+        &data,
+        precision,
+        ZetaClampRule::Reference,
+        &SelfComm,
+        &mut std::io::sink(),
+    )
+    .unwrap()
 }
 
 /// The `Name.  value` line of the converged energy decomposition in a `.out` file.
