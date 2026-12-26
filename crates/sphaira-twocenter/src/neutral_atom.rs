@@ -8,7 +8,7 @@ use std::sync::Arc;
 pub use sphaira_atomdata::{AtomicElectrostatics, HARTREE_GL_POINTS, atomic_hartree_at};
 use sphaira_atomdata::{
     BesselParams, DEFAULT_BUFFER_L, InnerBehavior, RadialTable, SpeciesData, real_ylm_into,
-    real_ylm_with_gradient, spherical_bessel_j,
+    real_ylm_with_gradient_into, spherical_bessel_j,
 };
 use sphaira_blocks::{BlockMatrix, col_major_index};
 use sphaira_comm::{Cell, PairId, Spin};
@@ -19,8 +19,8 @@ use crate::derivative::spherical_bessel_j_derivative;
 use crate::error::TwoCenterError;
 use crate::gaunt::{RealGauntTable, damping_factor};
 use crate::overlap_kinetic::{
-    OverlapBlockScratch, QuadratureGrid, ShellWaveTable, SpeciesBasisWaveTables,
-    TAU_ZERO_THRESHOLD, eval_overlap_block, overlap_and_kinetic_block_on_kgrid,
+    QuadratureGrid, ShellWaveTable, SpeciesBasisWaveTables, TAU_ZERO_THRESHOLD,
+    overlap_and_kinetic_block_on_kgrid, overlap_block_with_gradient_on_kgrid,
     validate_species_tables,
 };
 
@@ -413,7 +413,7 @@ impl VnaSameAtomScratch {
 /// * Otherwise evaluates the direct k-space formula of `neutral-atom.md` §4 on `k_grid_gl`.
 ///
 /// Values and gradients come from the same radial integrals; the radial derivative uses `j_L'`
-/// and the angular derivative uses [`real_ylm_with_gradient`] (Cartesian and regular at poles).
+/// and the angular derivative uses `real_ylm_with_gradient` (Cartesian and regular at poles).
 ///
 /// # Panics
 ///
@@ -447,8 +447,11 @@ pub(crate) fn eval_vna_same_atom_neighbor_add_into(
         return;
     }
 
+    let want_grad = out_grad.is_some();
     if dist < TAU_ZERO_THRESHOLD {
         // One-center term (K == I), evaluated as a wavenumber sum (`neutral-atom.md` §1.5 (vi)).
+        // The gradient at the origin comes from the linear `L = 1` term when `|l_a - l_b| = 1`.
+        let c1 = (3.0 / (4.0 * PI)).sqrt();
         let mut off_a = 0usize;
         for ia in 0..n_shells {
             let la = shells[ia].l;
@@ -457,15 +460,38 @@ pub(crate) fn eval_vna_same_atom_neighbor_add_into(
             for (ib, shell_b) in shells.iter().enumerate() {
                 let lb = shell_b.l;
                 let deg_b = 2 * lb + 1;
+                let p_list = &vna_i.same_atom_p_k[ia * n_shells + ib];
                 if la == lb {
                     // INVARIANT: for l_a == l_b the first entry of the list is L = 0.
-                    let pk0 = &vna_i.same_atom_p_k[ia * n_shells + ib][0].1;
+                    let pk0 = &p_list[0].1;
                     let val = 2.0 / PI
                         * (0..k_grid_gl.len())
                             .map(|q| k_grid_gl.w_k2[q] * vna_k.v_na_k[q] * pk0[q])
                             .sum::<f64>();
                     for mu in 0..deg_a {
                         out[col_major_index(off_a + mu, off_b + mu, n_i)] += val;
+                    }
+                }
+                if want_grad {
+                    for (big_l, pk) in p_list {
+                        if *big_l != 1 {
+                            continue;
+                        }
+                        let mut rad_p = 0.0;
+                        for (q, &pkq) in pk.iter().enumerate().take(k_grid_gl.len()) {
+                            rad_p += k_grid_gl.w_k2[q]
+                                * vna_k.v_na_k[q]
+                                * k_grid_gl.nodes[q]
+                                * (1.0 / 3.0)
+                                * pkq;
+                        }
+                        let coeff_p = 8.0 * rad_p;
+                        if let Some(ref mut grad) = out_grad {
+                            for e in gaunt.entries(la, lb, 1) {
+                                let idx = col_major_index(off_a + e.mu1, off_b + e.mu2, n_i);
+                                grad[idx][e.lambda] += coeff_p * e.coeff * c1;
+                            }
+                        }
                     }
                 }
                 off_b += deg_b;
@@ -478,7 +504,6 @@ pub(crate) fn eval_vna_same_atom_neighbor_add_into(
     let l_max = shells.iter().map(|s| s.l).max().unwrap_or(0);
     let big_l_max = 2 * l_max;
     let nk = k_grid_gl.len();
-    let want_grad = out_grad.is_some();
     scratch.prepare(big_l_max, nk, want_grad);
 
     let inv_dist = 1.0 / dist;
@@ -491,9 +516,12 @@ pub(crate) fn eval_vna_same_atom_neighbor_add_into(
     for big_l in 0..=big_l_max {
         let deg = 2 * big_l + 1;
         if want_grad {
-            let (values, gradients) = real_ylm_with_gradient(big_l, tau_ik);
-            scratch.ylm[big_l][..deg].copy_from_slice(&values);
-            scratch.ylm_grad[big_l][..deg].copy_from_slice(&gradients);
+            real_ylm_with_gradient_into(
+                big_l,
+                tau_ik,
+                &mut scratch.ylm[big_l][..deg],
+                &mut scratch.ylm_grad[big_l][..deg],
+            );
         } else {
             real_ylm_into(big_l, tau_ik, &mut scratch.ylm[big_l][..deg]);
         }
@@ -597,7 +625,7 @@ pub fn vna_same_atom_neighbor_add_into(
 /// to `τ_{IK}` into `out_value` and `out_grad` (`neutral-atom.md` §4, §7.2).
 ///
 /// Values and gradients come from the same radial integrals; the radial derivative uses `j_L'`
-/// and the angular derivative uses [`real_ylm_with_gradient`] (Cartesian and regular at poles).
+/// and the angular derivative uses `real_ylm_with_gradient` (Cartesian and regular at poles).
 ///
 /// # Panics
 ///
@@ -662,7 +690,7 @@ pub fn vna_projector_overlap_block(
 /// §7.1; `two-center-overlap-kinetic.md`, "Derivatives with respect to the interatomic vector").
 ///
 /// Writes the column-major `n_basis × n_proj` values into `out_value` and `∇_τ` into `out_grad`.
-/// Values and gradients come from the same [`eval_overlap_block`] evaluation.
+/// Values and gradients come from the same overlap-block evaluation.
 ///
 /// # Panics
 ///
@@ -680,8 +708,7 @@ pub fn vna_projector_overlap_block_with_gradient(
     out_value: &mut [f64],
     out_grad: &mut [[f64; 3]],
 ) {
-    let mut scratch = OverlapBlockScratch::new();
-    eval_overlap_block(
+    overlap_block_with_gradient_on_kgrid(
         basis_shells_k,
         proj_shells_k,
         r_cut,
@@ -689,10 +716,7 @@ pub fn vna_projector_overlap_block_with_gradient(
         k_grid_gl,
         gaunt,
         out_value,
-        None,
-        Some(out_grad),
-        None,
-        &mut scratch,
+        out_grad,
     );
 }
 

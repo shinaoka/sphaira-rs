@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use sphaira_atomdata::{
     BesselParams, SpeciesData, WaveNumberTable, radial_to_wavenumber, real_ylm_into,
-    real_ylm_with_gradient, spherical_bessel_j,
+    real_ylm_with_gradient_into, spherical_bessel_j,
 };
 use sphaira_blocks::{BlockMatrix, col_major_index};
 use sphaira_comm::{PairId, Spin};
@@ -203,7 +203,7 @@ impl SpeciesBasisWaveTables {
     }
 }
 
-/// Reusable scratch buffers for [`eval_overlap_block`], avoiding per-pair allocations in the
+/// Reusable scratch buffers for `eval_overlap_block`, avoiding per-pair allocations in the
 /// force contraction kernels.
 #[derive(Default)]
 pub(crate) struct OverlapBlockScratch {
@@ -261,7 +261,7 @@ impl OverlapBlockScratch {
 ///
 /// Writes the value block (column-major) into `out_s` (and `out_t` when `Some`) and, when
 /// requested, the gradient `∇_τ` of each entry into `out_ds` (and `out_dt`). The radial derivative
-/// uses `j_L'` and the angular derivative uses [`real_ylm_with_gradient`] (Cartesian and regular at
+/// uses `j_L'` and the angular derivative uses `real_ylm_with_gradient` (Cartesian and regular at
 /// the poles; `two-center-overlap-kinetic.md`, "Derivatives with respect to the interatomic
 /// vector"; `neutral-atom.md` §7.1–7.2).
 #[allow(clippy::too_many_arguments)]
@@ -312,9 +312,16 @@ pub(crate) fn eval_overlap_block(
         return;
     }
 
+    let want_t = out_t.is_some();
+    let want_ds = out_ds.is_some();
+    let want_dt = out_dt.is_some();
+    let want_grad = want_ds || want_dt;
+
     // Special case `tau < 1e-10` bohr (`two-center-overlap-kinetic.md`, "Special cases").
-    // Its value is independent of direction; the on-site derivative is zero.
+    // The value is direction-independent; the gradient of the `L = 1` term is the finite linear
+    // limit `j_1(kτ) Y_{1λ}(τ̂) → (k/3) c_1 τ_λ` (nonzero for shell pairs with `|l_a - l_b| = 1`).
     if dist < TAU_ZERO_THRESHOLD {
+        let c1 = (3.0 / (4.0 * PI)).sqrt();
         let mut off_a = 0usize;
         for sa in shells_a {
             let deg_a = 2 * sa.l + 1;
@@ -324,7 +331,6 @@ pub(crate) fn eval_overlap_block(
                 if sa.l == sb.l {
                     let mut i0 = 0.0;
                     let mut i2 = 0.0;
-                    let want_t = out_t.is_some();
                     for q in 0..k_grid.len() {
                         let prod = sa.values[q] * sb.values[q];
                         i0 += k_grid.w_k2[q] * prod;
@@ -342,17 +348,42 @@ pub(crate) fn eval_overlap_block(
                         }
                     }
                 }
+                if want_grad {
+                    for (big_l, entries) in gaunt.l_blocks(sa.l, sb.l) {
+                        if *big_l != 1 {
+                            continue;
+                        }
+                        let phase = two_center_phase(sa.l, sb.l, 1);
+                        let mut i0p = 0.0;
+                        let mut i2p = 0.0;
+                        for q in 0..k_grid.len() {
+                            let prod = sa.values[q] * sb.values[q];
+                            let kq = k_grid.nodes[q];
+                            i0p += k_grid.w_k2[q] * kq * (1.0 / 3.0) * prod;
+                            if want_dt {
+                                i2p += k_grid.w_k4[q] * kq * (1.0 / 3.0) * prod;
+                            }
+                        }
+                        let s_rad_p = 8.0 * phase * i0p;
+                        let t_rad_p = 4.0 * phase * i2p;
+                        for e in entries {
+                            let idx = col_major_index(off_a + e.mu1, off_b + e.mu2, n_a);
+                            let d = e.lambda;
+                            if let Some(ref mut ds) = out_ds {
+                                ds[idx][d] += s_rad_p * e.coeff * c1;
+                            }
+                            if let Some(ref mut dt) = out_dt {
+                                dt[idx][d] += t_rad_p * e.coeff * c1;
+                            }
+                        }
+                    }
+                }
                 off_b += deg_b;
             }
             off_a += deg_a;
         }
         return;
     }
-
-    let want_t = out_t.is_some();
-    let want_ds = out_ds.is_some();
-    let want_dt = out_dt.is_some();
-    let want_grad = want_ds || want_dt;
     let l_max_a = shells_a.iter().map(|s| s.l).max().unwrap_or(0);
     let l_max_b = shells_b.iter().map(|s| s.l).max().unwrap_or(0);
     let big_l_max = l_max_a + l_max_b;
@@ -366,9 +397,12 @@ pub(crate) fn eval_overlap_block(
     for big_l in 0..=big_l_max {
         let deg = 2 * big_l + 1;
         if want_grad {
-            let (values, gradients) = real_ylm_with_gradient(big_l, tau);
-            scratch.ylm[big_l][..deg].copy_from_slice(&values);
-            scratch.ylm_grad[big_l][..deg].copy_from_slice(&gradients);
+            real_ylm_with_gradient_into(
+                big_l,
+                tau,
+                &mut scratch.ylm[big_l][..deg],
+                &mut scratch.ylm_grad[big_l][..deg],
+            );
         } else {
             real_ylm_into(big_l, tau, &mut scratch.ylm[big_l][..deg]);
         }
@@ -533,9 +567,9 @@ pub fn overlap_and_kinetic_block_on_kgrid(
 /// and both gradients with respect to `tau = R_J + L - R_I`
 /// (`two-center-overlap-kinetic.md`, "Derivatives with respect to the interatomic vector").
 ///
-/// Values and gradients are produced together by [`eval_overlap_block`] from the same radial
+/// Values and gradients are produced together by `eval_overlap_block` from the same radial
 /// integrals; the radial derivative uses `j_L'` and the angular derivative uses
-/// [`real_ylm_with_gradient`] (regular at the poles).
+/// `real_ylm_with_gradient` (regular at the poles).
 ///
 /// # Panics
 ///

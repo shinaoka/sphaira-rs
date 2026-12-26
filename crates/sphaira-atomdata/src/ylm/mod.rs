@@ -97,35 +97,78 @@ fn norm(l: usize, m: usize) -> f64 {
     ((2 * l + 1) as f64 / (2.0 * PI) * ratio).sqrt()
 }
 
-/// Values (and gradients with respect to the unit vector `u`, treating `S` as the polynomial in
-/// `(x, y, z)` written above) of all components.
-fn core(l: usize, u: [f64; 3], want_grad: bool) -> (Vec<f64>, Vec<[f64; 3]>) {
-    let [x, y, z] = u;
-    let mut c = vec![0.0; l + 1];
-    let mut s = vec![0.0; l + 1];
-    c[0] = 1.0;
-    for m in 1..=l {
-        c[m] = x * c[m - 1] - y * s[m - 1];
-        s[m] = x * s[m - 1] + y * c[m - 1];
+/// Component `(m, kind)` at index `mu` in the ordering of [`component_order`], without allocating.
+fn component_at(l: usize, mu: usize) -> (usize, YlmKind) {
+    match l {
+        0 => (0, YlmKind::Zero),
+        1 => match mu {
+            0 => (1, YlmKind::Cos),
+            1 => (1, YlmKind::Sin),
+            _ => (0, YlmKind::Zero),
+        },
+        2 => match mu {
+            0 => (0, YlmKind::Zero),
+            1 => (2, YlmKind::Cos),
+            2 => (2, YlmKind::Sin),
+            3 => (1, YlmKind::Cos),
+            _ => (1, YlmKind::Sin),
+        },
+        _ => {
+            if mu == 0 {
+                (0, YlmKind::Zero)
+            } else if mu % 2 == 1 {
+                (mu.div_ceil(2), YlmKind::Cos)
+            } else {
+                (mu / 2, YlmKind::Sin)
+            }
+        }
     }
-    let comps = component_order(l);
-    let mut vals = Vec::with_capacity(comps.len());
-    let mut grads = Vec::with_capacity(if want_grad { comps.len() } else { 0 });
-    for YlmComponent { m, kind } in comps {
+}
+
+/// Values (and optionally gradients with respect to the unit vector `u`, treating `S` as the
+/// polynomial in `(x, y, z)`) written into caller-provided slices.
+fn core_into(
+    l: usize,
+    u: [f64; 3],
+    want_grad: bool,
+    values: &mut [f64],
+    mut grads: Option<&mut [[f64; 3]]>,
+) {
+    assert_eq!(values.len(), 2 * l + 1, "values must have 2l+1 entries");
+    if let Some(ref g) = grads {
+        assert_eq!(g.len(), 2 * l + 1, "gradients must have 2l+1 entries");
+    }
+    let [x, y, z] = u;
+    for mu in 0..=2 * l {
+        let (m, kind) = component_at(l, mu);
+        // c_m = Re(x+iy)^m, s_m = Im(x+iy)^m and their m-1 values.
+        let mut c = 1.0;
+        let mut s = 0.0;
+        let mut c_prev = 0.0;
+        let mut s_prev = 0.0;
+        for _ in 0..m {
+            c_prev = c;
+            s_prev = s;
+            let next_c = x * c - y * s;
+            let next_s = x * s + y * c;
+            c = next_c;
+            s = next_s;
+        }
         let n = norm(l, m);
         let q = legendre_deriv(l, m, z);
         let (cs, dcs_dx, dcs_dy) = match kind {
             YlmKind::Zero => (1.0, 0.0, 0.0),
-            YlmKind::Cos => (c[m], m as f64 * c[m - 1], -(m as f64) * s[m - 1]),
-            YlmKind::Sin => (s[m], m as f64 * s[m - 1], m as f64 * c[m - 1]),
+            YlmKind::Cos => (c, m as f64 * c_prev, -(m as f64) * s_prev),
+            YlmKind::Sin => (s, m as f64 * s_prev, m as f64 * c_prev),
         };
-        vals.push(n * q * cs);
+        values[mu] = n * q * cs;
         if want_grad {
             let dq = legendre_deriv(l, m + 1, z);
-            grads.push([n * q * dcs_dx, n * q * dcs_dy, n * dq * cs]);
+            if let Some(ref mut g) = grads {
+                g[mu] = [n * q * dcs_dx, n * q * dcs_dy, n * dq * cs];
+            }
         }
     }
-    (vals, grads)
 }
 
 /// Writes `S_{l mu}(r_hat)`, `mu = 0..2l+1` in the book's order, into `out`.
@@ -145,8 +188,7 @@ pub fn real_ylm_into(l: usize, dir: [f64; 3], out: &mut [f64]) {
         }
         return;
     }
-    let (v, _) = core(l, [dir[0] / r, dir[1] / r, dir[2] / r], false);
-    out.copy_from_slice(&v);
+    core_into(l, [dir[0] / r, dir[1] / r, dir[2] / r], false, out, None);
 }
 
 /// `S_{l mu}(r_hat)` for `mu = 0..2l+1` in the book's order.
@@ -181,24 +223,48 @@ pub fn real_ylm(l: usize, dir: [f64; 3]) -> Vec<f64> {
 /// assert!((g[0][0] - c).abs() < 1e-15);
 /// ```
 pub fn real_ylm_with_gradient(l: usize, r: [f64; 3]) -> (Vec<f64>, Vec<[f64; 3]>) {
+    let mut values = vec![0.0; 2 * l + 1];
+    let mut gradients = vec![[0.0; 3]; 2 * l + 1];
+    real_ylm_with_gradient_into(l, r, &mut values, &mut gradients);
+    (values, gradients)
+}
+
+/// Writes the values and Cartesian gradients of `S_{l mu}(r / |r|)` into caller-provided slices
+/// (the allocation-free form of [`real_ylm_with_gradient`]).
+///
+/// At `r = 0` the values follow [`real_ylm_into`] and all gradients are 0.
+///
+/// # Panics
+///
+/// If `values` or `gradients` does not have `2l + 1` entries.
+pub fn real_ylm_with_gradient_into(
+    l: usize,
+    r: [f64; 3],
+    values: &mut [f64],
+    gradients: &mut [[f64; 3]],
+) {
+    assert_eq!(values.len(), 2 * l + 1, "values must have 2l+1 entries");
+    assert_eq!(
+        gradients.len(),
+        2 * l + 1,
+        "gradients must have 2l+1 entries"
+    );
     let len = (r[0] * r[0] + r[1] * r[1] + r[2] * r[2]).sqrt();
     if len == 0.0 {
-        return (real_ylm(l, r), vec![[0.0; 3]; 2 * l + 1]);
+        real_ylm_into(l, r, values);
+        gradients.fill([0.0; 3]);
+        return;
     }
     let u = [r[0] / len, r[1] / len, r[2] / len];
-    let (vals, grads) = core(l, u, true);
-    let grads = grads
-        .into_iter()
-        .map(|g| {
-            let radial = g[0] * u[0] + g[1] * u[1] + g[2] * u[2];
-            [
-                (g[0] - radial * u[0]) / len,
-                (g[1] - radial * u[1]) / len,
-                (g[2] - radial * u[2]) / len,
-            ]
-        })
-        .collect();
-    (vals, grads)
+    core_into(l, u, true, values, Some(gradients));
+    for g in gradients.iter_mut() {
+        let radial = g[0] * u[0] + g[1] * u[1] + g[2] * u[2];
+        *g = [
+            (g[0] - radial * u[0]) / len,
+            (g[1] - radial * u[1]) / len,
+            (g[2] - radial * u[2]) / len,
+        ];
+    }
 }
 
 #[cfg(test)]

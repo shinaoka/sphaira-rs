@@ -423,6 +423,18 @@ impl PairGraph {
     ///
     /// If `pair.index() >= self.n_pairs()`.
     pub fn common_neighbors(&self, pair: PairId) -> Vec<(PairId, PairId)> {
+        let mut out = Vec::new();
+        self.common_neighbors_into(pair, &mut out);
+        out
+    }
+
+    /// Same as [`Self::common_neighbors`], writing the result into `out` (cleared first) so a
+    /// caller iterating over many pairs can reuse one buffer.
+    ///
+    /// # Panics
+    ///
+    /// If `pair.index() >= self.n_pairs()`.
+    pub fn common_neighbors_into(&self, pair: PairId, out: &mut Vec<(PairId, PairId)>) {
         let row_i = self.pair_row(pair);
         let row_j = self.pair_col(pair);
         let lj = self.pair_cell(pair).get();
@@ -430,7 +442,7 @@ impl PairGraph {
         let range_i = self.row_pair_range(row_i);
         let range_j = self.row_pair_range(row_j);
 
-        let mut out = Vec::new();
+        out.clear();
         let mut a = range_i.start;
         let mut b = range_j.start;
 
@@ -461,7 +473,6 @@ impl PairGraph {
                 }
             }
         }
-        out
     }
 }
 

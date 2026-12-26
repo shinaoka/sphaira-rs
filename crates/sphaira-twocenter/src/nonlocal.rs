@@ -13,8 +13,8 @@ use crate::contract::BatchedProjectorContractions;
 use crate::error::TwoCenterError;
 use crate::gaunt::{RealGauntTable, damping_factor};
 use crate::overlap_kinetic::{
-    OverlapBlockScratch, QuadratureGrid, ShellWaveTable, SpeciesBasisWaveTables,
-    eval_overlap_block, overlap_and_kinetic_block_on_kgrid, validate_species_tables,
+    QuadratureGrid, ShellWaveTable, SpeciesBasisWaveTables, overlap_and_kinetic_block_on_kgrid,
+    overlap_block_with_gradient_on_kgrid, validate_species_tables,
 };
 
 #[cfg(test)]
@@ -99,7 +99,7 @@ pub fn projector_overlap_block(
 /// `two-center-overlap-kinetic.md`, "Derivatives with respect to the interatomic vector").
 ///
 /// Writes the column-major `n_basis × n_proj` values into `out_value` and `∇_τ` into `out_grad`.
-/// Values and gradients come from the same [`eval_overlap_block`] evaluation.
+/// Values and gradients come from the same overlap-block evaluation.
 ///
 /// # Panics
 ///
@@ -117,8 +117,7 @@ pub fn projector_overlap_block_with_gradient(
     out_value: &mut [f64],
     out_grad: &mut [[f64; 3]],
 ) {
-    let mut scratch = OverlapBlockScratch::new();
-    eval_overlap_block(
+    overlap_block_with_gradient_on_kgrid(
         basis_shells,
         proj_shells,
         r_cut,
@@ -126,10 +125,7 @@ pub fn projector_overlap_block_with_gradient(
         k_grid,
         gaunt,
         out_value,
-        None,
-        Some(out_grad),
-        None,
-        &mut scratch,
+        out_grad,
     );
 }
 

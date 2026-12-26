@@ -553,6 +553,7 @@ pub fn compute_vnl_forces<C: Comm>(
     let mut da_jk_buf: Vec<[f64; 3]> = Vec::new();
     let mut u_buf: Vec<f64> = Vec::new();
     let mut v_buf: Vec<f64> = Vec::new();
+    let mut common_buf: Vec<(sphaira_comm::PairId, sphaira_comm::PairId)> = Vec::new();
     let mut local = vec![[0.0f64; 3]; structure.n_atoms()];
 
     for local_idx in 0..rho.n_local_pairs() {
@@ -584,7 +585,8 @@ pub fn compute_vnl_forces<C: Comm>(
         };
 
         let mut tr_rho_h = 0.0f64;
-        for (pair_ik, pair_jk) in graph.common_neighbors(pair) {
+        graph.common_neighbors_into(pair, &mut common_buf);
+        for &(pair_ik, pair_jk) in &common_buf {
             let k_atom = graph.pair_col(pair_ik);
             let nl_k = &species_nl[structure.species(k_atom).index()];
             if nl_k.n_channels == 0 {
@@ -748,6 +750,7 @@ pub fn compute_vna_forces<C: Comm>(
     let mut same_grad_buf: Vec<[f64; 3]> = Vec::new();
     let mut u_buf: Vec<f64> = Vec::new();
     let mut v_buf: Vec<f64> = Vec::new();
+    let mut common_buf: Vec<(sphaira_comm::PairId, sphaira_comm::PairId)> = Vec::new();
     let mut local = vec![[0.0f64; 3]; structure.n_atoms()];
 
     for local_idx in 0..rho.n_local_pairs() {
@@ -833,7 +836,8 @@ pub fn compute_vna_forces<C: Comm>(
         };
 
         let mut tr_rho_h = 0.0f64;
-        for (pair_ik, pair_jk) in graph.common_neighbors(pair) {
+        graph.common_neighbors_into(pair, &mut common_buf);
+        for &(pair_ik, pair_jk) in &common_buf {
             let k_atom = graph.pair_col(pair_ik);
             let vna_k = &species_vna[structure.species(k_atom).index()];
             if vna_k.channel_inv_c.is_empty() {

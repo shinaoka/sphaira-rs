@@ -3,7 +3,7 @@ use std::sync::{Arc, OnceLock};
 
 use sphaira_atomdata::{BesselParams, SpeciesData};
 use sphaira_blocks::{BlockMatrix, col_major_index};
-use sphaira_comm::{Comm, SelfComm, SimComm, SpeciesId, Spin};
+use sphaira_comm::{AtomId, Cell, Comm, SelfComm, SimComm, SpeciesId, Spin};
 use sphaira_structure::{AtomPartition, OrbitalLayout, PairGraph, Structure};
 
 use super::*;
@@ -48,14 +48,22 @@ fn fixture() -> &'static (Vec<SpeciesData>, TwoCenterTables) {
     })
 }
 
-fn make_structure(positions: Vec<[f64; 3]>) -> Structure {
+fn make_structure_with_lattice(lattice: [[f64; 3]; 3], positions: Vec<[f64; 3]>) -> Structure {
+    let n_atoms = positions.len();
     Structure::new(
-        [[30.0, 0.0, 0.0], [0.0, 30.0, 0.0], [0.0, 0.0, 30.0]],
+        lattice,
         positions,
-        vec![SpeciesId::new(0); 3],
-        vec![[2.0, 2.0]; 3],
+        vec![SpeciesId::new(0); n_atoms],
+        vec![[2.0, 2.0]; n_atoms],
     )
     .unwrap()
+}
+
+fn make_structure(positions: Vec<[f64; 3]>) -> Structure {
+    make_structure_with_lattice(
+        [[30.0, 0.0, 0.0], [0.0, 30.0, 0.0], [0.0, 0.0, 30.0]],
+        positions,
+    )
 }
 
 fn pseudo(seed: u64, pair: usize, a: usize, b: usize) -> f64 {
@@ -240,7 +248,77 @@ fn first_l1_offset(shells: &[crate::overlap_kinetic::ShellWaveTable]) -> Option<
 }
 
 fn max_abs_residual(residuals: &[f64]) -> f64 {
-    residuals.iter().fold(0.0f64, |acc, &x| acc.max(x.abs()))
+    assert!(!residuals.is_empty(), "no residuals to check");
+    let mut max = 0.0f64;
+    for &x in residuals {
+        assert!(x.is_finite(), "non-finite residual {x}");
+        max = max.max(x.abs());
+    }
+    max
+}
+
+#[test]
+fn f32_projector_force_contraction_matches_mixed_precision_oracle() {
+    let n_i = 2usize;
+    let n_j = 2usize;
+    let n_p = 2usize;
+    let rho = [0.3, -0.2, 0.15, 0.4];
+    let a = [1.2, -0.7, 0.35, 0.9];
+    let b = [0.5, 0.8, -0.4, 1.1];
+    let da = [
+        [0.1, -0.2, 0.3],
+        [-0.4, 0.5, 0.6],
+        [0.7, -0.8, 0.9],
+        [-1.0, 1.1, -1.2],
+    ];
+    let db = [
+        [0.2, 0.3, -0.1],
+        [0.4, -0.5, 0.6],
+        [-0.7, 0.8, 0.9],
+        [1.0, -1.1, 0.2],
+    ];
+    let weights = [-0.75, 1.25];
+    let mut u_buf = Vec::new();
+    let mut v_buf = Vec::new();
+    let (cik, cjk, tr_h) = contract_projector_derivatives(
+        n_i,
+        n_j,
+        n_p,
+        &rho,
+        &a,
+        &da,
+        &b,
+        &db,
+        &weights,
+        VnaOverlapPrecision::F32,
+        &mut u_buf,
+        &mut v_buf,
+    );
+    let mut o_cik = [0.0f64; 3];
+    let mut o_cjk = [0.0f64; 3];
+    let mut o_tr = 0.0f64;
+    for bi in 0..n_j {
+        for ai in 0..n_i {
+            let r = rho[ai + bi * n_i];
+            for q in 0..n_p {
+                let w = weights[q];
+                let av = a[ai + q * n_i] as f32;
+                let bv = b[bi + q * n_j] as f32;
+                o_tr += r * ((av * bv) as f64) * w;
+                for d in 0..3 {
+                    let dav = da[ai + q * n_i][d] as f32;
+                    let dbv = db[bi + q * n_j][d] as f32;
+                    o_cik[d] += r * ((dav * bv) as f64) * w;
+                    o_cjk[d] += r * ((av * dbv) as f64) * w;
+                }
+            }
+        }
+    }
+    for d in 0..3 {
+        assert!((cik[d] - o_cik[d]).abs() < 1e-15);
+        assert!((cjk[d] - o_cjk[d]).abs() < 1e-15);
+    }
+    assert!((tr_h - o_tr).abs() < 1e-15);
 }
 
 #[test]
@@ -254,7 +332,12 @@ fn overlap_kinetic_and_projector_block_gradients_match_finite_differences() {
     let mut ds = vec![[0.0; 3]; n * n];
     let mut dt = vec![[0.0; 3]; n * n];
 
-    let taus = [[0.7, -0.45, 0.85], [0.0, 0.0, 1.7], [0.0, 0.0, -2.1]];
+    let taus = [
+        [0.7, -0.45, 0.85],
+        [0.0, 0.0, 1.7],
+        [0.0, 0.0, -2.1],
+        [0.0, 0.0, 0.0],
+    ];
     let h = 1e-6;
     let mut residuals = Vec::new();
     for tau in taus {
@@ -330,7 +413,7 @@ fn nonlocal_and_vna_projector_gradients_match_finite_differences() {
     let n_nl = nl.n_channels;
     let n_proj = vna.channel_inv_c.len();
     let h = 1e-6;
-    let taus = [[0.6, -0.3, 0.4], [0.0, 0.0, 1.3]];
+    let taus = [[0.6, -0.3, 0.4], [0.0, 0.0, 1.3], [0.0, 0.0, 0.0]];
     let mut residuals = Vec::new();
 
     for tau in taus {
@@ -514,6 +597,7 @@ fn overlap_block_with_gradient_wrapper_matches() {
 
 struct ForceCase {
     structure: Structure,
+    lattice: [[f64; 3]; 3],
     positions: Vec<[f64; 3]>,
     graph: Arc<PairGraph>,
     layout: Arc<OrbitalLayout>,
@@ -528,8 +612,24 @@ fn make_force_case(
     seed_rho: u64,
     seed_eps: u64,
 ) -> ForceCase {
+    make_force_case_with_lattice(
+        [[30.0, 0.0, 0.0], [0.0, 30.0, 0.0], [0.0, 0.0, 30.0]],
+        positions,
+        n_spin,
+        seed_rho,
+        seed_eps,
+    )
+}
+
+fn make_force_case_with_lattice(
+    lattice: [[f64; 3]; 3],
+    positions: Vec<[f64; 3]>,
+    n_spin: usize,
+    seed_rho: u64,
+    seed_eps: u64,
+) -> ForceCase {
     let (species, _) = fixture();
-    let structure = make_structure(positions.clone());
+    let structure = make_structure_with_lattice(lattice, positions.clone());
     let layout = Arc::new(OrbitalLayout::new(&structure, species).unwrap());
     let graph = Arc::new(PairGraph::from_species(&structure, species).unwrap());
     let partition = Arc::new(AtomPartition::new(&structure, &layout, &graph, 1).unwrap());
@@ -554,6 +654,7 @@ fn make_force_case(
     );
     ForceCase {
         structure,
+        lattice,
         positions,
         graph,
         layout,
@@ -566,7 +667,7 @@ fn make_force_case(
 fn displaced_case(case: &ForceCase, atom: usize, axis: usize, delta: f64) -> Structure {
     let mut pos = case.positions.clone();
     pos[atom][axis] += delta;
-    make_structure(pos)
+    make_structure_with_lattice(case.lattice, pos)
 }
 
 fn sum_forces(forces: &[[f64; 3]]) -> [f64; 3] {
@@ -1101,28 +1202,26 @@ fn twocenter_forces_are_rank_independent_and_bitwise_repeatable() {
     for (term, forces) in ref_forces.iter().enumerate() {
         assert_sum_zero(&format!("rank-1 term {term}"), forces);
     }
-    // Repeated run is bitwise identical.
-    let repeat_run = SimComm::run(1, |comm| compute(comm, &part1));
-    for (term, forces) in ref_forces.iter().enumerate() {
-        for (atom, force) in forces.iter().enumerate() {
-            for (axis, &value) in force.iter().enumerate() {
-                assert_eq!(
-                    value.to_bits(),
-                    repeat_run[0][term][atom][axis].to_bits(),
-                    "term {term} atom {atom} axis {axis} changed between identical runs"
-                );
-            }
-        }
-    }
 
-    for p in [2usize, 3, 5] {
-        let part = Arc::new(AtomPartition::new(&structure, &layout, &graph, p).unwrap());
+    for p in [1usize, 2, 3, 4, 5] {
+        let part = if p == 1 {
+            Arc::clone(&part1)
+        } else {
+            Arc::new(AtomPartition::new(&structure, &layout, &graph, p).unwrap())
+        };
         let runs = SimComm::run(p, |comm| compute(comm, &part));
-        // All ranks agree bitwise with each other.
-        for (rank, rank_forces) in runs.iter().enumerate().skip(1) {
+        let repeat = SimComm::run(p, |comm| compute(comm, &part));
+        // Every rank count is bitwise repeatable across runs, and all ranks agree bitwise.
+        for (rank, rank_forces) in runs.iter().enumerate() {
             for (term, forces) in rank_forces.iter().enumerate() {
                 for (atom, force) in forces.iter().enumerate() {
                     for (axis, &value) in force.iter().enumerate() {
+                        assert!(value.is_finite(), "P={p} non-finite force");
+                        assert_eq!(
+                            value.to_bits(),
+                            repeat[rank][term][atom][axis].to_bits(),
+                            "P={p} term {term} atom {atom} axis {axis} changed between identical runs"
+                        );
                         assert_eq!(
                             runs[0][term][atom][axis].to_bits(),
                             value.to_bits(),
@@ -1137,7 +1236,9 @@ fn twocenter_forces_are_rank_independent_and_bitwise_repeatable() {
         for (term, forces) in runs[0].iter().enumerate() {
             for (atom, force) in forces.iter().enumerate() {
                 for (axis, &value) in force.iter().enumerate() {
-                    max_diff = max_diff.max((value - ref_forces[term][atom][axis]).abs());
+                    let reference = ref_forces[term][atom][axis];
+                    assert!(reference.is_finite(), "P=1 non-finite force");
+                    max_diff = max_diff.max((value - reference).abs());
                 }
             }
         }
@@ -1218,5 +1319,147 @@ fn same_atom_vna_force_on_neighbor_atom_matches_finite_difference() {
     assert!(
         max_res < 1e-7,
         "same-atom V_NA neighbor force residual {max_res:.3e} Ha/bohr"
+    );
+}
+
+#[test]
+fn periodic_image_forces_match_finite_difference() {
+    let (_, tables) = fixture();
+    let lattice = [[4.5, 0.0, 0.0], [0.0, 4.5, 0.0], [0.0, 0.0, 4.5]];
+    let case =
+        make_force_case_with_lattice(lattice, vec![[0.4, 0.3, 0.2], [1.7, 1.0, 0.6]], 1, 307, 331);
+    let zero = Cell::new([0, 0, 0]);
+    assert!(
+        case.graph
+            .row_pairs(AtomId::new(0))
+            .any(|p| case.graph.pair_col(p) == AtomId::new(0) && case.graph.pair_cell(p) != zero),
+        "periodic test must contain a nonzero-cell self-image pair"
+    );
+    assert!(
+        case.graph
+            .row_pairs(AtomId::new(0))
+            .any(|p| case.graph.pair_col(p) == AtomId::new(1)),
+        "periodic test must contain distinct-atom pairs"
+    );
+    let n_spin = 1;
+    let pulay = compute_pulay_forces(
+        &SelfComm,
+        &case.structure,
+        Arc::clone(&case.graph),
+        Arc::clone(&case.layout),
+        Arc::clone(&case.partition),
+        n_spin,
+        &tables.species_basis,
+        &tables.k_grid_uniform,
+        &tables.gaunt,
+        &case.epsilon,
+    )
+    .unwrap();
+    let kinetic = compute_kinetic_forces(
+        &SelfComm,
+        &case.structure,
+        Arc::clone(&case.graph),
+        Arc::clone(&case.layout),
+        Arc::clone(&case.partition),
+        n_spin,
+        &tables.species_basis,
+        &tables.k_grid_uniform,
+        &tables.gaunt,
+        &case.rho,
+    )
+    .unwrap();
+    let vnl = compute_vnl_forces(
+        &SelfComm,
+        &case.structure,
+        Arc::clone(&case.graph),
+        Arc::clone(&case.layout),
+        Arc::clone(&case.partition),
+        n_spin,
+        &tables.species_basis,
+        &tables.species_nl,
+        &tables.k_grid_uniform,
+        &tables.gaunt,
+        &case.rho,
+    )
+    .unwrap();
+    let vna = compute_vna_forces(
+        &SelfComm,
+        &case.structure,
+        Arc::clone(&case.graph),
+        Arc::clone(&case.layout),
+        Arc::clone(&case.partition),
+        n_spin,
+        &tables.species_basis,
+        &tables.species_vna,
+        &tables.k_grid_gl,
+        &tables.gaunt,
+        &case.rho,
+    )
+    .unwrap();
+    assert_sum_zero("periodic pulay", &pulay);
+    assert_sum_zero("periodic kinetic", &kinetic);
+    assert_sum_zero("periodic V_NL", &vnl);
+    assert_sum_zero("periodic V_NA", &vna);
+    let combined: Vec<[f64; 3]> = (0..2)
+        .map(|i| {
+            [
+                pulay[i][0] + kinetic[i][0] + vnl[i][0] + vna[i][0],
+                pulay[i][1] + kinetic[i][1] + vnl[i][1] + vna[i][1],
+                pulay[i][2] + kinetic[i][2] + vnl[i][2] + vna[i][2],
+            ]
+        })
+        .collect();
+    let total_energy = |structure: &Structure| -> f64 {
+        let et = energy_kinetic(
+            structure,
+            Arc::clone(&case.graph),
+            Arc::clone(&case.layout),
+            Arc::clone(&case.partition),
+            n_spin,
+            tables,
+            &case.rho,
+        );
+        let enl = energy_vnl(
+            structure,
+            Arc::clone(&case.graph),
+            Arc::clone(&case.layout),
+            Arc::clone(&case.partition),
+            n_spin,
+            tables,
+            &case.rho,
+        );
+        let ena = energy_vna(
+            structure,
+            Arc::clone(&case.graph),
+            Arc::clone(&case.layout),
+            Arc::clone(&case.partition),
+            n_spin,
+            tables,
+            &case.rho,
+        );
+        let es = energy_overlap(
+            structure,
+            Arc::clone(&case.graph),
+            Arc::clone(&case.layout),
+            Arc::clone(&case.partition),
+            n_spin,
+            tables,
+            &case.epsilon,
+        );
+        et + enl + ena - es
+    };
+    let h = 1e-5;
+    let mut residuals = Vec::new();
+    for (axis, &value) in combined[0].iter().enumerate() {
+        let sp = displaced_case(&case, 0, axis, h);
+        let sm = displaced_case(&case, 0, axis, -h);
+        let fd = -(total_energy(&sp) - total_energy(&sm)) / (2.0 * h);
+        residuals.push(value - fd);
+    }
+    let max_res = max_abs_residual(&residuals);
+    eprintln!("periodic combined force max residual {max_res:.3e} Ha/bohr");
+    assert!(
+        max_res < 1e-7,
+        "periodic combined force residual {max_res:.3e} Ha/bohr"
     );
 }
