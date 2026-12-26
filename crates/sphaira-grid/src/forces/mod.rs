@@ -640,6 +640,8 @@ pub fn compute_atomic_xc_grid_term_forces<C: Comm>(
         let range = spheres.atom_range(li);
         let disps = spheres.atom_point_disps(li);
         let mut force = [0.0f64; 3];
+        // contraction-kernel-ok: scalar three-component force accumulation over sphere points;
+        // this is a weighted sum of radial gradients, not a dense tensor contraction.
         for (q, &disp) in disps.iter().enumerate() {
             let pt = range.start + q;
             let n_hat = sphere_na[pt] + sphere_pcc[pt];
@@ -767,7 +769,6 @@ pub fn compute_atomic_xc_quadrature_term_forces<C: Comm>(
         if neighbors.is_empty() {
             continue;
         }
-        grad_buf.clear();
         grad_buf.resize(neighbors.len(), [0.0; 3]);
 
         let half_rc = 0.5 * rc_i;
@@ -804,6 +805,8 @@ pub fn compute_atomic_xc_quadrature_term_forces<C: Comm>(
                 if w == 0.0 {
                     continue;
                 }
+                // contraction-kernel-ok: scalar pair-force accumulation over quadrature points
+                // and neighbour images; no dense tensor contraction is involved.
                 for (idx, &(_, _, _, atom_j)) in neighbors.iter().enumerate() {
                     // A periodic image of the central atom moves with it, so its relative
                     // displacement is constant and its pair force cancels.
