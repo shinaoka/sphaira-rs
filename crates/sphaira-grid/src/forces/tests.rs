@@ -1184,9 +1184,11 @@ fn atomic_xc_correction_forces_match_finite_differences_with_partial_core() {
     let spec =
         Arc::new(GridSpec::from_divisions(&structure, [10, 10, 10], Some([0.0; 3])).unwrap());
     let gpart = Arc::new(GridPartition::new(spec.divisions(), 1).unwrap());
-    // 64 radial x 194 Lebedev avoids a quadrature point crossing a neighbour's hard r_c
-    // cutoff inside the ±1e-4 displacement; the hard cut can otherwise add a small jump
-    // (see the PR note on r_c limiting the finite-difference agreement).
+    // 64 radial x 194 Lebedev avoids a quadrature point crossing the PZ81 correlation
+    // branch at r_s = 1 (n ~ 0.2387 bohr^-3) inside the ±1e-4 displacement; the book's
+    // §4.2 coefficients jump by 3.2066e-5 Ha there. The hard r_c cut is not the cause:
+    // the largest density at r_c is the C partial core at 8.8e-10 bohr^-3 (n^a ~ -6e-15
+    // for C and -5e-12 for H), so it does not limit agreement at the 1e-6 level here.
     let quad = AtomicXcQuadrature {
         n_radial: 64,
         n_lebedev: 194,
@@ -1302,7 +1304,7 @@ fn atomic_xc_correction_forces_match_finite_differences_with_partial_core() {
         "grid correction force finite-difference residual {grid_res:.3e} Ha/bohr"
     );
     assert!(
-        atomic_res < 1e-6,
+        atomic_res < 1e-8,
         "quadrature correction force finite-difference residual {atomic_res:.3e} Ha/bohr"
     );
     assert!(
