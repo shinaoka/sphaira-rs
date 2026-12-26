@@ -4,7 +4,7 @@
 
 use std::f64::consts::{PI, TAU};
 
-use sphaira_comm::{Cell, Comm};
+use sphaira_comm::{AtomId, Cell, Comm};
 use sphaira_structure::{AtomPartition, FrozenSettings, PairGraph, Structure};
 
 use crate::error::TwoCenterError;
@@ -518,14 +518,22 @@ pub fn compute_pair_energy_forces<C: Comm>(
     let mut gathered = vec![0.0f64; counts.iter().sum()];
     comm.allgatherv(local.as_flattened(), &counts, &mut gathered);
 
-    let mut forces = vec![[0.0f64; 3]; structure.n_atoms()];
+    let mut rank_offsets = Vec::with_capacity(counts.len());
     let mut offset = 0usize;
-    for (rank, &count) in counts.iter().enumerate() {
-        for (k, &atom) in partition.local_atoms(rank).iter().enumerate() {
-            let base = offset + 3 * k;
-            forces[atom.index()] = [gathered[base], gathered[base + 1], gathered[base + 2]];
-        }
+    for &count in &counts {
+        rank_offsets.push(offset);
         offset += count;
+    }
+    let mut rank_seen = vec![0usize; counts.len()];
+    let mut forces = Vec::with_capacity(structure.n_atoms());
+    for atom_index in 0..structure.n_atoms() {
+        let atom = AtomId::new(atom_index);
+        let rank = partition.owner(atom);
+        let k = rank_seen[rank];
+        debug_assert_eq!(partition.local_atoms(rank)[k], atom);
+        let base = rank_offsets[rank] + 3 * k;
+        forces.push([gathered[base], gathered[base + 1], gathered[base + 2]]);
+        rank_seen[rank] += 1;
     }
     Ok(forces)
 }

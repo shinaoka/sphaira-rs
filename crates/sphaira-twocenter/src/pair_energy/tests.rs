@@ -54,22 +54,7 @@ fn coulomb_pair_integral_matches_analytic_gaussian_charges() {
 
 #[test]
 fn pair_energy_isolated_cutoff_and_distributed_with_frozen_s_ij() {
-    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/DFT_DATA19");
-    let c = SpeciesData::from_files(
-        "C5.0-s1p1",
-        false,
-        &data.join("PAO"),
-        &data.join("VPS/C_PBE19.vps"),
-    )
-    .unwrap();
-    let h = SpeciesData::from_files(
-        "H5.0-s1",
-        false,
-        &data.join("PAO"),
-        &data.join("VPS/H_PBE19.vps"),
-    )
-    .unwrap();
-    let species = [c, h];
+    let species = load_ch_species();
     let electro: Vec<AtomicElectrostatics> = species
         .iter()
         .map(|s| AtomicElectrostatics::build(s).unwrap())
