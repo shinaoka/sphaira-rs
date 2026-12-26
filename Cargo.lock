@@ -1139,6 +1139,7 @@ dependencies = [
 name = "sphaira-cli"
 version = "0.0.0"
 dependencies = [
+ "rsmpi-rt",
  "sphaira-atomdata",
  "sphaira-comm",
  "sphaira-grid",
