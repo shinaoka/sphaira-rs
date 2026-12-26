@@ -108,11 +108,29 @@ fixtures; see [Known deviations](#known-deviations).
 
 ### Known deviations
 
-- **Ndia2 forces.** The reference-force gate is `1e-7` Ha/bohr. Ten of the eleven reference systems pass it, with a
-largest deviation of `4.6e-8` Ha/bohr; Ndia2 (band) is off by `3.3e-6` Ha/bohr, so `fixture_ndia2_forces` does not pass.
-That is an accepted known deviation, not a passing test, and the gate is unchanged. Sphaira's analytic Ndia2 forces
-agree with its own finite-difference check to `4.9e-8` Ha/bohr, so internal consistency holds and the open question is
-on the reference side.
+The reference-force gate is `1e-7` Ha/bohr. Ten of the eleven reference systems pass it; Ndia2 (band) is the single
+known deviation, tracked as
+[ab-initio-common-rust-substrate#13](https://github.com/shinaoka/ab-initio-common-rust-substrate/issues/13). The table
+gives the maximum absolute difference `|F_sphaira - F_reference|` per system where it was recorded; for the other ten
+systems only the gate status was recorded, and the largest difference among them is `4.6e-8` Ha/bohr.
+
+| System | Max \|F_sphaira - F_reference\| (Ha/bohr) | Gate (`1e-7` Ha/bohr) |
+| --- | --- | --- |
+| H2 | not recorded | pass |
+| H2O | not recorded | pass |
+| Methane | not recorded | pass |
+| Methane_VNA_off | not recorded | pass |
+| Benzene | not recorded | pass |
+| Ndia2 | `3.3e-6` | fail (known deviation) |
+| Graphite4 | not recorded | pass |
+| GaAs | not recorded | pass |
+| Cr2 | not recorded | pass |
+| Mol_MnO | not recorded | pass |
+| HMn | not recorded | pass |
+
+`fixture_ndia2_forces` therefore does not pass: that is an accepted known deviation, not a passing test, and the gate
+is unchanged. Sphaira's analytic Ndia2 forces agree with its own finite-difference check to `4.9e-8` Ha/bohr, so
+internal consistency holds and the open question is on the reference side.
 
 First goal: a self-consistent field (SCF) calculation (Cluster and Band, non-spin-polarized and collinear spin,
 LDA and GGA-PBE) whose total energy agrees with the reference implementation on small systems.
