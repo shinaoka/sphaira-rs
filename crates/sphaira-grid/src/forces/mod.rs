@@ -110,6 +110,8 @@ fn eval_pair_weight(
     phi_j_t: &Tensor,
     rho_block: &[f64],
 ) -> Result<Vec<f64>, GridError> {
+    #[cfg(test)]
+    tests::late_failure::injected_failure()?;
     let rho_t = Tensor::from_vec_col_major(vec![n_i, n_j], rho_block.to_vec()).map_err(|e| {
         GridError::Contraction {
             detail: format!("failed to build rho block tensor [{n_i}, {n_j}]: {e}"),

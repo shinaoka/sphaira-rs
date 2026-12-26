@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use sphaira_atomdata::{AtomicElectrostatics, SpeciesData};
 use sphaira_blocks::{BlockMatrix, col_major_index};
-use sphaira_comm::{Comm, SelfComm, SimComm, SpeciesId, Spin};
+use sphaira_comm::{AtomId, Comm, SelfComm, SimComm, SpeciesId, Spin};
 use sphaira_structure::{AtomPartition, FrozenSettings, OrbitalLayout, PairGraph, Structure};
 
 use super::*;
@@ -28,6 +28,8 @@ use crate::xc::{
 use sphaira_twocenter::{
     compute_pair_energy, compute_pair_energy_forces, compute_screening_factors,
 };
+
+pub(super) mod late_failure;
 
 fn dft_data_dir() -> std::path::PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/DFT_DATA19")

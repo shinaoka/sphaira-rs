@@ -1,7 +1,8 @@
 //! Forces when one rank gets invalid input: every rank must return an error, and no rank may wait
 //! in a collective call for a rank that returned early. Generic over [`Comm`], so that the same
 //! checks run with `SimComm` (`tests/rank_failures.rs`) and over MPI
-//! (`examples/mpi_force_check.rs`).
+//! (`examples/mpi_force_check.rs`). All of these faults are found by the input validation; a failure
+//! after the first collective calls is covered in `src/forces/tests/late_failure.rs`.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -33,7 +34,7 @@ enum Fault {
     ForeignData,
     /// Two spin channels where the other ranks have one: valid on every rank alone.
     SpinCount,
-    /// Spheres without cached orbitals: found only after the first collective calls.
+    /// Spheres without cached orbitals.
     OrbitalCache,
 }
 
@@ -406,7 +407,7 @@ pub fn check<C: Comm>(comm: &C) {
         return;
     }
 
-    // The failing rank owns an atom, so that it reaches the orbital cache.
+    // The failing rank owns an atom.
     let atoms = AtomPartition::new(
         &system.structure,
         &system.layout,
@@ -437,7 +438,14 @@ pub fn check<C: Comm>(comm: &C) {
             let own = comm.rank() == bad_rank || (fault == Fault::SpinCount && i < GRID_TERMS);
             let ok = match outcome {
                 Outcome::Forces(_) => !affected,
-                Outcome::Own(message) => affected && own && !message.is_empty(),
+                Outcome::Own(message) => {
+                    let expected = match fault {
+                        Fault::SpinCount if i < GRID_TERMS => "spin counts",
+                        Fault::OrbitalCache => "no cached orbital values",
+                        _ => "",
+                    };
+                    affected && own && message.contains(expected)
+                }
                 Outcome::Peer => affected && !own,
             };
             assert!(
