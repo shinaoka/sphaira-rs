@@ -41,26 +41,12 @@ pub struct YlmComponent {
 /// assert_eq!((d[3].m, d[3].kind), (1, YlmKind::Cos)); // xz
 /// ```
 pub fn component_order(l: usize) -> Vec<YlmComponent> {
-    let c = |m, kind| YlmComponent { m, kind };
-    match l {
-        0 => vec![c(0, YlmKind::Zero)],
-        1 => vec![c(1, YlmKind::Cos), c(1, YlmKind::Sin), c(0, YlmKind::Zero)],
-        2 => vec![
-            c(0, YlmKind::Zero),
-            c(2, YlmKind::Cos),
-            c(2, YlmKind::Sin),
-            c(1, YlmKind::Cos),
-            c(1, YlmKind::Sin),
-        ],
-        _ => {
-            let mut v = vec![c(0, YlmKind::Zero)];
-            for m in 1..=l {
-                v.push(c(m, YlmKind::Cos));
-                v.push(c(m, YlmKind::Sin));
-            }
-            v
-        }
-    }
+    (0..=2 * l)
+        .map(|mu| {
+            let (m, kind) = component_at(l, mu);
+            YlmComponent { m, kind }
+        })
+        .collect()
 }
 
 /// `Q_l^m(z) = d^m P_l / dz^m` for `m <= l` (0 for `m > l`).
@@ -127,13 +113,7 @@ fn component_at(l: usize, mu: usize) -> (usize, YlmKind) {
 
 /// Values (and optionally gradients with respect to the unit vector `u`, treating `S` as the
 /// polynomial in `(x, y, z)`) written into caller-provided slices.
-fn core_into(
-    l: usize,
-    u: [f64; 3],
-    want_grad: bool,
-    values: &mut [f64],
-    mut grads: Option<&mut [[f64; 3]]>,
-) {
+fn core_into(l: usize, u: [f64; 3], values: &mut [f64], mut grads: Option<&mut [[f64; 3]]>) {
     assert_eq!(values.len(), 2 * l + 1, "values must have 2l+1 entries");
     if let Some(ref g) = grads {
         assert_eq!(g.len(), 2 * l + 1, "gradients must have 2l+1 entries");
@@ -162,11 +142,9 @@ fn core_into(
             YlmKind::Sin => (s, m as f64 * s_prev, m as f64 * c_prev),
         };
         values[mu] = n * q * cs;
-        if want_grad {
+        if let Some(ref mut g) = grads {
             let dq = legendre_deriv(l, m + 1, z);
-            if let Some(ref mut g) = grads {
-                g[mu] = [n * q * dcs_dx, n * q * dcs_dy, n * dq * cs];
-            }
+            g[mu] = [n * q * dcs_dx, n * q * dcs_dy, n * dq * cs];
         }
     }
 }
@@ -188,7 +166,7 @@ pub fn real_ylm_into(l: usize, dir: [f64; 3], out: &mut [f64]) {
         }
         return;
     }
-    core_into(l, [dir[0] / r, dir[1] / r, dir[2] / r], false, out, None);
+    core_into(l, [dir[0] / r, dir[1] / r, dir[2] / r], out, None);
 }
 
 /// `S_{l mu}(r_hat)` for `mu = 0..2l+1` in the book's order.
@@ -256,7 +234,7 @@ pub fn real_ylm_with_gradient_into(
         return;
     }
     let u = [r[0] / len, r[1] / len, r[2] / len];
-    core_into(l, u, true, values, Some(gradients));
+    core_into(l, u, values, Some(gradients));
     for g in gradients.iter_mut() {
         let radial = g[0] * u[0] + g[1] * u[1] + g[2] * u[2];
         *g = [

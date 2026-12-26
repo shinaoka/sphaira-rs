@@ -409,7 +409,7 @@ impl VnaSameAtomScratch {
 /// * If `‖τ_{IK}‖ >= r_{c,I} + r_{c,K}`: adds nothing.
 /// * If `‖τ_{IK}‖ < 1e-10` (one-center `K == I`): the same wavenumber sum at `τ = 0`, where only
 ///   `L = 0` survives: `δ_{ll'} δ_{mm'} (2/π) Σ_q w_q k_q^2 P~^{ab}_0 V~^{na}` (§1.5 (vi)).
-///   Its gradient is zero.
+///   Its gradient is the finite `L = 1` limit when `|l_a - l_b| = 1` (zero otherwise).
 /// * Otherwise evaluates the direct k-space formula of `neutral-atom.md` §4 on `k_grid_gl`.
 ///
 /// Values and gradients come from the same radial integrals; the radial derivative uses `j_L'`

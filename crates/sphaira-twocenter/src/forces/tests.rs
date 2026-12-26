@@ -682,7 +682,7 @@ fn sum_forces(forces: &[[f64; 3]]) -> [f64; 3] {
 
 fn assert_sum_zero(name: &str, forces: &[[f64; 3]]) {
     let s = sum_forces(forces);
-    let max = s[0].abs().max(s[1].abs()).max(s[2].abs());
+    let max = max_abs_residual(&s);
     assert!(max < 1e-10, "{name}: force sum residual {max:.3e}");
 }
 
