@@ -188,9 +188,11 @@ fn pw92_corr_rs_zeta(rs: f64, zeta: f64) -> (f64, f64, f64) {
 /// and swaps the spin channels of the potentials. [`Self::Reference`] selects the
 /// book's §4.3 rule for comparison with the reference fixtures: `ζ > 0.99`
 /// becomes `0.99`, and only `ζ < -1` becomes `-0.99`. The correlation energy is
-/// evaluated at the clamped `ζ`; where the clamp is active, the `ζ`-derivative
-/// contribution to the correlation potential is dropped so that the potential is
-/// the derivative of the energy actually evaluated.
+/// evaluated at the clamped `ζ`. For the default [`Self::Symmetric`] rule, where
+/// the clamp is active, the `ζ`-derivative contribution to the correlation
+/// potential is dropped so that the potential is the derivative of the energy
+/// actually evaluated; [`Self::Reference`] keeps the book's potential (including
+/// the `ζ`-derivative term) in the clamp region.
 ///
 /// # Examples
 ///
@@ -359,8 +361,10 @@ pub fn eval_lsda_pw92(n_up: f64, n_dn: f64, zeta_clamp: ZetaClampRule) -> LdaPoi
     let zeta_c = zeta_clamp.clamp(zeta_raw);
     let (eps_c, deps_c_drs, deps_c_dz) = pw92_corr_rs_zeta(rs, zeta_c);
     let vc_base = eps_c - ONE_THIRD * rs * deps_c_drs;
-    // Inside the clamp region the energy is flat in the raw ζ, so drop its ζ-derivative.
-    let (vc_up, vc_dn) = if zeta_c != zeta_raw {
+    // Under the default Symmetric rule the energy is flat in the raw ζ inside the clamp
+    // region, so drop its ζ-derivative; Reference keeps the book's potential there.
+    let drop_dz = zeta_clamp == ZetaClampRule::Symmetric && zeta_c != zeta_raw;
+    let (vc_up, vc_dn) = if drop_dz {
         (vc_base, vc_base)
     } else {
         (
@@ -420,11 +424,12 @@ pub fn eval_gga_pbe(
     let rs = c_rs() / n.cbrt();
     let zeta_raw = (nu - nd) / n;
     let zeta = zeta_clamp.clamp(zeta_raw);
-    let clamped = zeta != zeta_raw;
+    // Under the default Symmetric rule the energy is flat in the raw ζ inside the clamp
+    // region, so drop its ζ-derivative; Reference keeps the book's potential there.
+    let drop_dz = zeta_clamp == ZetaClampRule::Symmetric && zeta != zeta_raw;
     let (ecu, decu_drs, decu_dz) = pw92_corr_rs_zeta(rs, zeta);
     let vc_pw_base = ecu - ONE_THIRD * rs * decu_drs;
-    // Inside the clamp region the energy is flat in the raw ζ, so drop its ζ-derivative.
-    let (vc_pw_up, vc_pw_dn) = if clamped {
+    let (vc_pw_up, vc_pw_dn) = if drop_dz {
         (vc_pw_base, vc_pw_base)
     } else {
         (
@@ -479,7 +484,7 @@ pub fn eval_gga_pbe(
     let n_dh_dn = dh_decu * (-ONE_THIRD * rs * decu_drs) + dh_dt * (-7.0 / 6.0 * t);
     let dh_dz = dh_decu * decu_dz + dh_dphi_fixed * dphi_dz + dh_dt * (-dphi_dz / phi * t);
 
-    let (vh_up, vh_dn) = if clamped {
+    let (vh_up, vh_dn) = if drop_dz {
         (h + n_dh_dn, h + n_dh_dn)
     } else {
         (
