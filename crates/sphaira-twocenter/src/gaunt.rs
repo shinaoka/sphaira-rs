@@ -170,6 +170,31 @@ pub fn damping_factor(d: f64, r_cut: f64) -> f64 {
     }
 }
 
+/// Derivative `d f / d d` of the C² quintic pair damping function [`damping_factor`]
+/// (`nonlocal-pseudopotential.md` §3.4; `neutral-atom.md` §3.6, §7.1).
+///
+/// With `t = r_cut - d` this is `-30 t² (1 - t)²` inside `r_cut - 1 < d < r_cut`, and `0` outside
+/// (the derivative is continuous at both ends).
+///
+/// # Examples
+///
+/// ```
+/// use sphaira_twocenter::gaunt::damping_factor_derivative;
+///
+/// assert_eq!(damping_factor_derivative(5.0, 10.0), 0.0);
+/// assert_eq!(damping_factor_derivative(10.0, 10.0), 0.0);
+/// assert!((damping_factor_derivative(9.5, 10.0) + 30.0 * 0.25 * 0.25).abs() < 1e-15);
+/// ```
+pub fn damping_factor_derivative(d: f64, r_cut: f64) -> f64 {
+    if d <= r_cut - 1.0 || d >= r_cut {
+        0.0
+    } else {
+        let t = r_cut - d;
+        let omt = 1.0 - t;
+        -30.0 * t * t * omt * omt
+    }
+}
+
 /// Sign factor `i^{l1 - l2 - L} = (-1)^{(l1 - l2 - L) / 2}` for `l1 + l2 + L` even
 /// (`two-center-overlap-kinetic.md` §2).
 #[inline]

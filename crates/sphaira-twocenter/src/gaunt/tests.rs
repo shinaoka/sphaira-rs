@@ -63,6 +63,20 @@ fn real_gaunt_matches_spherical_quadrature_up_to_l3() {
 }
 
 #[test]
+fn damping_factor_derivative_matches_finite_difference() {
+    let rc = 10.0;
+    let h = 1e-6;
+    for d in [8.5, 9.0, 9.25, 9.5, 9.75, 9.999, 10.0, 10.5] {
+        let fd = (damping_factor(d + h, rc) - damping_factor(d - h, rc)) / (2.0 * h);
+        let got = damping_factor_derivative(d, rc);
+        assert!(
+            (got - fd).abs() < 1e-8,
+            "damping derivative at d={d}: got={got}, fd={fd}"
+        );
+    }
+}
+
+#[test]
 fn damping_factor_c2_continuity_and_endpoints() {
     let rc = 10.0;
     assert_eq!(damping_factor(0.0, rc), 1.0);

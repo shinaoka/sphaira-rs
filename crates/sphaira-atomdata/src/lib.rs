@@ -27,4 +27,5 @@ pub use vps::{
 };
 pub use ylm::{
     YlmComponent, YlmKind, component_order, real_ylm, real_ylm_into, real_ylm_with_gradient,
+    real_ylm_with_gradient_into,
 };
