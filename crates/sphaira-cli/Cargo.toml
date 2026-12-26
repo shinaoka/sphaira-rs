@@ -17,4 +17,5 @@ sphaira-atomdata.workspace = true
 sphaira-structure.workspace = true
 sphaira-grid.workspace = true
 sphaira-scf.workspace = true
+sphaira-twocenter.workspace = true
 thiserror.workspace = true

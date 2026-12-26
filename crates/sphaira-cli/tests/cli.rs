@@ -231,3 +231,63 @@ fn accepts_zeta_clamp_reference_option() {
     assert!(output.status.success(), "{stdout}");
     assert!(stdout.contains("Zeta clamp: reference\n"), "{stdout}");
 }
+
+/// The three numbers of every atom line in the table `title`.
+fn force_table(stdout: &str, title: &str) -> Vec<[f64; 3]> {
+    stdout
+        .lines()
+        .skip_while(|line| line.trim() != title)
+        .skip(1)
+        .take(2)
+        .map(|line| {
+            let words: Vec<&str> = line.split_whitespace().collect();
+            assert_eq!(words.len(), 5, "{line}");
+            [2, 3, 4].map(|i| words[i].parse().unwrap())
+        })
+        .collect()
+}
+
+#[test]
+fn prints_forces_and_their_terms_with_a_fixed_grid_origin() {
+    let deck = Path::new(env!("CARGO_TARGET_TMPDIR")).join("h2_forces.dat");
+    let text = DECK.replace("MAXITER", "20") + "scf.fixed.grid -5.5 -5.25 -5.0\n";
+    std::fs::write(&deck, text).unwrap();
+    let run = |forces: &str| {
+        let output = Command::new(env!("CARGO_BIN_EXE_sphaira-cli"))
+            .arg(&deck)
+            .arg("--data")
+            .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/DFT_DATA19"))
+            .args(["--forces", forces])
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let stdout = run("terms");
+    assert!(
+        stdout.contains("Grid origin (bohr): -5.5 -5.25 -5\n"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("the net force is not removed"), "{stdout}");
+    assert!(!stdout.contains("WARNING"), "{stdout}");
+    let total = force_table(&stdout, "Total force");
+    let mut sum = [[0.0; 3]; 2];
+    let titles: Vec<&str> = stdout
+        .lines()
+        .map(str::trim)
+        .filter(|line| line.starts_with("Force term "))
+        .collect();
+    assert_eq!(titles.len(), 9, "{stdout}");
+    for title in titles {
+        for (s, f) in sum.iter_mut().zip(force_table(&stdout, title)) {
+            for (x, v) in s.iter_mut().zip(f) {
+                *x += v;
+            }
+        }
+    }
+    for (a, b) in total.as_flattened().iter().zip(sum.as_flattened()) {
+        // Nine terms printed with 12 decimals.
+        assert!((a - b).abs() < 1e-11, "{total:?} {sum:?}");
+    }
+    assert!(!run("off").contains("Forces"));
+}

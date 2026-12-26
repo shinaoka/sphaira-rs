@@ -4,15 +4,21 @@
 //! `cargo test --release -p sphaira-scf --test forces -- --ignored --nocapture`.
 
 use std::path::Path;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use sphaira_atomdata::SpeciesData;
 use sphaira_comm::{Comm, SelfComm, SimComm, SpeciesId};
 use sphaira_grid::{OrbitalPrecision, XcFunctional, ZetaClampRule};
-use sphaira_scf::{Forces, MixingMethod, MixingParams, Scf, ScfError, ScfParams, SolverPath};
+use sphaira_scf::{Forces, MixingMethod, MixingParams, Scf, ScfParams, SolverPath};
 use sphaira_structure::{KGridMethod, Structure};
+use sphaira_twocenter::VnaOverlapPrecision;
 
 /// Target of sphaira-rs#77 in Ha/bohr (the book's guideline is `1e-4`).
 const TARGET: f64 = 1e-5;
+
+/// Displaced runs computed at the same time.
+const THREADS: usize = 4;
 
 struct Case {
     species: Vec<SpeciesData>,
@@ -44,6 +50,7 @@ fn params(ngrid: [usize; 3]) -> ScfParams {
         max_iterations: 100,
         criterion: 1e-13,
         vna_projector: true,
+        vna_overlap_precision: VnaOverlapPrecision::F64,
         orbital_precision: OrbitalPrecision::F64,
         zeta_clamp: ZetaClampRule::Symmetric,
         mixing: MixingParams {
@@ -80,13 +87,13 @@ fn h2o() -> Case {
         positions: vec![[0.05, 0.02, -0.03], [1.5, 1.1, 0.1], [-1.4, 1.2, -0.2]],
         ids: vec![0, 1, 1],
         electrons: vec![[3.0, 3.0], [0.5, 0.5], [0.5, 0.5]],
-        params: params([48, 48, 48]),
+        params: params([32, 32, 32]),
     }
 }
 
 /// Triplet O2.
 fn o2() -> Case {
-    let mut params = params([48, 48, 48]);
+    let mut params = params([32, 32, 32]);
     params.spin_polarized = true;
     Case {
         species: vec![species("O6.0-s2p2d1", "O_PBE19.vps")],
@@ -101,9 +108,9 @@ fn o2() -> Case {
 /// Primitive diamond cell with the second atom displaced from its symmetric position.
 fn diamond() -> Case {
     let a = 3.37;
-    let mut params = params([20, 20, 20]);
+    let mut params = params([12, 12, 12]);
     params.solver = SolverPath::Band;
-    params.kgrid = [3, 3, 3];
+    params.kgrid = [2, 2, 2];
     params.kgrid_method = KGridMethod::Regular;
     params.grid_origin = Some([0.03, 0.05, 0.02]);
     Case {
@@ -145,44 +152,93 @@ impl Case {
         (last.energy.free_energy(), forces)
     }
 
-    /// Largest `|F_analytic - F_fd|` over `axes` of `atom` for each step, printed.
-    fn compare(&self, name: &str, atom: usize, axes: &[usize], steps: &[f64]) -> Vec<f64> {
+    /// `|F_analytic - F_fd|` of `atom` for each step and each of `axes`, printed.
+    fn compare(&self, name: &str, atom: usize, axes: &[usize], steps: &[f64]) -> Vec<Vec<f64>> {
         let forces = self.run(atom, [0.0; 3], true, &SelfComm).1.unwrap();
         println!("{name}: analytic F[{atom}] = {:?}", forces.total[atom]);
         println!("{name}: net force = {:?}", forces.net());
         for (label, term) in forces.terms() {
             println!("{name}:   {label:<14} {:?}", term[atom]);
         }
-        steps
+        // The displaced runs are independent: a few threads take them in turn.
+        let tasks: Vec<(f64, usize)> = steps
             .iter()
-            .map(|&h| {
-                let mut worst = 0.0f64;
-                for &axis in axes {
-                    let energy = |sign: f64| {
+            .flat_map(|&h| axes.iter().flat_map(move |&axis| [(h, axis), (-h, axis)]))
+            .collect();
+        let next = AtomicUsize::new(0);
+        let energies = Mutex::new(vec![0.0; tasks.len()]);
+        std::thread::scope(|scope| {
+            for _ in 0..THREADS.min(tasks.len()) {
+                scope.spawn(|| {
+                    while let Some(&(h, axis)) = tasks.get(next.fetch_add(1, Ordering::Relaxed)) {
+                        let index = tasks.iter().position(|&t| t == (h, axis)).unwrap();
                         let mut shift = [0.0; 3];
-                        shift[axis] = sign * h;
-                        self.run(atom, shift, false, &SelfComm).0
-                    };
-                    let fd = -(energy(1.0) - energy(-1.0)) / (2.0 * h);
-                    let difference = forces.total[atom][axis] - fd;
-                    println!(
-                        "{name}: h={h:e} axis={axis} fd={fd:+.10} analytic-fd={difference:+.3e}"
-                    );
-                    worst = worst.max(difference.abs());
-                }
-                worst
-            })
-            .collect()
+                        shift[axis] = h;
+                        let energy = self.run(atom, shift, false, &SelfComm).0;
+                        energies.lock().unwrap()[index] = energy;
+                    }
+                });
+            }
+        });
+        let energies = energies.into_inner().unwrap();
+        let mut differences = vec![Vec::new(); steps.len()];
+        for (i, pair) in energies.chunks(2).enumerate() {
+            let (h, axis) = tasks[2 * i];
+            let fd = -(pair[0] - pair[1]) / (2.0 * h);
+            let difference = forces.total[atom][axis] - fd;
+            println!("{name}: h={h:e} axis={axis} fd={fd:+.10} analytic-fd={difference:+.3e}");
+            differences[i / axes.len()].push(difference.abs());
+        }
+        differences
     }
 }
 
-const STEPS: [f64; 4] = [1e-2, 3e-3, 1e-3, 3e-4];
+const STEPS: [f64; 4] = [1e-2, 1e-3, 1e-4, 1e-5];
 
+/// Every component must reach [`TARGET`] at one of [`STEPS`].
+///
+/// No single step suits every component. Large steps have the `O(h²)` error. In addition the
+/// Perdew-Zunger correlation energy, always present through the atomic-density correction, jumps
+/// by `3.2e-5` Ha at `r_s = 1`: a grid or quadrature point that crosses this density within `±h`
+/// makes the energy jump by a fixed amount `J`, and the difference quotient is off by `J / 2h`.
+/// The analytic force is the derivative between the jumps.
 fn check_all_steps(name: &str, case: &Case, atom: usize) {
-    let worst = case.compare(name, atom, &[0, 1, 2], &STEPS);
-    println!("{name}: steps {STEPS:?} largest difference {worst:?}");
-    let best = worst.iter().copied().fold(f64::INFINITY, f64::min);
-    assert!(best < TARGET, "{name}: {worst:?}");
+    let differences = case.compare(name, atom, &[0, 1, 2], &STEPS);
+    for (h, row) in STEPS.iter().zip(&differences) {
+        let worst = row.iter().copied().fold(0.0, f64::max);
+        println!("{name}: step {h:e} largest difference {worst:.2e}");
+    }
+    for axis in 0..3 {
+        let best = differences
+            .iter()
+            .map(|row| row[axis])
+            .fold(f64::INFINITY, f64::min);
+        assert!(best < TARGET, "{name} axis {axis}: {differences:?}");
+    }
+}
+
+/// The small default case: H2 at a high electronic temperature, where `A` and `Utot` have clearly
+/// different derivatives, and the same forces for every rank count.
+#[test]
+fn h2_force_is_the_derivative_of_the_free_energy_for_every_rank_count() {
+    let mut case = h2();
+    case.lattice = cube(10.0);
+    case.params.ngrid = Some([12; 3]);
+    case.params.grid_origin = Some([-5.05, -4.93, -5.11]);
+    case.params.temperature = 20_000.0;
+    let differences = case.compare("H2 small", 1, &[0], &[1e-4]);
+    assert!(differences[0][0] < 1e-7, "{differences:?}");
+
+    let (_, reference) = case.run(1, [0.0; 3], true, &SelfComm);
+    let reference = reference.unwrap();
+    let results = SimComm::run(3, |comm| case.run(1, [0.0; 3], true, comm).1.unwrap());
+    for forces in results {
+        for (a, b) in forces.total.iter().zip(&reference.total) {
+            for (x, y) in a.iter().zip(b) {
+                assert!((x - y).abs() < 1e-11, "{a:?} {b:?}");
+            }
+        }
+    }
 }
 
 #[test]

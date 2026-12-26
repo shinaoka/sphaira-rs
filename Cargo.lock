@@ -1144,6 +1144,7 @@ dependencies = [
  "sphaira-grid",
  "sphaira-scf",
  "sphaira-structure",
+ "sphaira-twocenter",
  "thiserror 2.0.21",
 ]
 

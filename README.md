@@ -21,8 +21,8 @@ target accuracy is the `Uele` term of the collinear-spin HMn fixture (sphaira-rs
   `Ucore`, `UH0`.
 - `sphaira-grid`: grid specification, partition, fields, atom spheres, communication plans and constant fields.
 - `sphaira-scf`: Bloch sums, eigenproblem (real `Cluster` and complex `Band`), occupations, density matrix,
-  `Simple`, `RMM-DIIS`, `Kerker` and `RMM-DIISK` mixing, total energy and the `Scf` driver.
-- `sphaira-cli`: reads an input file and runs one single-point `Cluster` or `Band` SCF and reports spin moments for spin-polarized runs.
+  `Simple`, `RMM-DIIS`, `Kerker` and `RMM-DIISK` mixing, total energy, the `Scf` driver and the total forces.
+- `sphaira-cli`: reads an input file and runs one single-point `Cluster` or `Band` SCF and reports spin moments for spin-polarized runs and the forces.
 
 ```
 cargo run --release -p sphaira-cli -- input.dat --data data/DFT_DATA19
@@ -76,6 +76,35 @@ The correlation of `LSDA-PW` and `GGA-PBE` clamps `ζ` at `±0.99` by default: `
 potentials. The book §4.3 asymmetric rule (`ζ > 0.99` becomes `0.99`, and only `ζ < -1` becomes `-0.99`) is selected
 explicitly with `--zeta-clamp reference` (`ZetaClampRule::Reference` in the library) for comparison with the reference;
 the fixture tests select it. `LSDA-CA` is unchanged.
+
+### Forces
+
+After the SCF loop the CLI prints the total force on every atom in Hartree/bohr; `--forces terms` adds every term and
+`--forces off` skips them. Supported: `Cluster` and `Band`, non-spin-polarized and collinear spin, LDA and GGA-PBE,
+`scf.ProExpn.VNA` on and off.
+
+- The force is `-dA/dR` with the free energy `A = Utot - T*S`, which is printed next to `Utot`; it is not the
+  derivative of `Utot`.
+- The net force is **not** removed. It is not zero, because the grid does not move with the atoms.
+- The Pulay term does not hold when the regularization of the overlap matrix replaces negative eigenvalues; the CLI
+  prints a warning then, and also when the SCF did not converge.
+- `scf.fixed.grid x y z` (bohr) fixes the grid origin, which otherwise follows the centroid of the atoms. Use it, with
+  explicit `Atoms.UnitVectors`, to compare energies of displaced atoms. The CLI prints the origin of every run.
+
+Measured against central differences of `A` after a full SCF (public data, `f64` orbital values and projector
+overlaps, `scf.criterion 1e-13`, GGA-PBE, step `1e-5` bohr, largest of three components): H2 `2.4e-10`,
+spin-polarized O2 `2.1e-9`, displaced diamond with 2x2x2 k points `3.5e-8`, H2O `9.8e-6` with `scf.ProExpn.VNA` on and
+off (Ha/bohr). The H2O number is one quadrature point on the discontinuity of the Perdew-Zunger correlation energy at
+`r_s = 1`, not an error of the force. With the reference's `f32` projector overlaps (`ScfParams::vna_overlap_precision`,
+the setting of the CLI) the energy is rough at the `1e-8` Ha level, which limits such comparisons to about `1e-5`
+Ha/bohr. The tests are heavy:
+
+```
+cargo test --release -p sphaira-scf --test forces -- --ignored --nocapture --test-threads=1
+```
+
+The comparison with the reference forces (`fixture_*_forces` in `sphaira-cli`, gate `1e-7` Ha/bohr) needs the private
+fixtures and has not been run yet.
 
 First goal: a self-consistent field (SCF) calculation (Cluster and Band, non-spin-polarized and collinear spin,
 LDA and GGA-PBE) whose total energy agrees with the reference implementation on small systems.

@@ -6,8 +6,9 @@ use std::path::Path;
 use sphaira_atomdata::{AtomDataError, SpeciesData};
 use sphaira_comm::{Comm, SpeciesId};
 use sphaira_grid::{GridError, GridSpec, OrbitalPrecision, ZetaClampRule};
-use sphaira_scf::{IterationRecord, Scf, ScfError, ScfParams, ScfResult};
+use sphaira_scf::{Forces, IterationRecord, Scf, ScfError, ScfParams, ScfResult};
 use sphaira_structure::{Structure, StructureError};
+use sphaira_twocenter::VnaOverlapPrecision;
 use thiserror::Error;
 
 use crate::input::{Input, InputError};
@@ -97,11 +98,13 @@ fn params(input: &Input, precision: OrbitalPrecision, zeta_clamp: ZetaClampRule)
         kgrid_method: input.kgrid_method,
         energy_cutoff_ry: input.energy_cutoff_ry,
         ngrid: input.ngrid,
+        grid_origin: input.grid_origin,
         temperature: input.temperature,
         charge: input.charge,
         max_iterations: input.max_iterations,
         criterion: input.criterion,
         vna_projector: input.vna_projector,
+        vna_overlap_precision: VnaOverlapPrecision::F32,
         orbital_precision: precision,
         zeta_clamp,
         mixing: input.mixing,
@@ -137,8 +140,86 @@ fn write_record(
     }
 }
 
-/// Runs the SCF of `input` with the data files under `data`, writing per-iteration lines and the
-/// energy decomposition to `out`. Collective; every rank writes to its own `out`.
+/// Which forces [`run_scf`] evaluates and writes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ForceOutput {
+    /// None; the forces are not computed.
+    Off,
+    /// The total force on every atom.
+    #[default]
+    Total,
+    /// The total force and every term.
+    Terms,
+}
+
+/// Options of [`run_scf`] that are not part of the input file.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct RunOptions {
+    /// Precision of the grid orbital values.
+    pub precision: OrbitalPrecision,
+    /// `ζ` clamp rule of the correlation functional.
+    pub zeta_clamp: ZetaClampRule,
+    /// Force output.
+    pub forces: ForceOutput,
+}
+
+/// Result of [`run_scf`].
+#[derive(Clone, Debug)]
+pub struct RunResult {
+    /// The SCF.
+    pub scf: ScfResult,
+    /// Forces; `None` with [`ForceOutput::Off`].
+    pub forces: Option<Forces>,
+}
+
+fn write_forces(
+    out: &mut impl Write,
+    input: &Input,
+    result: &ScfResult,
+    forces: &Forces,
+    terms: bool,
+) -> std::io::Result<()> {
+    writeln!(
+        out,
+        "\nForces (Hartree/bohr): -dA/dR with A = Utot - T*S; the net force is not removed"
+    )?;
+    if !result.converged {
+        writeln!(
+            out,
+            "WARNING: the SCF did not converge; the forces are not reliable"
+        )?;
+    }
+    if result.overlap_modified > 0 {
+        writeln!(
+            out,
+            "WARNING: {} negative eigenvalue(s) of the overlap matrix were replaced; the Pulay term does not hold and the forces are not derivatives of the energy",
+            result.overlap_modified
+        )?;
+    }
+    let mut table = |title: &str, values: &[[f64; 3]]| -> std::io::Result<()> {
+        writeln!(out, "  {title}")?;
+        for (i, [x, y, z]) in values.iter().enumerate() {
+            let label = &input.species[input.atoms[i].species].label;
+            writeln!(
+                out,
+                "  {:4}  {label:<7} {x:18.12} {y:18.12} {z:18.12}",
+                i + 1
+            )?;
+        }
+        Ok(())
+    };
+    table("Total force", &forces.total)?;
+    if terms {
+        for (label, values) in forces.terms() {
+            table(&format!("Force term {label}"), values)?;
+        }
+    }
+    let [x, y, z] = forces.net();
+    writeln!(out, "  Net force     {x:18.12} {y:18.12} {z:18.12}")
+}
+
+/// Runs the SCF of `input` with the data files under `data`, writing per-iteration lines, the
+/// energy decomposition and the forces to `out`. Collective; every rank writes to its own `out`.
 ///
 /// # Errors
 ///
@@ -146,11 +227,15 @@ fn write_record(
 pub fn run_scf<C: Comm>(
     input: &Input,
     data: &Path,
-    precision: OrbitalPrecision,
-    zeta_clamp: ZetaClampRule,
+    options: RunOptions,
     comm: &C,
     out: &mut impl Write,
-) -> Result<ScfResult, CliError> {
+) -> Result<RunResult, CliError> {
+    let RunOptions {
+        precision,
+        zeta_clamp,
+        forces: force_output,
+    } = options;
     let system = System::load(input, data)?;
     let mut scf = Scf::new(
         &system.structure,
@@ -164,6 +249,8 @@ pub fn run_scf<C: Comm>(
         "Grid: {n1} {n2} {n3}   N_electrons: {}",
         scf.n_electrons()
     )?;
+    let [x, y, z] = scf.grid_origin();
+    writeln!(out, "Grid origin (bohr): {x} {y} {z}")?;
     writeln!(out, "Zeta clamp: {zeta_clamp}")?;
     let mut written = Ok(());
     let spin_polarized = input.spin_polarized;
@@ -199,6 +286,16 @@ pub fn run_scf<C: Comm>(
             "  Harris-type Utot {:20.12}  (difference {:+.3e})",
             last.energy.harris_total(),
             last.energy.harris_total() - last.energy.total()
+        )?;
+        writeln!(
+            out,
+            "  Entropy term T*S {:20.12}",
+            last.energy.entropy_energy
+        )?;
+        writeln!(
+            out,
+            "  Free energy A = Utot - T*S {:20.12}",
+            last.energy.free_energy()
         )?;
         writeln!(out, "Chemical potential (Hartree) {:18.12}", last.mu)?;
         if spin_polarized {
@@ -241,5 +338,17 @@ pub fn run_scf<C: Comm>(
             }
         }
     }
-    Ok(result)
+    let forces = match force_output {
+        ForceOutput::Off => None,
+        ForceOutput::Total | ForceOutput::Terms => {
+            let forces = scf.forces(&result, comm)?;
+            let terms = force_output == ForceOutput::Terms;
+            write_forces(out, input, &result, &forces, terms)?;
+            Some(forces)
+        }
+    };
+    Ok(RunResult {
+        scf: result,
+        forces,
+    })
 }

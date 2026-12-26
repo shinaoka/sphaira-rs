@@ -18,6 +18,7 @@ use sphaira_comm::{Comm, SelfComm, SimComm, SpeciesId};
 use sphaira_grid::{OrbitalPrecision, PccOpenCore, XcFunctional, ZetaClampRule};
 use sphaira_scf::{ClusterScf, IterationRecord, MixingMethod, MixingParams, ScfParams, SolverPath};
 use sphaira_structure::{KGridMethod, Structure};
+use sphaira_twocenter::VnaOverlapPrecision;
 
 fn data_dir() -> std::path::PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/DFT_DATA19")
@@ -88,6 +89,7 @@ fn non_magnetic_h2_spin_on_reproduces_spin_off() {
             max_iterations: 40,
             criterion: 1e-10,
             vna_projector: true,
+            vna_overlap_precision: VnaOverlapPrecision::F32,
             orbital_precision: OrbitalPrecision::F64,
             zeta_clamp: ZetaClampRule::Symmetric,
             mixing: MixingParams {
@@ -165,6 +167,7 @@ fn spin_flip_symmetry_hydrogen_atom_and_distributed_consistency() {
         max_iterations: 40,
         criterion: 1e-10,
         vna_projector: true,
+        vna_overlap_precision: VnaOverlapPrecision::F32,
         orbital_precision: OrbitalPrecision::F64,
         zeta_clamp: ZetaClampRule::Symmetric,
         mixing: MixingParams {
@@ -265,6 +268,7 @@ fn default_symmetric_clamp_keeps_hydrogen_spin_flip_symmetry_for_lsda_pw_and_gga
             max_iterations: 40,
             criterion: 1e-10,
             vna_projector: true,
+            vna_overlap_precision: VnaOverlapPrecision::F32,
             orbital_precision: OrbitalPrecision::F64,
             zeta_clamp: ZetaClampRule::default(),
             mixing: MixingParams {
@@ -329,6 +333,7 @@ fn pcc_open_core_spin_flip_symmetry_and_distinct_from_balanced() {
         max_iterations: 40,
         criterion: 1e-9,
         vna_projector: true,
+        vna_overlap_precision: VnaOverlapPrecision::F32,
         orbital_precision: OrbitalPrecision::F64,
         zeta_clamp: ZetaClampRule::Symmetric,
         mixing: MixingParams {
@@ -398,6 +403,7 @@ fn non_magnetic_h2_spin_on_reproduces_spin_off_on_band_path() {
         max_iterations: 60,
         criterion: 1e-7,
         vna_projector: true,
+        vna_overlap_precision: VnaOverlapPrecision::F32,
         orbital_precision: OrbitalPrecision::F64,
         zeta_clamp: ZetaClampRule::Symmetric,
         mixing: MixingParams {
@@ -480,6 +486,7 @@ fn spin_polarized_band_path_reports_per_channel_band_energies() {
         max_iterations: 40,
         criterion: 1e-10,
         vna_projector: true,
+        vna_overlap_precision: VnaOverlapPrecision::F32,
         orbital_precision: OrbitalPrecision::F64,
         zeta_clamp: ZetaClampRule::Symmetric,
         mixing: MixingParams {

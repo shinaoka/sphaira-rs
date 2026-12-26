@@ -12,6 +12,7 @@ use sphaira_comm::{Comm, SelfComm, SimComm, SpeciesId};
 use sphaira_grid::{OrbitalPrecision, XcFunctional, ZetaClampRule};
 use sphaira_scf::{EnergyTerms, MixingMethod, MixingParams, Scf, ScfParams, SolverPath};
 use sphaira_structure::{KGridMethod, KTaskPartition, Structure};
+use sphaira_twocenter::VnaOverlapPrecision;
 
 fn periodic_system() -> (Vec<SpeciesData>, Structure) {
     let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/DFT_DATA19");
@@ -51,6 +52,7 @@ fn band_params(method: MixingMethod, kgrid: [usize; 3], kgrid_method: KGridMetho
         max_iterations: 60,
         criterion: 1e-7,
         vna_projector: true,
+        vna_overlap_precision: VnaOverlapPrecision::F32,
         orbital_precision: OrbitalPrecision::F64,
         zeta_clamp: ZetaClampRule::Symmetric,
         mixing: MixingParams {

@@ -28,8 +28,8 @@ use sphaira_structure::{
     Structure,
 };
 use sphaira_twocenter::{
-    H0Matrices, PairEnergy, TwoCenterTables, compute_h0, compute_pair_energy,
-    compute_screening_factors,
+    H0Matrices, PairEnergy, TwoCenterTables, VnaOverlapPrecision, VnaParams, compute_h0,
+    compute_pair_energy, compute_screening_factors,
 };
 
 use crate::eigen::Regularization;
@@ -78,6 +78,10 @@ pub struct ScfParams {
     pub criterion: f64,
     /// `scf.ProExpn.VNA`: neutral-atom potential by projector expansion (`true`) or on the grid.
     pub vna_projector: bool,
+    /// Precision of the projector overlaps of the neutral-atom expansion (`neutral-atom.md` §1.5).
+    /// `F32` is the reference's storage; its rounding (about `1e-8` Ha in `Utot`) limits finite
+    /// differences of the energy, for which `F64` is needed.
+    pub vna_overlap_precision: VnaOverlapPrecision,
     /// Precision of the orbital values on the grid; `F32` is the reference's storage.
     pub orbital_precision: OrbitalPrecision,
     /// `ζ` clamp rule for `LSDA-PW` and `GGA-PBE` correlation (`grid-poisson-xc.md` §4.3).
@@ -232,7 +236,17 @@ impl<'a> Scf<'a> {
         let graph = Arc::new(PairGraph::from_species(structure, species)?);
         let atoms = Arc::new(AtomPartition::new(structure, &layout, &graph, comm.size())?);
         let global = GlobalTables::new(species);
-        let tables = TwoCenterTables::build(species, &global)?;
+        let tables = TwoCenterTables::build_with_params(
+            species,
+            *global.bessel_params(),
+            VnaParams {
+                buffer_l: global
+                    .neutral_atom_l_max()
+                    .saturating_sub(global.l_max_basis()),
+                overlap_precision: params.vna_overlap_precision,
+                ..VnaParams::default()
+            },
+        )?;
         let matrices = compute_h0(
             structure,
             Arc::clone(&graph),
