@@ -8,7 +8,8 @@ use sphaira_structure::{AtomPartition, OrbitalLayout, PairGraph, Structure};
 
 use super::*;
 use crate::constants::{
-    PccOpenCore, SpeciesGridTables, build_atomic_density, build_pcc_density, build_v_na_grid,
+    ConstantFields, PccOpenCore, SpeciesGridTables, build_atomic_density, build_pcc_density,
+    build_v_na_grid,
 };
 use crate::density::build_electron_density;
 use crate::field::RealField;
@@ -20,7 +21,10 @@ use crate::spheres::{
     AtomSpheres, OrbitalPrecision, eval_species_orbitals_at, eval_species_orbitals_gradient_at,
 };
 use crate::test_util::max_finite_residual;
-use crate::xc::{GradFit27, XcFunctional, ZetaClampRule, compute_u_h1, compute_xc_grid};
+use crate::xc::{
+    AtomicXcQuadrature, GradFit27, XcFunctional, ZetaClampRule, compute_atomic_xc_grid_term,
+    compute_atomic_xc_quadrature_term, compute_u_h1, compute_xc_grid,
+};
 
 fn dft_data_dir() -> std::path::PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/DFT_DATA19")
@@ -1162,5 +1166,257 @@ fn forces_are_translation_invariant_and_rank_independent_with_simcomm() {
             max_diff < 1e-12,
             "translation invariance failed for {name}: max diff {max_diff:.3e}"
         );
+    }
+}
+
+#[test]
+fn atomic_xc_correction_forces_match_finite_differences_with_partial_core() {
+    let species = vec![load_c_species(), load_h_species()];
+    let tables: Vec<_> = species
+        .iter()
+        .map(|s| SpeciesGridTables::from_species(s).unwrap())
+        .collect();
+    let positions = ch_positions();
+    let structure = ch_system(positions.clone());
+    let layout = Arc::new(OrbitalLayout::new(&structure, &species).unwrap());
+    let graph = Arc::new(PairGraph::from_species(&structure, &species).unwrap());
+    let atom_part = Arc::new(AtomPartition::new(&structure, &layout, &graph, 1).unwrap());
+    let spec =
+        Arc::new(GridSpec::from_divisions(&structure, [10, 10, 10], Some([0.0; 3])).unwrap());
+    let gpart = Arc::new(GridPartition::new(spec.divisions(), 1).unwrap());
+    // 64 radial x 194 Lebedev avoids a quadrature point crossing a neighbour's hard r_c
+    // cutoff inside the ±1e-4 displacement; the hard cut can otherwise add a small jump
+    // (see the PR note on r_c limiting the finite-difference agreement).
+    let quad = AtomicXcQuadrature {
+        n_radial: 64,
+        n_lebedev: 194,
+    };
+    let open_core = [PccOpenCore::Balanced; 2];
+
+    let energies = |positions: Vec<[f64; 3]>| -> (f64, f64) {
+        let s = ch_system(positions);
+        let spheres = AtomSpheres::new(
+            Arc::clone(&spec),
+            &s,
+            &species,
+            Arc::clone(&atom_part),
+            0,
+            OrbitalPrecision::F64,
+        )
+        .unwrap();
+        let plan = SpherePlan::build(&SelfComm, Arc::clone(&gpart), &spheres).unwrap();
+        let consts = ConstantFields::build(
+            &SelfComm, &s, &tables, &open_core, &spheres, &plan, 1, false,
+        )
+        .unwrap();
+        let grid =
+            compute_atomic_xc_grid_term(&SelfComm, &consts.atomic_density, &consts.pcc_density)
+                .unwrap();
+        let atomic =
+            compute_atomic_xc_quadrature_term(&SelfComm, &s, &graph, &atom_part, &tables, quad)
+                .unwrap();
+        (grid, atomic)
+    };
+
+    let spheres = AtomSpheres::new(
+        Arc::clone(&spec),
+        &structure,
+        &species,
+        Arc::clone(&atom_part),
+        0,
+        OrbitalPrecision::F64,
+    )
+    .unwrap();
+    let plan = SpherePlan::build(&SelfComm, Arc::clone(&gpart), &spheres).unwrap();
+    let consts = ConstantFields::build(
+        &SelfComm, &structure, &tables, &open_core, &spheres, &plan, 1, false,
+    )
+    .unwrap();
+    let grid_force = compute_atomic_xc_grid_term_forces(
+        &SelfComm,
+        &structure,
+        &tables,
+        &spheres,
+        &plan,
+        &consts.atomic_density,
+        &consts.pcc_density,
+    )
+    .unwrap();
+    let atomic_force = compute_atomic_xc_quadrature_term_forces(
+        &SelfComm, &structure, &graph, &atom_part, &tables, quad,
+    )
+    .unwrap();
+
+    // Atom-centred pair forces sum to zero by construction.
+    let sum: [f64; 3] = atomic_force.iter().fold([0.0; 3], |mut acc, f| {
+        acc[0] += f[0];
+        acc[1] += f[1];
+        acc[2] += f[2];
+        acc
+    });
+    for (axis, value) in sum.iter().enumerate() {
+        assert!(
+            value.abs() < 1e-10,
+            "atom-centred correction force sum axis {axis} = {value:.3e}"
+        );
+    }
+
+    let h = 1.0e-4;
+    let mut grid_residuals = Vec::new();
+    let mut atomic_residuals = Vec::new();
+    let mut sum_residuals = Vec::new();
+    for k in 0..structure.n_atoms() {
+        for axis in 0..3 {
+            let mut pp = positions.clone();
+            let mut pm = positions.clone();
+            pp[k][axis] += h;
+            pm[k][axis] -= h;
+            let (gp, ap) = energies(pp);
+            let (gm, am) = energies(pm);
+            // The grid term enters ΔE = E_atomic - E_grid with a minus sign, so its force
+            // contribution is +∂E_grid/∂R_K. The quadrature term contributes -∂E_atomic/∂R_K.
+            let fd_grid = (gp - gm) / (2.0 * h);
+            let fd_atomic = -(ap - am) / (2.0 * h);
+            let fd_sum = -((ap - gp) - (am - gm)) / (2.0 * h);
+            let analytic_sum = grid_force[k][axis] + atomic_force[k][axis];
+            let d_grid = (grid_force[k][axis] - fd_grid).abs();
+            let d_atomic = (atomic_force[k][axis] - fd_atomic).abs();
+            let d_sum = (analytic_sum - fd_sum).abs();
+            eprintln!(
+                "atomic XC correction force atom {k} axis {axis}: grid analytic={:+.12e} fd={fd_grid:+.12e} diff={d_grid:.3e}; quadrature analytic={:+.12e} fd={fd_atomic:+.12e} diff={d_atomic:.3e}; sum diff={d_sum:.3e}",
+                grid_force[k][axis], atomic_force[k][axis]
+            );
+            grid_residuals.push(d_grid);
+            atomic_residuals.push(d_atomic);
+            sum_residuals.push(d_sum);
+        }
+    }
+    let grid_res = max_finite_residual(grid_residuals);
+    let atomic_res = max_finite_residual(atomic_residuals);
+    let sum_res = max_finite_residual(sum_residuals);
+    eprintln!(
+        "atomic XC correction FD max residuals: grid={grid_res:.3e} quadrature={atomic_res:.3e} sum={sum_res:.3e} Ha/bohr"
+    );
+    assert!(
+        grid_res < 1e-6,
+        "grid correction force finite-difference residual {grid_res:.3e} Ha/bohr"
+    );
+    assert!(
+        atomic_res < 1e-6,
+        "quadrature correction force finite-difference residual {atomic_res:.3e} Ha/bohr"
+    );
+    assert!(
+        sum_res < 1e-6,
+        "total correction force finite-difference residual {sum_res:.3e} Ha/bohr"
+    );
+}
+
+#[test]
+fn atomic_xc_correction_forces_are_rank_independent_and_repeatable_with_simcomm() {
+    let species = vec![load_c_species(), load_h_species()];
+    let tables: Vec<_> = species
+        .iter()
+        .map(|s| SpeciesGridTables::from_species(s).unwrap())
+        .collect();
+    let positions = ch_positions();
+    let structure = ch_system(positions);
+    let layout = Arc::new(OrbitalLayout::new(&structure, &species).unwrap());
+    let graph = Arc::new(PairGraph::from_species(&structure, &species).unwrap());
+    let spec =
+        Arc::new(GridSpec::from_divisions(&structure, [10, 10, 10], Some([0.0; 3])).unwrap());
+    let quad = AtomicXcQuadrature {
+        n_radial: 32,
+        n_lebedev: 110,
+    };
+    let open_core = [PccOpenCore::Balanced; 2];
+
+    let run_at = |p_ranks: usize| {
+        let structure_c = structure.clone();
+        let layout_c = Arc::clone(&layout);
+        let graph_c = Arc::clone(&graph);
+        let spec_c = Arc::clone(&spec);
+        let tables_c = tables.clone();
+        let species_c = species.clone();
+        let open_core_c = open_core;
+        SimComm::run(p_ranks, move |comm| {
+            let rank = comm.rank();
+            let ap =
+                Arc::new(AtomPartition::new(&structure_c, &layout_c, &graph_c, p_ranks).unwrap());
+            let gp = Arc::new(GridPartition::new(spec_c.divisions(), p_ranks).unwrap());
+            let spheres = AtomSpheres::new(
+                Arc::clone(&spec_c),
+                &structure_c,
+                &species_c,
+                Arc::clone(&ap),
+                rank,
+                OrbitalPrecision::F64,
+            )
+            .unwrap();
+            let plan = SpherePlan::build(comm, Arc::clone(&gp), &spheres).unwrap();
+            let consts = ConstantFields::build(
+                comm,
+                &structure_c,
+                &tables_c,
+                &open_core_c,
+                &spheres,
+                &plan,
+                1,
+                false,
+            )
+            .unwrap();
+            let grid_force = compute_atomic_xc_grid_term_forces(
+                comm,
+                &structure_c,
+                &tables_c,
+                &spheres,
+                &plan,
+                &consts.atomic_density,
+                &consts.pcc_density,
+            )
+            .unwrap();
+            let atomic_force = compute_atomic_xc_quadrature_term_forces(
+                comm,
+                &structure_c,
+                &graph_c,
+                &ap,
+                &tables_c,
+                quad,
+            )
+            .unwrap();
+            (grid_force, atomic_force)
+        })
+    };
+
+    let reference = run_at(1);
+    for p_ranks in [1usize, 2, 3, 5] {
+        let first = run_at(p_ranks);
+        let second = run_at(p_ranks);
+        for rank in 0..p_ranks {
+            for term in 0..2 {
+                for atom in 0..structure.n_atoms() {
+                    for axis in 0..3 {
+                        let a = first[rank].0[atom][axis];
+                        let b = first[rank].1[atom][axis];
+                        let a2 = second[rank].0[atom][axis];
+                        let b2 = second[rank].1[atom][axis];
+                        let (got, got2, exp) = if term == 0 {
+                            (a, a2, reference[0].0[atom][axis])
+                        } else {
+                            (b, b2, reference[0].1[atom][axis])
+                        };
+                        assert_eq!(
+                            got.to_bits(),
+                            got2.to_bits(),
+                            "P={p_ranks} term={term} rank={rank} atom={atom} axis={axis} not bitwise repeatable"
+                        );
+                        assert!(
+                            (got - exp).abs() < 1e-13,
+                            "P={p_ranks} term={term} rank={rank} atom={atom} axis={axis} differs from P=1 by {:.3e}",
+                            (got - exp).abs()
+                        );
+                    }
+                }
+            }
+        }
     }
 }
