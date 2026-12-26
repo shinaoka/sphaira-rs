@@ -8,18 +8,20 @@ use std::sync::Arc;
 pub use sphaira_atomdata::{AtomicElectrostatics, HARTREE_GL_POINTS, atomic_hartree_at};
 use sphaira_atomdata::{
     BesselParams, DEFAULT_BUFFER_L, InnerBehavior, RadialTable, SpeciesData, real_ylm_into,
-    spherical_bessel_j,
+    real_ylm_with_gradient, spherical_bessel_j,
 };
 use sphaira_blocks::{BlockMatrix, col_major_index};
 use sphaira_comm::{Cell, PairId, Spin};
 use sphaira_structure::{AtomPartition, OrbitalLayout, PairGraph, Structure};
 
 use crate::contract::BatchedProjectorContractions;
+use crate::derivative::spherical_bessel_j_derivative;
 use crate::error::TwoCenterError;
 use crate::gaunt::{RealGauntTable, damping_factor};
 use crate::overlap_kinetic::{
-    QuadratureGrid, ShellWaveTable, SpeciesBasisWaveTables, TAU_ZERO_THRESHOLD,
-    overlap_and_kinetic_block_on_kgrid, validate_species_tables,
+    OverlapBlockScratch, QuadratureGrid, ShellWaveTable, SpeciesBasisWaveTables,
+    TAU_ZERO_THRESHOLD, eval_overlap_block, overlap_and_kinetic_block_on_kgrid,
+    validate_species_tables,
 };
 
 #[cfg(test)]
@@ -355,31 +357,86 @@ fn build_vna_projectors(
     Ok((projector_shells_k, channel_inv_c))
 }
 
+/// Reusable scratch buffers for the same-atom `V_NA` kernel.
+#[derive(Default)]
+pub(crate) struct VnaSameAtomScratch {
+    ylm: Vec<Vec<f64>>,
+    ylm_grad: Vec<Vec<[f64; 3]>>,
+    wk2_vna_jl: Vec<Vec<f64>>,
+    wk2_vna_jlp: Vec<Vec<f64>>,
+}
+
+impl VnaSameAtomScratch {
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+
+    fn prepare(&mut self, big_l_max: usize, nk: usize, want_grad: bool) {
+        if self.ylm.len() <= big_l_max {
+            self.ylm.resize_with(big_l_max + 1, Vec::new);
+        }
+        if want_grad && self.ylm_grad.len() <= big_l_max {
+            self.ylm_grad.resize_with(big_l_max + 1, Vec::new);
+        }
+        if self.wk2_vna_jl.len() <= big_l_max {
+            self.wk2_vna_jl.resize_with(big_l_max + 1, Vec::new);
+        }
+        if want_grad && self.wk2_vna_jlp.len() <= big_l_max {
+            self.wk2_vna_jlp.resize_with(big_l_max + 1, Vec::new);
+        }
+        for big_l in 0..=big_l_max {
+            let deg = 2 * big_l + 1;
+            if self.ylm[big_l].len() < deg {
+                self.ylm[big_l].resize(deg, 0.0);
+            }
+            if want_grad && self.ylm_grad[big_l].len() < deg {
+                self.ylm_grad[big_l].resize(deg, [0.0; 3]);
+            }
+            if self.wk2_vna_jl[big_l].len() < nk {
+                self.wk2_vna_jl[big_l].resize(nk, 0.0);
+            }
+            if want_grad && self.wk2_vna_jlp[big_l].len() < nk {
+                self.wk2_vna_jlp[big_l].resize(nk, 0.0);
+            }
+        }
+    }
+}
+
 /// Pure kernel computing the same-atom neutral-atom block contribution
-/// `⟨φ_{I a} | V^{na}_K(· - τ_{IK}) | φ_{I b}⟩` for a single neighbor `K`
-/// (`neutral-atom.md` §4).
+/// `⟨φ_{I a} | V^{na}_K(· - τ_{IK}) | φ_{I b}⟩` for a single neighbor `K`, and optionally its
+/// gradient with respect to `τ_{IK}` (`neutral-atom.md` §4, §7.2).
 ///
 /// * If `‖τ_{IK}‖ >= r_{c,I} + r_{c,K}`: adds nothing.
 /// * If `‖τ_{IK}‖ < 1e-10` (one-center `K == I`): the same wavenumber sum at `τ = 0`, where only
 ///   `L = 0` survives: `δ_{ll'} δ_{mm'} (2/π) Σ_q w_q k_q^2 P~^{ab}_0 V~^{na}` (§1.5 (vi)).
+///   Its gradient is zero.
 /// * Otherwise evaluates the direct k-space formula of `neutral-atom.md` §4 on `k_grid_gl`.
+///
+/// Values and gradients come from the same radial integrals; the radial derivative uses `j_L'`
+/// and the angular derivative uses [`real_ylm_with_gradient`] (Cartesian and regular at poles).
 ///
 /// # Panics
 ///
-/// If `out.len() != n_I * n_I` for the shell layout of `vna_i`, or if `gaunt` does not cover
-/// `l_a + l_b` for the shells present.
-pub fn vna_same_atom_neighbor_add_into(
+/// If `out.len() != n_I * n_I` for the shell layout of `vna_i`, if `out_grad` is given with a
+/// different length, or if `gaunt` does not cover `l_a + l_b` for the shells present.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn eval_vna_same_atom_neighbor_add_into(
     vna_i: &VnaSpeciesTable,
     vna_k: &VnaSpeciesTable,
     tau_ik: [f64; 3],
     k_grid_gl: &QuadratureGrid,
     gaunt: &RealGauntTable,
     out: &mut [f64],
+    mut out_grad: Option<&mut [[f64; 3]]>,
+    scratch: &mut VnaSameAtomScratch,
 ) {
     let shells = &vna_i.basis_shells_k;
     let n_shells = shells.len();
     let n_i: usize = shells.iter().map(|s| 2 * s.l + 1).sum();
     assert_eq!(out.len(), n_i * n_i, "same-atom V_NA block size mismatch");
+    if let Some(ref g) = out_grad {
+        assert_eq!(g.len(), n_i * n_i, "same-atom V_NA gradient size mismatch");
+    }
     if n_i == 0 {
         return;
     }
@@ -421,20 +478,36 @@ pub fn vna_same_atom_neighbor_add_into(
     let l_max = shells.iter().map(|s| s.l).max().unwrap_or(0);
     let big_l_max = 2 * l_max;
     let nk = k_grid_gl.len();
+    let want_grad = out_grad.is_some();
+    scratch.prepare(big_l_max, nk, want_grad);
 
-    let mut ylm_tau: Vec<Vec<f64>> = Vec::with_capacity(big_l_max + 1);
+    let inv_dist = 1.0 / dist;
+    let u = [
+        tau_ik[0] * inv_dist,
+        tau_ik[1] * inv_dist,
+        tau_ik[2] * inv_dist,
+    ];
+
     for big_l in 0..=big_l_max {
-        let mut y = vec![0.0; 2 * big_l + 1];
-        real_ylm_into(big_l, tau_ik, &mut y);
-        ylm_tau.push(y);
+        let deg = 2 * big_l + 1;
+        if want_grad {
+            let (values, gradients) = real_ylm_with_gradient(big_l, tau_ik);
+            scratch.ylm[big_l][..deg].copy_from_slice(&values);
+            scratch.ylm_grad[big_l][..deg].copy_from_slice(&gradients);
+        } else {
+            real_ylm_into(big_l, tau_ik, &mut scratch.ylm[big_l][..deg]);
+        }
     }
 
-    let mut wk2_vna_jl = vec![vec![0.0; nk]; big_l_max + 1];
     for q in 0..nk {
         let x = k_grid_gl.nodes[q] * dist;
         let fac = k_grid_gl.w_k2[q] * vna_k.v_na_k[q];
-        for (big_l, row) in wk2_vna_jl.iter_mut().enumerate() {
-            row[q] = fac * spherical_bessel_j(big_l, x);
+        let kq = k_grid_gl.nodes[q];
+        for big_l in 0..=big_l_max {
+            scratch.wk2_vna_jl[big_l][q] = fac * spherical_bessel_j(big_l, x);
+            if want_grad {
+                scratch.wk2_vna_jlp[big_l][q] = fac * kq * spherical_bessel_j_derivative(big_l, x);
+            }
         }
     }
 
@@ -449,25 +522,107 @@ pub fn vna_same_atom_neighbor_add_into(
             let p_list = &vna_i.same_atom_p_k[ia * n_shells + ib];
             for (big_l, pk) in p_list {
                 let big_l = *big_l;
-                let wj = &wk2_vna_jl[big_l];
+                let wj = &scratch.wk2_vna_jl[big_l][..nk];
                 let mut rad_int = 0.0;
                 for q in 0..nk {
                     rad_int += wj[q] * pk[q];
                 }
                 let coeff = 8.0 * rad_int;
-                let y_l = &ylm_tau[big_l];
+                let mut coeff_p = 0.0;
+                if want_grad {
+                    let wjp = &scratch.wk2_vna_jlp[big_l][..nk];
+                    let mut rad_p = 0.0;
+                    for q in 0..nk {
+                        rad_p += wjp[q] * pk[q];
+                    }
+                    coeff_p = 8.0 * rad_p;
+                }
+                let y_l = &scratch.ylm[big_l][..2 * big_l + 1];
                 // contraction-kernel-ok: sparse exact real-Gaunt angular accumulation (a handful of
                 // `(L, mu, lambda)` entries per shell pair); there is no dense operand to hand to
                 // tenferro-einsum.
                 for e in gaunt.entries(la, lb, big_l) {
                     let idx = col_major_index(off_a + e.mu1, off_b + e.mu2, n_i);
-                    out[idx] += coeff * e.coeff * y_l[e.lambda];
+                    let y_val = y_l[e.lambda];
+                    out[idx] += coeff * e.coeff * y_val;
+                    if let Some(ref mut grad) = out_grad {
+                        let gy = scratch.ylm_grad[big_l][e.lambda];
+                        for d in 0..3 {
+                            grad[idx][d] += e.coeff * (coeff_p * y_val * u[d] + coeff * gy[d]);
+                        }
+                    }
                 }
             }
             off_b += deg_b;
         }
         off_a += deg_a;
     }
+}
+
+/// Pure kernel computing the same-atom neutral-atom block contribution
+/// `⟨φ_{I a} | V^{na}_K(· - τ_{IK}) | φ_{I b}⟩` for a single neighbor `K`
+/// (`neutral-atom.md` §4).
+///
+/// * If `‖τ_{IK}‖ >= r_{c,I} + r_{c,K}`: adds nothing.
+/// * If `‖τ_{IK}‖ < 1e-10` (one-center `K == I`): the same wavenumber sum at `τ = 0`, where only
+///   `L = 0` survives: `δ_{ll'} δ_{mm'} (2/π) Σ_q w_q k_q^2 P~^{ab}_0 V~^{na}` (§1.5 (vi)).
+/// * Otherwise evaluates the direct k-space formula of `neutral-atom.md` §4 on `k_grid_gl`.
+///
+/// # Panics
+///
+/// If `out.len() != n_I * n_I` for the shell layout of `vna_i`, or if `gaunt` does not cover
+/// `l_a + l_b` for the shells present.
+pub fn vna_same_atom_neighbor_add_into(
+    vna_i: &VnaSpeciesTable,
+    vna_k: &VnaSpeciesTable,
+    tau_ik: [f64; 3],
+    k_grid_gl: &QuadratureGrid,
+    gaunt: &RealGauntTable,
+    out: &mut [f64],
+) {
+    let mut scratch = VnaSameAtomScratch::new();
+    eval_vna_same_atom_neighbor_add_into(
+        vna_i,
+        vna_k,
+        tau_ik,
+        k_grid_gl,
+        gaunt,
+        out,
+        None,
+        &mut scratch,
+    );
+}
+
+/// Pure kernel adding the same-atom neutral-atom block contribution and its gradient with respect
+/// to `τ_{IK}` into `out_value` and `out_grad` (`neutral-atom.md` §4, §7.2).
+///
+/// Values and gradients come from the same radial integrals; the radial derivative uses `j_L'`
+/// and the angular derivative uses [`real_ylm_with_gradient`] (Cartesian and regular at poles).
+///
+/// # Panics
+///
+/// If `out_value` or `out_grad` length differs from `n_I * n_I`, or if `gaunt` does not cover
+/// `l_a + l_b` for the shells present.
+pub fn vna_same_atom_neighbor_with_gradient_add_into(
+    vna_i: &VnaSpeciesTable,
+    vna_k: &VnaSpeciesTable,
+    tau_ik: [f64; 3],
+    k_grid_gl: &QuadratureGrid,
+    gaunt: &RealGauntTable,
+    out_value: &mut [f64],
+    out_grad: &mut [[f64; 3]],
+) {
+    let mut scratch = VnaSameAtomScratch::new();
+    eval_vna_same_atom_neighbor_add_into(
+        vna_i,
+        vna_k,
+        tau_ik,
+        k_grid_gl,
+        gaunt,
+        out_value,
+        Some(out_grad),
+        &mut scratch,
+    );
 }
 
 /// Pure kernel computing the neutral-atom projector overlap block
@@ -500,6 +655,45 @@ pub fn vna_projector_overlap_block(
         None,
     );
     out
+}
+
+/// Pure kernel computing the neutral-atom projector overlap block
+/// `A^K_{a, lζm}(τ_{IK})` and its gradient with respect to `τ_{IK}` (`neutral-atom.md` §3.5,
+/// §7.1; `two-center-overlap-kinetic.md`, "Derivatives with respect to the interatomic vector").
+///
+/// Writes the column-major `n_basis × n_proj` values into `out_value` and `∇_τ` into `out_grad`.
+/// Values and gradients come from the same [`eval_overlap_block`] evaluation.
+///
+/// # Panics
+///
+/// If `out_value` or `out_grad` length differs from `n_basis * n_proj`, or if `gaunt` does not
+/// cover the shells' angular momenta.
+#[allow(clippy::too_many_arguments)]
+// INVARIANT: pure kernel takes explicit inputs and output buffers per data-structures §9.
+pub fn vna_projector_overlap_block_with_gradient(
+    basis_shells_k: &[ShellWaveTable],
+    proj_shells_k: &[ShellWaveTable],
+    r_cut: f64,
+    tau_ik: [f64; 3],
+    k_grid_gl: &QuadratureGrid,
+    gaunt: &RealGauntTable,
+    out_value: &mut [f64],
+    out_grad: &mut [[f64; 3]],
+) {
+    let mut scratch = OverlapBlockScratch::new();
+    eval_overlap_block(
+        basis_shells_k,
+        proj_shells_k,
+        r_cut,
+        tau_ik,
+        k_grid_gl,
+        gaunt,
+        out_value,
+        None,
+        Some(out_grad),
+        None,
+        &mut scratch,
+    );
 }
 
 /// Computes the distributed neutral-atom potential [`BlockMatrix`] `V_NA` for the rows owned by

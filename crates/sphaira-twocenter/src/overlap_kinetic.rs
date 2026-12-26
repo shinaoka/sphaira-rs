@@ -6,12 +6,13 @@ use std::sync::Arc;
 
 use sphaira_atomdata::{
     BesselParams, SpeciesData, WaveNumberTable, radial_to_wavenumber, real_ylm_into,
-    spherical_bessel_j,
+    real_ylm_with_gradient, spherical_bessel_j,
 };
 use sphaira_blocks::{BlockMatrix, col_major_index};
 use sphaira_comm::{PairId, Spin};
 use sphaira_structure::{AtomPartition, OrbitalLayout, PairGraph, Structure};
 
+use crate::derivative::spherical_bessel_j_derivative;
 use crate::error::TwoCenterError;
 use crate::gaunt::{RealGauntTable, two_center_phase};
 
@@ -202,21 +203,69 @@ impl SpeciesBasisWaveTables {
     }
 }
 
-/// Pure two-center kernel computing column-major overlap `S` (and optionally kinetic `T`) blocks
-/// between two sets of shells separated by `tau = R_J + L - R_I`
-/// (`two-center-overlap-kinetic.md` §2–4, "Special cases").
+/// Reusable scratch buffers for [`eval_overlap_block`], avoiding per-pair allocations in the
+/// force contraction kernels.
+#[derive(Default)]
+pub(crate) struct OverlapBlockScratch {
+    ylm: Vec<Vec<f64>>,
+    ylm_grad: Vec<Vec<[f64; 3]>>,
+    wk2_jl: Vec<Vec<f64>>,
+    wk4_jl: Vec<Vec<f64>>,
+    wk2_jlp: Vec<Vec<f64>>,
+    wk4_jlp: Vec<Vec<f64>>,
+}
+
+impl OverlapBlockScratch {
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+
+    fn prepare(&mut self, big_l_max: usize, nk: usize, want_t: bool, want_grad: bool) {
+        if self.ylm.len() <= big_l_max {
+            self.ylm.resize_with(big_l_max + 1, Vec::new);
+        }
+        if want_grad && self.ylm_grad.len() <= big_l_max {
+            self.ylm_grad.resize_with(big_l_max + 1, Vec::new);
+        }
+        for big_l in 0..=big_l_max {
+            let deg = 2 * big_l + 1;
+            if self.ylm[big_l].len() < deg {
+                self.ylm[big_l].resize(deg, 0.0);
+            }
+            if want_grad && self.ylm_grad[big_l].len() < deg {
+                self.ylm_grad[big_l].resize(deg, [0.0; 3]);
+            }
+        }
+        let ensure_rows = |rows: &mut Vec<Vec<f64>>, want: bool| {
+            if !want {
+                return;
+            }
+            if rows.len() <= big_l_max {
+                rows.resize_with(big_l_max + 1, Vec::new);
+            }
+            for row in rows.iter_mut().take(big_l_max + 1) {
+                if row.len() < nk {
+                    row.resize(nk, 0.0);
+                }
+            }
+        };
+        ensure_rows(&mut self.wk2_jl, true);
+        ensure_rows(&mut self.wk4_jl, want_t);
+        ensure_rows(&mut self.wk2_jlp, want_grad);
+        ensure_rows(&mut self.wk4_jlp, want_t && want_grad);
+    }
+}
+
+/// Shared value-and-gradient kernel for overlap-like two-center blocks (`S`, `T`, projector
+/// overlaps and `V_NA` projector overlaps).
 ///
-/// * For `‖tau‖ >= r_cut`: fills `out_s` (and `out_t`, if provided) with exact `0.0`.
-/// * For `‖tau‖ < 1e-10`: uses the closed `tau = 0` formula independent of direction.
-/// * Otherwise evaluates `S` and `T` via `RealGauntTable` and spherical Bessel functions on `k_grid`.
-///
-/// # Panics
-///
-/// If `out_s.len() != n_a * n_b` or `out_t` has length `!= n_a * n_b`, or if `gaunt` does not
-/// cover the shells' angular momenta.
+/// Writes the value block (column-major) into `out_s` (and `out_t` when `Some`) and, when
+/// requested, the gradient `∇_τ` of each entry into `out_ds` (and `out_dt`). The radial derivative
+/// uses `j_L'` and the angular derivative uses [`real_ylm_with_gradient`] (Cartesian and regular at
+/// the poles; `two-center-overlap-kinetic.md`, "Derivatives with respect to the interatomic
+/// vector"; `neutral-atom.md` §7.1–7.2).
 #[allow(clippy::too_many_arguments)]
-// INVARIANT: pure kernel takes explicit inputs and output buffers per data-structures §9.
-pub fn overlap_and_kinetic_block_on_kgrid(
+pub(crate) fn eval_overlap_block(
     shells_a: &[ShellWaveTable],
     shells_b: &[ShellWaveTable],
     r_cut: f64,
@@ -225,6 +274,9 @@ pub fn overlap_and_kinetic_block_on_kgrid(
     gaunt: &RealGauntTable,
     out_s: &mut [f64],
     mut out_t: Option<&mut [f64]>,
+    mut out_ds: Option<&mut [[f64; 3]]>,
+    mut out_dt: Option<&mut [[f64; 3]]>,
+    scratch: &mut OverlapBlockScratch,
 ) {
     let n_a: usize = shells_a.iter().map(|s| 2 * s.l + 1).sum();
     let n_b: usize = shells_b.iter().map(|s| 2 * s.l + 1).sum();
@@ -232,12 +284,24 @@ pub fn overlap_and_kinetic_block_on_kgrid(
     if let Some(ref t) = out_t {
         assert_eq!(t.len(), n_a * n_b, "out_t size mismatch");
     }
+    if let Some(ref ds) = out_ds {
+        assert_eq!(ds.len(), n_a * n_b, "out_ds size mismatch");
+    }
+    if let Some(ref dt) = out_dt {
+        assert_eq!(dt.len(), n_a * n_b, "out_dt size mismatch");
+    }
 
     // INVARIANT: semantic zero-fill before accumulating sparse Gaunt contributions (or exact 0
     // when `dist >= r_cut` or `n_a == 0` / `n_b == 0`).
     out_s.fill(0.0);
     if let Some(ref mut t) = out_t {
         t.fill(0.0);
+    }
+    if let Some(ref mut ds) = out_ds {
+        ds.fill([0.0; 3]);
+    }
+    if let Some(ref mut dt) = out_dt {
+        dt.fill([0.0; 3]);
     }
     if n_a == 0 || n_b == 0 {
         return;
@@ -249,6 +313,7 @@ pub fn overlap_and_kinetic_block_on_kgrid(
     }
 
     // Special case `tau < 1e-10` bohr (`two-center-overlap-kinetic.md`, "Special cases").
+    // Its value is independent of direction; the on-site derivative is zero.
     if dist < TAU_ZERO_THRESHOLD {
         let mut off_a = 0usize;
         for sa in shells_a {
@@ -284,36 +349,49 @@ pub fn overlap_and_kinetic_block_on_kgrid(
         return;
     }
 
+    let want_t = out_t.is_some();
+    let want_ds = out_ds.is_some();
+    let want_dt = out_dt.is_some();
+    let want_grad = want_ds || want_dt;
     let l_max_a = shells_a.iter().map(|s| s.l).max().unwrap_or(0);
     let l_max_b = shells_b.iter().map(|s| s.l).max().unwrap_or(0);
     let big_l_max = l_max_a + l_max_b;
+    let nk = k_grid.len();
+    scratch.prepare(big_l_max, nk, want_t, want_grad);
 
-    // Real spherical harmonics S_{L, lambda}(tau_hat) for L = 0..=big_l_max.
-    let mut ylm_tau: Vec<Vec<f64>> = Vec::with_capacity(big_l_max + 1);
+    let inv_dist = 1.0 / dist;
+    let u = [tau[0] * inv_dist, tau[1] * inv_dist, tau[2] * inv_dist];
+
+    // Real spherical harmonics and their Cartesian gradients for L = 0..=big_l_max.
     for big_l in 0..=big_l_max {
-        let mut y = vec![0.0; 2 * big_l + 1];
-        real_ylm_into(big_l, tau, &mut y);
-        ylm_tau.push(y);
+        let deg = 2 * big_l + 1;
+        if want_grad {
+            let (values, gradients) = real_ylm_with_gradient(big_l, tau);
+            scratch.ylm[big_l][..deg].copy_from_slice(&values);
+            scratch.ylm_grad[big_l][..deg].copy_from_slice(&gradients);
+        } else {
+            real_ylm_into(big_l, tau, &mut scratch.ylm[big_l][..deg]);
+        }
     }
 
-    // Precompute w_q * k_q^2 * j_L(k_q * dist) (and w_q * k_q^4 * j_L when T is requested).
-    let nk = k_grid.len();
-    let want_t = out_t.is_some();
-    let mut wk2_jl = vec![vec![0.0; nk]; big_l_max + 1];
-    let mut wk4_jl = if want_t {
-        vec![vec![0.0; nk]; big_l_max + 1]
-    } else {
-        Vec::new()
-    };
+    // Precompute w_q * k_q^2 * j_L(k_q * dist), plus the derivative factors when requested.
     for q in 0..nk {
         let x = k_grid.nodes[q] * dist;
         let wk2 = k_grid.w_k2[q];
         let wk4 = k_grid.w_k4[q];
+        let kq = k_grid.nodes[q];
         for big_l in 0..=big_l_max {
             let jl = spherical_bessel_j(big_l, x);
-            wk2_jl[big_l][q] = wk2 * jl;
+            scratch.wk2_jl[big_l][q] = wk2 * jl;
             if want_t {
-                wk4_jl[big_l][q] = wk4 * jl;
+                scratch.wk4_jl[big_l][q] = wk4 * jl;
+            }
+            if want_grad {
+                let jlp = spherical_bessel_j_derivative(big_l, x);
+                scratch.wk2_jlp[big_l][q] = wk2 * kq * jlp;
+                if want_t {
+                    scratch.wk4_jlp[big_l][q] = wk4 * kq * jlp;
+                }
             }
         }
     }
@@ -329,40 +407,79 @@ pub fn overlap_and_kinetic_block_on_kgrid(
                 let phase = two_center_phase(sa.l, sb.l, big_l);
                 let mut i0 = 0.0;
                 let mut i2 = 0.0;
-                let j2 = &wk2_jl[big_l];
+                let mut i0p = 0.0;
+                let mut i2p = 0.0;
+                let j2 = &scratch.wk2_jl[big_l][..nk];
                 if want_t {
-                    let j4 = &wk4_jl[big_l];
-                    for q in 0..nk {
-                        let prod = sa.values[q] * sb.values[q];
-                        i0 += j2[q] * prod;
-                        i2 += j4[q] * prod;
+                    let j4 = &scratch.wk4_jl[big_l][..nk];
+                    if want_grad {
+                        let j2p = &scratch.wk2_jlp[big_l][..nk];
+                        let j4p = &scratch.wk4_jlp[big_l][..nk];
+                        for (((((&j2q, &j4q), &saq), &sbq), &j2pq), &j4pq) in j2
+                            .iter()
+                            .zip(j4)
+                            .zip(&sa.values)
+                            .zip(&sb.values)
+                            .zip(j2p)
+                            .zip(j4p)
+                        {
+                            let prod = saq * sbq;
+                            i0 += j2q * prod;
+                            i2 += j4q * prod;
+                            i0p += j2pq * prod;
+                            i2p += j4pq * prod;
+                        }
+                    } else {
+                        for ((&j2q, &j4q), (&saq, &sbq)) in
+                            j2.iter().zip(j4).zip(sa.values.iter().zip(&sb.values))
+                        {
+                            let prod = saq * sbq;
+                            i0 += j2q * prod;
+                            i2 += j4q * prod;
+                        }
+                    }
+                } else if want_grad {
+                    let j2p = &scratch.wk2_jlp[big_l][..nk];
+                    for ((&j2q, &j2pq), (&saq, &sbq)) in
+                        j2.iter().zip(j2p).zip(sa.values.iter().zip(&sb.values))
+                    {
+                        let prod = saq * sbq;
+                        i0 += j2q * prod;
+                        i0p += j2pq * prod;
                     }
                 } else {
-                    for (&j2q, (&saq, &sbq)) in
-                        j2.iter().zip(sa.values.iter().zip(&sb.values)).take(nk)
-                    {
+                    for (&j2q, (&saq, &sbq)) in j2.iter().zip(sa.values.iter().zip(&sb.values)) {
                         i0 += j2q * (saq * sbq);
                     }
                 }
                 let s_rad = 8.0 * phase * i0;
                 let t_rad = 4.0 * phase * i2;
-                let y_l = &ylm_tau[big_l];
+                let s_rad_p = 8.0 * phase * i0p;
+                let t_rad_p = 4.0 * phase * i2p;
+                let y_l = &scratch.ylm[big_l][..2 * big_l + 1];
 
                 // contraction-kernel-ok: sparse exact real-Gaunt angular accumulation (a handful of
-                // `(L, mu, lambda)` entries per shell pair, both branches below); there is no dense
-                // operand to hand to tenferro-einsum.
-                if let Some(ref mut t_buf) = out_t {
-                    for e in entries {
-                        let ang = e.coeff * y_l[e.lambda];
-                        let idx = col_major_index(off_a + e.mu1, off_b + e.mu2, n_a);
-                        out_s[idx] += s_rad * ang;
-                        t_buf[idx] += t_rad * ang;
+                // `(L, mu, lambda)` entries per shell pair); there is no dense operand to hand to
+                // tenferro-einsum.
+                for e in entries {
+                    let coeff = e.coeff;
+                    let y_val = y_l[e.lambda];
+                    let idx = col_major_index(off_a + e.mu1, off_b + e.mu2, n_a);
+                    out_s[idx] += s_rad * coeff * y_val;
+                    if let Some(ref mut t_buf) = out_t {
+                        t_buf[idx] += t_rad * coeff * y_val;
                     }
-                } else {
-                    for e in entries {
-                        let ang = e.coeff * y_l[e.lambda];
-                        let idx = col_major_index(off_a + e.mu1, off_b + e.mu2, n_a);
-                        out_s[idx] += s_rad * ang;
+                    if let Some(ref mut ds) = out_ds {
+                        let gy = scratch.ylm_grad[big_l][e.lambda];
+                        for d in 0..3 {
+                            ds[idx][d] += coeff * (s_rad_p * y_val * u[d] + s_rad * gy[d]);
+                        }
+                    }
+                    if let Some(ref mut dt) = out_dt {
+                        let gy = scratch.ylm_grad[big_l][e.lambda];
+                        for d in 0..3 {
+                            dt[idx][d] += coeff * (t_rad_p * y_val * u[d] + t_rad * gy[d]);
+                        }
                     }
                 }
             }
@@ -370,6 +487,121 @@ pub fn overlap_and_kinetic_block_on_kgrid(
         }
         off_a += deg_a;
     }
+}
+
+/// Pure two-center kernel computing column-major overlap `S` (and optionally kinetic `T`) blocks
+/// between two sets of shells separated by `tau = R_J + L - R_I`
+/// (`two-center-overlap-kinetic.md` §2–4, "Special cases").
+///
+/// * For `‖tau‖ >= r_cut`: fills `out_s` (and `out_t`, if provided) with exact `0.0`.
+/// * For `‖tau‖ < 1e-10`: uses the closed `tau = 0` formula independent of direction.
+/// * Otherwise evaluates `S` and `T` via `RealGauntTable` and spherical Bessel functions on `k_grid`.
+///
+/// # Panics
+///
+/// If `out_s.len() != n_a * n_b` or `out_t` has length `!= n_a * n_b`, or if `gaunt` does not
+/// cover the shells' angular momenta.
+#[allow(clippy::too_many_arguments)]
+// INVARIANT: pure kernel takes explicit inputs and output buffers per data-structures §9.
+pub fn overlap_and_kinetic_block_on_kgrid(
+    shells_a: &[ShellWaveTable],
+    shells_b: &[ShellWaveTable],
+    r_cut: f64,
+    tau: [f64; 3],
+    k_grid: &QuadratureGrid,
+    gaunt: &RealGauntTable,
+    out_s: &mut [f64],
+    out_t: Option<&mut [f64]>,
+) {
+    let mut scratch = OverlapBlockScratch::new();
+    eval_overlap_block(
+        shells_a,
+        shells_b,
+        r_cut,
+        tau,
+        k_grid,
+        gaunt,
+        out_s,
+        out_t,
+        None,
+        None,
+        &mut scratch,
+    );
+}
+
+/// Pure two-center kernel computing the column-major overlap block `S`, its kinetic block `T`,
+/// and both gradients with respect to `tau = R_J + L - R_I`
+/// (`two-center-overlap-kinetic.md`, "Derivatives with respect to the interatomic vector").
+///
+/// Values and gradients are produced together by [`eval_overlap_block`] from the same radial
+/// integrals; the radial derivative uses `j_L'` and the angular derivative uses
+/// [`real_ylm_with_gradient`] (regular at the poles).
+///
+/// # Panics
+///
+/// If any output slice length differs from `n_a * n_b`, or if `gaunt` does not cover the shells'
+/// angular momenta.
+#[allow(clippy::too_many_arguments)]
+pub fn overlap_and_kinetic_block_with_gradient_on_kgrid(
+    shells_a: &[ShellWaveTable],
+    shells_b: &[ShellWaveTable],
+    r_cut: f64,
+    tau: [f64; 3],
+    k_grid: &QuadratureGrid,
+    gaunt: &RealGauntTable,
+    out_s: &mut [f64],
+    out_t: &mut [f64],
+    out_ds: &mut [[f64; 3]],
+    out_dt: &mut [[f64; 3]],
+) {
+    let mut scratch = OverlapBlockScratch::new();
+    eval_overlap_block(
+        shells_a,
+        shells_b,
+        r_cut,
+        tau,
+        k_grid,
+        gaunt,
+        out_s,
+        Some(out_t),
+        Some(out_ds),
+        Some(out_dt),
+        &mut scratch,
+    );
+}
+
+/// Pure two-center kernel computing only the overlap-like block and its gradient with respect to
+/// `tau` (used by the nonlocal and neutral-atom projector overlaps).
+///
+/// # Panics
+///
+/// If `out_value` or `out_grad` length differs from `n_a * n_b`, or if `gaunt` does not cover the
+/// shells' angular momenta.
+#[allow(clippy::too_many_arguments)]
+pub fn overlap_block_with_gradient_on_kgrid(
+    shells_a: &[ShellWaveTable],
+    shells_b: &[ShellWaveTable],
+    r_cut: f64,
+    tau: [f64; 3],
+    k_grid: &QuadratureGrid,
+    gaunt: &RealGauntTable,
+    out_value: &mut [f64],
+    out_grad: &mut [[f64; 3]],
+) {
+    let mut scratch = OverlapBlockScratch::new();
+    eval_overlap_block(
+        shells_a,
+        shells_b,
+        r_cut,
+        tau,
+        k_grid,
+        gaunt,
+        out_value,
+        None,
+        Some(out_grad),
+        None,
+        &mut scratch,
+    );
 }
 
 /// Computes the distributed overlap (`S`, 1 spin) and kinetic (`T`, `n_spin` spins)

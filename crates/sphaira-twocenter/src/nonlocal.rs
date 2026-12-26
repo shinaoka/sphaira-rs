@@ -13,8 +13,8 @@ use crate::contract::BatchedProjectorContractions;
 use crate::error::TwoCenterError;
 use crate::gaunt::{RealGauntTable, damping_factor};
 use crate::overlap_kinetic::{
-    QuadratureGrid, ShellWaveTable, SpeciesBasisWaveTables, overlap_and_kinetic_block_on_kgrid,
-    validate_species_tables,
+    OverlapBlockScratch, QuadratureGrid, ShellWaveTable, SpeciesBasisWaveTables,
+    eval_overlap_block, overlap_and_kinetic_block_on_kgrid, validate_species_tables,
 };
 
 #[cfg(test)]
@@ -92,6 +92,45 @@ pub fn projector_overlap_block(
         None,
     );
     out
+}
+
+/// Pure kernel computing the projector overlap block `C^K_{a,pμ}(τ_{IK})` and its gradient with
+/// respect to `τ_{IK}` (`nonlocal-pseudopotential.md` §3.1, §6;
+/// `two-center-overlap-kinetic.md`, "Derivatives with respect to the interatomic vector").
+///
+/// Writes the column-major `n_basis × n_proj` values into `out_value` and `∇_τ` into `out_grad`.
+/// Values and gradients come from the same [`eval_overlap_block`] evaluation.
+///
+/// # Panics
+///
+/// If `out_value` or `out_grad` length differs from `n_basis * n_proj`, or if `gaunt` does not
+/// cover the shells' angular momenta.
+#[allow(clippy::too_many_arguments)]
+// INVARIANT: pure kernel takes explicit inputs and output buffers per data-structures §9.
+pub fn projector_overlap_block_with_gradient(
+    basis_shells: &[ShellWaveTable],
+    proj_shells: &[ShellWaveTable],
+    r_cut: f64,
+    tau_ik: [f64; 3],
+    k_grid: &QuadratureGrid,
+    gaunt: &RealGauntTable,
+    out_value: &mut [f64],
+    out_grad: &mut [[f64; 3]],
+) {
+    let mut scratch = OverlapBlockScratch::new();
+    eval_overlap_block(
+        basis_shells,
+        proj_shells,
+        r_cut,
+        tau_ik,
+        k_grid,
+        gaunt,
+        out_value,
+        None,
+        Some(out_grad),
+        None,
+        &mut scratch,
+    );
 }
 
 /// Computes the distributed scalar-relativistic nonlocal pseudopotential [`BlockMatrix`] `V_NL`
