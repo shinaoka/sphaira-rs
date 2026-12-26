@@ -4,7 +4,7 @@
 
 use std::f64::consts::{PI, TAU};
 
-use sphaira_comm::{Cell, Comm, SpeciesId};
+use sphaira_comm::{Cell, Comm};
 use sphaira_structure::{AtomPartition, FrozenSettings, PairGraph, Structure};
 
 use crate::error::TwoCenterError;
@@ -382,18 +382,8 @@ pub fn compute_pair_energy<C: Comm>(
 
                     local_u_core += 0.5 * ei.valence_charge * ej.valence_charge / dist;
 
-                    let s_ij = frozen
-                        .screening_factor(
-                            SpeciesId::new(sp_i.index()),
-                            SpeciesId::new(sp_j.index()),
-                        )
-                        .unwrap_or(1.0);
-                    let s_ji = frozen
-                        .screening_factor(
-                            SpeciesId::new(sp_j.index()),
-                            SpeciesId::new(sp_i.index()),
-                        )
-                        .unwrap_or(1.0);
+                    let s_ij = frozen.screening_factor(sp_i, sp_j).unwrap_or(1.0);
+                    let s_ji = frozen.screening_factor(sp_j, sp_i).unwrap_or(1.0);
                     let j_ij = eval_j(
                         &quadratures[sp_i.index()],
                         |r| ei.eval_density(r),
@@ -437,8 +427,8 @@ pub fn compute_pair_energy<C: Comm>(
 ///
 /// The row sum accounts for the transposed pair `(J, I, -L)`; same-atom pairs (`I = J`,
 /// including periodic images) do not depend on `R_I` and contribute nothing. `s_IJ` is frozen
-/// and not differentiated. Local contributions are combined with [`Comm::allreduce_ordered`]
-/// (bitwise repeatable at fixed `P`), returning one `[f64; 3]` per atom in `Structure` order,
+/// and not differentiated. Each atom is owned by one rank; owned rows are gathered with
+/// [`Comm::allgatherv`] and restored to `Structure` order, returning one `[f64; 3]` per atom
 /// replicated on every rank.
 ///
 /// # Errors
@@ -462,9 +452,10 @@ pub fn compute_pair_energy_forces<C: Comm>(
         .map(|e| PairQuadrature::new(e.cutoff_radius))
         .collect::<Result<_, _>>()?;
 
+    let owned = partition.local_atoms(comm.rank());
     let local = (|| -> Result<Vec<[f64; 3]>, TwoCenterError> {
-        let mut local = vec![[0.0f64; 3]; structure.n_atoms()];
-        for &row_atom in partition.local_atoms(comm.rank()) {
+        let mut local = vec![[0.0f64; 3]; owned.len()];
+        for (li, &row_atom) in owned.iter().enumerate() {
             let sp_i = structure.species(row_atom);
             let ei = &electrostatics[sp_i.index()];
             let mut force = [0.0f64; 3];
@@ -496,12 +487,8 @@ pub fn compute_pair_energy_forces<C: Comm>(
                 let inv_d3 = inv_d * inv_d * inv_d;
                 let core_coeff = -ei.valence_charge * ej.valence_charge * inv_d3;
 
-                let s_ij = frozen
-                    .screening_factor(SpeciesId::new(sp_i.index()), SpeciesId::new(sp_j.index()))
-                    .unwrap_or(1.0);
-                let s_ji = frozen
-                    .screening_factor(SpeciesId::new(sp_j.index()), SpeciesId::new(sp_i.index()))
-                    .unwrap_or(1.0);
+                let s_ij = frozen.screening_factor(sp_i, sp_j).unwrap_or(1.0);
+                let s_ji = frozen.screening_factor(sp_j, sp_i).unwrap_or(1.0);
                 let dj_ij = eval_j_derivative(
                     &quadratures[sp_i.index()],
                     |r| ei.eval_density(r),
@@ -519,13 +506,26 @@ pub fn compute_pair_energy_forces<C: Comm>(
                 force[1] += coeff * tau[1];
                 force[2] += coeff * tau[2];
             }
-            local[row_atom.index()] = force;
+            local[li] = force;
         }
         Ok(local)
     })();
     let local = agree_result(comm, local)?;
 
-    let mut global = vec![0.0f64; 3 * structure.n_atoms()];
-    comm.allreduce_ordered(local.as_flattened(), &mut global);
-    Ok(global.as_chunks::<3>().0.to_vec())
+    let counts: Vec<usize> = (0..comm.size())
+        .map(|rank| 3 * partition.local_atoms(rank).len())
+        .collect();
+    let mut gathered = vec![0.0f64; counts.iter().sum()];
+    comm.allgatherv(local.as_flattened(), &counts, &mut gathered);
+
+    let mut forces = vec![[0.0f64; 3]; structure.n_atoms()];
+    let mut offset = 0usize;
+    for (rank, &count) in counts.iter().enumerate() {
+        for (k, &atom) in partition.local_atoms(rank).iter().enumerate() {
+            let base = offset + 3 * k;
+            forces[atom.index()] = [gathered[base], gathered[base + 1], gathered[base + 2]];
+        }
+        offset += count;
+    }
+    Ok(forces)
 }
