@@ -201,6 +201,21 @@ pub fn run_scf<C: Comm>(
         if spin_polarized {
             writeln!(
                 out,
+                "Band energy up (Hartree)   {:18.12}",
+                last.band_energy_spin[0]
+            )?;
+            writeln!(
+                out,
+                "Band energy down (Hartree) {:18.12}",
+                last.band_energy_spin[1]
+            )?;
+            writeln!(
+                out,
+                "Band energy sum (Hartree)  {:18.12}",
+                last.band_energy_spin[0] + last.band_energy_spin[1]
+            )?;
+            writeln!(
+                out,
                 "Total spin moment (muB) {:14.9}",
                 last.total_spin_moment
             )?;

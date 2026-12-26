@@ -9,8 +9,10 @@ sphaira-rs is **not** OpenMX and not an official successor of OpenMX. It is impl
 
 ## Status
 
-Early development. Collinear `Cluster` and non-spin-polarized `Band` SCF run from an input file; the remaining disagreement
-at the target accuracy is the `Uele` term of the collinear-spin HMn fixture (sphaira-rs#8). The plan is tracked in the issues (`#1`). What exists:
+Early development. Collinear `Cluster` and `Band` SCF run from an input file; the `Band` path uses the spin-resolved
+`H` of each spin channel and reports per-channel band energies whose sum is `Uele`. The remaining disagreement at the
+target accuracy is the `Uele` term of the collinear-spin HMn fixture (sphaira-rs#8). The plan is tracked in the issues
+(`#1`). What exists:
 
 - `sphaira-comm`: the `Comm` trait with `SelfComm`, `SimComm` (ranks as threads) and `MpiComm` (feature `mpi`).
 - `sphaira-atomdata`: PAO and VPS readers, radial tables, spherical Bessel transforms, real spherical harmonics.
