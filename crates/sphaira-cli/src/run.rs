@@ -218,18 +218,63 @@ fn write_forces(
     writeln!(out, "  Net force     {x:18.12} {y:18.12} {z:18.12}")
 }
 
+/// A writer that never fails: it keeps the first error of `inner` and drops all later output.
+///
+/// An output error is local to one rank. Returning it at once would keep that rank out of the
+/// collective calls that follow, and the other ranks would wait there.
+struct DeferredErrors<'w, W> {
+    inner: &'w mut W,
+    error: Option<std::io::Error>,
+}
+
+impl<W: Write> Write for DeferredErrors<'_, W> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        if self.error.is_none() {
+            self.error = self.inner.write_all(buf).err();
+        }
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        if self.error.is_none() {
+            self.error = self.inner.flush().err();
+        }
+        Ok(())
+    }
+}
+
 /// Runs the SCF of `input` with the data files under `data`, writing per-iteration lines, the
 /// energy decomposition and the forces to `out`. Collective; every rank writes to its own `out`.
 ///
 /// # Errors
 ///
 /// [`CliError`]. Not converging within `scf.maxIter` is reported in the result and the output.
+/// [`CliError::Io`] is returned only on the rank whose `out` failed, after the last collective call.
 pub fn run_scf<C: Comm>(
     input: &Input,
     data: &Path,
     options: RunOptions,
     comm: &C,
     out: &mut impl Write,
+) -> Result<RunResult, CliError> {
+    let mut out = DeferredErrors {
+        inner: out,
+        error: None,
+    };
+    let result = run_and_report(input, data, options, comm, &mut out)?;
+    match out.error {
+        Some(error) => Err(error.into()),
+        None => Ok(result),
+    }
+}
+
+/// Body of [`run_scf`]. Collective calls and output alternate here, so `out` must not fail.
+fn run_and_report<C: Comm, W: Write>(
+    input: &Input,
+    data: &Path,
+    options: RunOptions,
+    comm: &C,
+    out: &mut DeferredErrors<'_, W>,
 ) -> Result<RunResult, CliError> {
     let RunOptions {
         precision,

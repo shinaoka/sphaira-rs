@@ -446,8 +446,9 @@ fn assert_fixed_rho_case(
         }
     }
     let max_res = max_finite_residual(residuals);
-    // The LDA and LSDA-CA cases use the Perdew-Zunger correlation, which jumps at r_s = 1 (by 3.2e-5 Ha per electron): a
-    // grid or quadrature point crossing that density within ±h adds J / 2h to this residual.
+    // The LDA and LSDA-CA cases use the Perdew-Zunger (PZ81) correlation, which jumps at r_s = 1
+    // by 3.2e-5 Ha per electron: a grid point crossing that density within ±h would add J / 2h to
+    // this residual. None does here.
     assert!(
         max_res < 1e-6,
         "{name}: fixed-rho grid force finite-difference residual {max_res:.3e} Ha/bohr"
@@ -1230,8 +1231,9 @@ fn pair_energy_force_combines_with_grid_forces_matches_finite_differences() {
             let fd = -(energy(pp) - energy(pm)) / (2.0 * h);
             let diff = (combined[k][axis] - fd).abs();
             residuals.push(diff);
-            // Any energy with the Perdew-Zunger correlation jumps at r_s = 1 (by 3.2e-5 Ha per electron): a
-            // grid or quadrature point crossing that density within ±h adds J / 2h to this residual.
+            // Any energy with the PZ81 correlation jumps at r_s = 1 by 3.2e-5 Ha per electron: a grid
+            // or quadrature point crossing that density within ±h would add J / 2h to this residual.
+            // None does here.
             assert!(
                 diff < 1e-6,
                 "combined pair+grid atom {k} axis {axis}: analytic={:+.12e} fd={fd:+.12e} diff={diff:.3e}",
@@ -1258,11 +1260,6 @@ fn atomic_xc_correction_forces_match_finite_differences_with_partial_core() {
     let spec =
         Arc::new(GridSpec::from_divisions(&structure, [10, 10, 10], Some([0.0; 3])).unwrap());
     let gpart = Arc::new(GridPartition::new(spec.divisions(), 1).unwrap());
-    // 64 radial x 194 Lebedev avoids a quadrature point crossing the PZ81 correlation
-    // branch at r_s = 1 (n ~ 0.2387 bohr^-3) inside the ±1e-4 displacement; the book's
-    // §4.2 coefficients jump by 3.2066e-5 Ha there. The hard r_c cut is not the cause:
-    // the largest density at r_c is the C partial core at 8.8e-10 bohr^-3 (n^a ~ -6e-15
-    // for C and -5e-12 for H), so it does not limit agreement at the 1e-6 level here.
     let quad = AtomicXcQuadrature {
         n_radial: 64,
         n_lebedev: 194,
@@ -1373,8 +1370,11 @@ fn atomic_xc_correction_forces_match_finite_differences_with_partial_core() {
     eprintln!(
         "atomic XC correction FD max residuals: grid={grid_res:.3e} quadrature={atomic_res:.3e} sum={sum_res:.3e} Ha/bohr"
     );
-    // Any energy with the Perdew-Zunger correlation jumps at r_s = 1 (by 3.2e-5 Ha per electron): a
-    // grid or quadrature point crossing that density within ±h adds J / 2h to this residual.
+    // Any energy with the PZ81 correlation jumps at r_s = 1 by 3.2e-5 Ha per electron: a grid
+    // or quadrature point crossing that density within ±h would add J / 2h to this residual.
+    // The 64 x 194 quadrature is chosen so that none does here (n ~ 0.2387 bohr^-3 at r_s = 1, book
+    // §4.2). The hard r_c cut does not limit the agreement: the largest density at r_c is the C
+    // partial core at 8.8e-10 bohr^-3 (n^a ~ -6e-15 for C and -5e-12 for H).
     assert!(
         grid_res < 1e-6,
         "grid correction force finite-difference residual {grid_res:.3e} Ha/bohr"
@@ -1778,8 +1778,10 @@ fn combined_grid_and_twocenter_forces_match_finite_difference() {
     }
     let max_res = max_finite_residual(residuals);
     eprintln!("combined grid + twocenter force max residual {max_res:.3e} Ha/bohr");
-    // Any energy with the Perdew-Zunger correlation jumps at r_s = 1 (by 3.2e-5 Ha per electron): a
-    // grid or quadrature point crossing that density within ±h adds J / 2h to this residual.
+    // Any energy with the PZ81 correlation jumps at r_s = 1 by 3.2e-5 Ha per electron: a grid
+    // or quadrature point crossing that density within ±h would add J / 2h to this residual.
+    // None does here.
+    // The 1e-7 tolerance holds only because of this.
     assert!(
         max_res < 1e-7,
         "combined grid + twocenter force residual {max_res:.3e} Ha/bohr"

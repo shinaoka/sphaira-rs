@@ -1480,10 +1480,17 @@ fn one_rank_validation_failure_is_reported_on_every_rank() {
     let frozen = FrozenSettings::new(None, None, species.len(), Some(screening)).unwrap();
     let bad_rank = 1;
     // Four ranks for three atoms: one rank also owns no rows.
-    for p in [2usize, 4] {
+    // The bad input is either missing species tables, or a weight matrix of another rank (which the
+    // pair energies do not take).
+    for (p, wrong_matrix) in [(2usize, false), (4, false), (2, true), (4, true)] {
         let part = Arc::new(AtomPartition::new(&structure, &layout, &graph, p).unwrap());
         let results = SimComm::run(p, |comm| {
-            let bad = comm.rank() == bad_rank;
+            let bad = comm.rank() == bad_rank && !wrong_matrix;
+            let matrix_rank = if comm.rank() == bad_rank && wrong_matrix {
+                0
+            } else {
+                comm.rank()
+            };
             let n_basis = if bad { 0 } else { tables.species_basis.len() };
             let n_nl = if bad { 0 } else { tables.species_nl.len() };
             let n_vna = if bad { 0 } else { tables.species_vna.len() };
@@ -1492,7 +1499,7 @@ fn one_rank_validation_failure_is_reported_on_every_rank() {
                 Arc::clone(&graph),
                 Arc::clone(&layout),
                 Arc::clone(&part),
-                comm.rank(),
+                matrix_rank,
                 1,
                 131,
                 [1.0, 1.0],
@@ -1563,12 +1570,13 @@ fn one_rank_validation_failure_is_reported_on_every_rank() {
             ]
         });
         for (rank, errors) in results.iter().enumerate() {
-            for (term, error) in errors.iter().enumerate() {
+            let n_terms = if wrong_matrix { 4 } else { 6 };
+            for (term, error) in errors.iter().take(n_terms).enumerate() {
                 let error = error.as_ref().expect("every rank reports the failure");
                 assert_eq!(
                     matches!(error, TwoCenterError::PeerRankFailed),
                     rank != bad_rank,
-                    "P={p} rank={rank} term={term}: {error}"
+                    "P={p} wrong_matrix={wrong_matrix} rank={rank} term={term}: {error}"
                 );
             }
         }
