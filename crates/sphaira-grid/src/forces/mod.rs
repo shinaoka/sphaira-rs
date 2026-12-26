@@ -40,10 +40,10 @@ use crate::error::GridError;
 use crate::field::{RealField, check_comm};
 use crate::plans::SpherePlan;
 use crate::spec::vec_norm;
+use crate::spheres::{AtomSpheres, eval_species_orbitals_at, eval_species_orbitals_gradient_batch};
 
 #[cfg(test)]
 mod tests;
-use crate::spheres::{AtomSpheres, eval_species_orbitals_at, eval_species_orbitals_gradient_batch};
 
 /// Radial gradient `(df/dr) * (disp / |disp|)` of a radial function evaluated at `disp`.
 #[inline]
@@ -69,7 +69,7 @@ fn allreduce_forces<C: Comm>(comm: &C, local: Vec<[f64; 3]>) -> Vec<[f64; 3]> {
     }
     let mut global = vec![0.0f64; 3 * n_atoms];
     comm.allreduce_ordered(&flat, &mut global);
-    global.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect()
+    global.as_chunks::<3>().0.to_vec()
 }
 
 /// Validates the communicator, sphere plan, and sphere geometry shared by all force kernels.
@@ -231,8 +231,7 @@ pub fn compute_basis_grid_forces<C: Comm>(
                     let pot_s = &sphere_potential
                         [s * n_total_pts + atom_start..s * n_total_pts + atom_start + n_pts_i];
                     let mut contrib = [0.0f64; 3];
-                    for pt in 0..n_pts_i {
-                        let v = pot_s[pt];
+                    for (pt, &v) in pot_s.iter().enumerate() {
                         if v == 0.0 {
                             continue;
                         }

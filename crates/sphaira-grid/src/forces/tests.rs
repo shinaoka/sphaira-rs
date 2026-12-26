@@ -76,16 +76,16 @@ fn make_symmetric_rho(
     for (li, &p) in rho.local_pairs().to_vec().iter().enumerate() {
         let pt = graph.pair_transpose(p);
         let (ni, nj) = rho.block_shape(p);
-        for s in 0..n_spin {
+        for (s, &scale) in spin_scale.iter().enumerate().take(n_spin) {
             let blk = rho.local_block_mut(Spin::new(s), li);
             for a in 0..ni {
                 for b in 0..nj {
                     let val = if p == pt {
                         let (ka, kb) = if a <= b { (a, b) } else { (b, a) };
                         if ka == kb {
-                            spin_scale[s] * 0.18
+                            scale * 0.18
                         } else {
-                            spin_scale[s] * 0.004 * ((ka * 7 + kb * 3 + 1) as f64).sin()
+                            scale * 0.004 * ((ka * 7 + kb * 3 + 1) as f64).sin()
                         }
                     } else {
                         let (kp, ka, kb) = if p <= pt {
@@ -93,7 +93,7 @@ fn make_symmetric_rho(
                         } else {
                             (pt.index(), b, a)
                         };
-                        spin_scale[s] * 0.006 * ((kp * 11 + ka * 5 + kb * 3 + 1) as f64).cos()
+                        scale * 0.006 * ((kp * 11 + ka * 5 + kb * 3 + 1) as f64).cos()
                     };
                     blk[col_major_index(a, b, ni)] = val;
                 }
@@ -135,19 +135,33 @@ struct FixedRhoCase {
     rho: BlockMatrix<f64>,
 }
 
-fn setup_fixed_rho_case(
-    functional: XcFunctional,
-    n_spin: usize,
-    include_v_na: bool,
-    open_core: Vec<PccOpenCore>,
-) -> (
+type FixedRhoSetup = (
     FixedRhoCase,
     Arc<GridSpec>,
     Arc<GridPartition>,
     Arc<AtomPartition>,
     Arc<PairGraph>,
     Arc<OrbitalLayout>,
-) {
+);
+
+type SingleCase = (
+    Structure,
+    Vec<SpeciesData>,
+    Vec<SpeciesGridTables>,
+    Arc<GridSpec>,
+    Arc<GridPartition>,
+    Arc<PairGraph>,
+    Arc<OrbitalLayout>,
+    Arc<AtomPartition>,
+    BlockMatrix<f64>,
+);
+
+fn setup_fixed_rho_case(
+    functional: XcFunctional,
+    n_spin: usize,
+    include_v_na: bool,
+    open_core: Vec<PccOpenCore>,
+) -> FixedRhoSetup {
     let species = vec![load_c_species(), load_h_species()];
     let positions = ch_positions();
     let structure = ch_system(positions.clone());
@@ -560,22 +574,17 @@ fn orbital_and_radial_gradients_match_finite_differences() {
         (dvna - fd_vna).abs() < 1e-7,
         "d V_NA/dr mismatch: analytic={dvna:.12e} fd={fd_vna:.12e}"
     );
+    let (_, datom_pcc) = tables.eval_atom_centered_pcc_density_with_derivative(r);
+    let fd_atom_pcc = (tables.eval_atom_centered_pcc_density(r + dr)
+        - tables.eval_atom_centered_pcc_density(r - dr))
+        / (2.0 * dr);
+    assert!(
+        (datom_pcc - fd_atom_pcc).abs() < 1e-7,
+        "d n^pcc(PAO)/dr mismatch: analytic={datom_pcc:.12e} fd={fd_atom_pcc:.12e}"
+    );
 }
 
-fn build_single_case(
-    n_spin: usize,
-    open_core: Vec<PccOpenCore>,
-) -> (
-    Structure,
-    Vec<SpeciesData>,
-    Vec<SpeciesGridTables>,
-    Arc<GridSpec>,
-    Arc<GridPartition>,
-    Arc<PairGraph>,
-    Arc<OrbitalLayout>,
-    Arc<AtomPartition>,
-    BlockMatrix<f64>,
-) {
+fn build_single_case(n_spin: usize, open_core: Vec<PccOpenCore>) -> SingleCase {
     let species = vec![load_c_species(), load_h_species()];
     let structure = ch_system(ch_positions());
     let layout = Arc::new(OrbitalLayout::new(&structure, &species).unwrap());
@@ -607,6 +616,8 @@ fn displaced_structure(positions: Vec<[f64; 3]>) -> Structure {
     ch_system(positions)
 }
 
+#[allow(clippy::too_many_arguments)]
+// INVARIANT: test helper taking explicit fixed inputs and plans per `data-structures.md` §9.
 fn density_energy_term1(
     structure: &Structure,
     species: &[SpeciesData],
@@ -874,6 +885,7 @@ fn v_na_force_matches_finite_difference() {
 }
 
 #[allow(clippy::too_many_arguments)]
+// INVARIANT: test helper taking explicit fixed inputs and plans per `data-structures.md` §9.
 fn compute_all_forces<C: Comm>(
     comm: &C,
     structure: &Structure,
