@@ -1,6 +1,8 @@
 //! Stress of the atomic-density XC correction (`energy-force.md`, "Stress", row "Atomic-density
 //! correction") against central differences of the energies under strain.
 
+use sphaira_atomdata::{Interpolation, RadialTable};
+
 use super::*;
 
 /// `(γ, η)` of the six independent components.
@@ -164,10 +166,22 @@ impl Case {
     }
 }
 
+/// Density tables of C and H from the data files, with the interpolation and the cutoff of
+/// [`SpeciesGridTables::from_species`], but without the neutral-atom potential, which takes seconds
+/// to build and does not enter here.
 fn ch_tables() -> Vec<SpeciesGridTables> {
     [load_c_species(), load_h_species()]
         .iter()
-        .map(|s| SpeciesGridTables::from_species(s).unwrap())
+        .map(|s| {
+            let table = |t: &Option<RadialTable>| {
+                t.clone()
+                    .map(|t| t.with_interpolation(Interpolation::CubicInLnR))
+            };
+            let r_c = s.cutoff_radius();
+            let density = table(&s.pao().valence_density).map(|t| t.with_cutoff(r_c));
+            let pcc = table(&s.vps().pcc_density);
+            SpeciesGridTables::from_tables(s.valence_charge(), r_c, density, pcc, None).unwrap()
+        })
         .collect()
 }
 
