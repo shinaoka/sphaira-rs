@@ -152,28 +152,34 @@ fn check(
     );
 
     // Hartree stress: periodic kernel only, otherwise an error on every rank.
-    let want = local.hartree_stress(&SelfComm, &full1);
-    let got = dist.hartree_stress(comm, &mine1);
+    let local_stress = local.hartree_stress(&SelfComm, &full1);
+    let dist_stress = dist.hartree_stress(comm, &mine1);
     if config.cutoff == CoulombCutoff::None {
-        let (want, got) = (want?, got?);
-        let scale = want
+        let (expected, stress) = (local_stress?, dist_stress?);
+        let scale = expected
             .as_flattened()
             .iter()
             .fold(0.0f64, |m, v| m.max(v.abs()));
         record(
             &mut worst[5],
-            relative(got.as_flattened(), want.as_flattened(), scale, abs_real),
+            relative(
+                stress.as_flattened(),
+                expected.as_flattened(),
+                scale,
+                abs_real,
+            ),
         );
         let again = dist.hartree_stress(comm, &mine1)?;
         assert!(
-            got.as_flattened()
+            stress
+                .as_flattened()
                 .iter()
                 .zip(again.as_flattened())
                 .all(|(a, b)| a.to_bits() == b.to_bits()),
             "repeatability"
         );
     } else {
-        for result in [want, got] {
+        for result in [local_stress, dist_stress] {
             assert!(
                 matches!(result, Err(GridError::InvalidParameter { .. })),
                 "{result:?}"

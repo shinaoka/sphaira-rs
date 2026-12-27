@@ -1,13 +1,12 @@
 //! Real-space grid specification, pencil partition, distributed fields, atom spheres,
 //! communication plans, constant fields, a local Poisson solver, exchange-correlation (LDA CA-PZ,
-//! LSDA-CA, LSDA-PW, GGA-PBE), atomic-density XC correction, grid energies, and grid forces
-//! and stress
-//! (`data-structures.md` §3–§8, `grid-poisson-xc.md` §1, §2.2–§2.3, §3.1–§3.3, §4.1–§4.5, §4.7,
-//! §5.1–§5.2, §6, §7, `neutral-atom.md` §1, §5, `density-mixing.md` §4, §6, `energy-force.md`
-//! "Terms evaluated on the grid", "Derivatives of grid terms", and "Atomic-density correction to
-//! exchange-correlation", book commit `6626e0e5`).
+//! LSDA-CA, LSDA-PW, GGA-PBE), atomic-density XC correction, grid energies, grid forces and
+//! stress (`data-structures.md` §3–§8, `grid-poisson-xc.md` §1, §2.2–§2.3, §3.1–§3.3, §4.1–§4.5,
+//! §4.7, §5.1–§5.2, §6, §7, `neutral-atom.md` §1, §5, `density-mixing.md` §4, §6, `energy-force.md`
+//! "Terms evaluated on the grid", "Derivatives of grid terms", "Atomic-density correction to
+//! exchange-correlation" and "Stress", book commit `0849d24`).
 //!
-//! Layout contract (`SPEC_VERSION = 6626e0e5`, `REPOSITORY_RULES.md`):
+//! Layout contract (`SPEC_VERSION = 0849d24`, `REPOSITORY_RULES.md`):
 //! - Grid fields are stored in row-major `(i_1, i_2, i_3)` order with spin as the leading axis;
 //!   at the `pencil-fft` boundary they are passed in reversed column-major order
 //!   `(N_3, N_2, N_1, n_spin)` without reordering the field axes (`data-structures.md` §3).

@@ -415,10 +415,12 @@ fn solve_strain_weights(
     }
     let mut out = Box::new([[[[0.0f64; 27]; 3]; 3]; 3]);
     for (column, dst) in solution
-        .chunks_exact(27)
+        .as_chunks::<27>()
+        .0
+        .iter()
         .zip(out.as_flattened_mut().as_flattened_mut())
     {
-        dst.copy_from_slice(column);
+        *dst = *column;
     }
     Ok(out)
 }

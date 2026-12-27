@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use sphaira_atomdata::SpeciesData;
 use sphaira_blocks::BlockMatrix;
@@ -103,6 +103,17 @@ fn residuals(
     ]
 }
 
+/// C (with a partial core) and H. Building the tables dominates the time of a case, so all cases
+/// share them.
+static SPECIES: LazyLock<(Vec<SpeciesData>, Vec<SpeciesGridTables>)> = LazyLock::new(|| {
+    let species = vec![load_c_species(), load_h_species()];
+    let tables = species
+        .iter()
+        .map(|s| SpeciesGridTables::from_species(s).unwrap())
+        .collect();
+    (species, tables)
+});
+
 /// Grid terms at a fixed density matrix.
 struct FixedRhoCase {
     functional: XcFunctional,
@@ -110,8 +121,8 @@ struct FixedRhoCase {
     v_na_on_grid: bool,
     open_core: [PccOpenCore; 2],
     divisions: [usize; 3],
-    species: Vec<SpeciesData>,
-    tables: Vec<SpeciesGridTables>,
+    species: &'static [SpeciesData],
+    tables: &'static [SpeciesGridTables],
     rho: BlockMatrix<f64>,
 }
 
@@ -143,10 +154,10 @@ impl FixedRhoCase {
         open_core: [PccOpenCore; 2],
         divisions: [usize; 3],
     ) -> Self {
-        let species = vec![load_c_species(), load_h_species()];
+        let (species, tables) = &*SPECIES;
         let (structure, _) = structure_and_spec(divisions, [0, 0], 0.0);
-        let layout = Arc::new(OrbitalLayout::new(&structure, &species).unwrap());
-        let graph = Arc::new(PairGraph::from_species(&structure, &species).unwrap());
+        let layout = Arc::new(OrbitalLayout::new(&structure, species).unwrap());
+        let graph = Arc::new(PairGraph::from_species(&structure, species).unwrap());
         let atoms = Arc::new(AtomPartition::new(&structure, &layout, &graph, 1).unwrap());
         let mut rho = make_symmetric_rho(Arc::clone(&graph), layout, atoms, 0, n_spin, [1.0; 2]);
         if n_spin == 2 {
@@ -161,10 +172,6 @@ impl FixedRhoCase {
                 }
             }
         }
-        let tables = species
-            .iter()
-            .map(|s| SpeciesGridTables::from_species(s).unwrap())
-            .collect();
         Self {
             functional,
             n_spin,
@@ -181,7 +188,7 @@ impl FixedRhoCase {
         let comm = &SelfComm;
         let (structure, spec) = structure_and_spec(self.divisions, component, h);
         let partition = Arc::new(GridPartition::new(self.divisions, 1).unwrap());
-        let (species, tables) = (&self.species, &self.tables);
+        let (species, tables) = (self.species, self.tables);
         let spheres = AtomSpheres::new(
             Arc::clone(&spec),
             &structure,
@@ -267,13 +274,13 @@ impl FixedRhoCase {
                 }
             }
         }
-        let (structure, tables) = (&state.structure, &self.tables);
+        let (structure, tables) = (&state.structure, self.tables);
         let (spheres, plan) = (&state.spheres, &state.plan);
         let mut total = volume_stress(state.energy);
         let basis = compute_basis_grid_forces(
             comm,
             structure,
-            &self.species,
+            self.species,
             spheres,
             plan,
             &self.rho,
@@ -564,7 +571,7 @@ fn all_terms<C: Comm>(comm: &C, case: &FixedRhoCase, serial: &GridState) -> Vec<
     let spheres = AtomSpheres::new(
         Arc::clone(spec),
         structure,
-        &case.species,
+        case.species,
         atoms,
         rank,
         OrbitalPrecision::F64,
@@ -577,10 +584,10 @@ fn all_terms<C: Comm>(comm: &C, case: &FixedRhoCase, serial: &GridState) -> Vec<
     };
     let (v_hartree, v_xc) = (local(&serial.v_hartree), local(&serial.xc.v_xc));
     let (density, pcc) = (local(&serial.density), local(&serial.pcc));
-    let tables = &case.tables;
+    let tables = case.tables;
     let halo = HaloPlan::build(comm, Arc::clone(&grid)).unwrap();
     let mut out = vec![
-        compute_basis_grid_forces(comm, structure, &case.species, &spheres, &plan, &rho, &v_xc)
+        compute_basis_grid_forces(comm, structure, case.species, &spheres, &plan, &rho, &v_xc)
             .unwrap()
             .stress,
         compute_atomic_density_grid_forces(comm, structure, tables, &spheres, &plan, &v_hartree)
