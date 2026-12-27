@@ -26,6 +26,10 @@ use crate::field::RealField;
 use crate::xc::functionals::eval_lda_ca_pz;
 use crate::xc::lebedev::{DEFAULT_LEBEDEV_POINTS, LebedevRule};
 
+/// Density at `r_s = 1`. Probe for `sphaira-rs#113`, not for merging: both terms print the
+/// electrons on the side `r_s >= 1`, which the discontinuity of PZ81 multiplies.
+const DENSITY_AT_RS_ONE: f64 = 3.0 / (4.0 * std::f64::consts::PI);
+
 /// Default number of radial Gauss–Legendre points on `[0, r_{c,I}]` (`grid-poisson-xc.md` §4.7).
 pub const DEFAULT_RADIAL_GL_POINTS: usize = 150;
 
@@ -134,11 +138,18 @@ pub fn compute_atomic_xc_grid_term<C: Comm>(
     }
 
     let na = atomic_density.spin_slice(Spin::new(0));
+    let mut dilute = 0.0f64;
+    let mut dense_points = 0usize;
     let local_sum = if pcc_density.n_spin() == 1 {
         let pcc_half = pcc_density.spin_slice(Spin::new(0));
         let mut acc = 0.0f64;
         for (&na_p, &pcc_h) in na.iter().zip(pcc_half) {
             let n_hat = na_p + 2.0 * pcc_h;
+            if n_hat <= DENSITY_AT_RS_ONE {
+                dilute += n_hat;
+            } else {
+                dense_points += 1;
+            }
             let pt = eval_lda_ca_pz(n_hat);
             acc += n_hat * pt.eps_xc;
         }
@@ -157,7 +168,9 @@ pub fn compute_atomic_xc_grid_term<C: Comm>(
 
     let mut total = [0.0f64];
     comm.allreduce_ordered(&[local_sum], &mut total);
-    Ok(atomic_density.spec().voxel_volume() * total[0])
+    let voxel = atomic_density.spec().voxel_volume();
+    println!("PROBE grid dilute {:.15e} dense_points {dense_points}", voxel * dilute);
+    Ok(voxel * total[0])
 }
 
 /// Computes the fine atom-centered spherical quadrature term
@@ -251,6 +264,7 @@ pub fn compute_atomic_xc_quadrature_term<C: Comm>(
 
     let zero_cell = Cell::new([0, 0, 0]);
     let mut local_energy = 0.0f64;
+    let mut dilute = 0.0f64;
     let mut neighbors: Vec<([f64; 3], usize, f64)> = Vec::new();
 
     for &atom_i in atom_partition.local_atoms(comm.rank()) {
@@ -314,6 +328,9 @@ pub fn compute_atomic_xc_quadrature_term<C: Comm>(
                             + tab_j.eval_atom_centered_pcc_density(dist);
                     }
                 }
+                if n_hat_tot <= DENSITY_AT_RS_ONE {
+                    dilute += w_rad * w_ang * n_hat_i;
+                }
                 let pt = eval_lda_ca_pz(n_hat_tot);
                 shell_sum += w_ang * n_hat_i * pt.eps_xc;
             }
@@ -324,6 +341,7 @@ pub fn compute_atomic_xc_quadrature_term<C: Comm>(
 
     let mut total = [0.0f64];
     comm.allreduce_ordered(&[local_energy], &mut total);
+    println!("PROBE quadrature dilute {dilute:.15e}");
     Ok(total[0])
 }
 

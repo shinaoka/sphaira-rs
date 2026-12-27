@@ -119,6 +119,11 @@ fn f_zeta_and_deriv(zeta: f64) -> (f64, f64) {
     (f, df)
 }
 
+/// Probe for `sphaira-rs#113`, not for merging: with `SPHAIRA_PROBE_CONTINUOUS_PZ=1` the `r_s >= 1`
+/// branch of PZ81 is shifted by a constant so that the energy is continuous at `r_s = 1`.
+static CONTINUOUS_PZ: std::sync::LazyLock<bool> =
+    std::sync::LazyLock::new(|| std::env::var("SPHAIRA_PROBE_CONTINUOUS_PZ").as_deref() == Ok("1"));
+
 /// Unpolarized (`pol == false`) or fully polarized (`pol == true`) PZ81 correlation energy per
 /// particle `ε_c(r_s)` and derivative `dε_c/dr_s` (`grid-poisson-xc.md` §4.2).
 #[inline]
@@ -131,7 +136,10 @@ fn pz81_branch(rs: f64, polarized: bool) -> (f64, f64) {
     if rs >= 1.0 {
         let sqrt_rs = rs.sqrt();
         let denom = 1.0 + b1 * sqrt_rs + b2 * rs;
-        let eps = gamma / denom;
+        let mut eps = gamma / denom;
+        if *CONTINUOUS_PZ {
+            eps += (b + d) - gamma / (1.0 + b1 + b2);
+        }
         let deps = -gamma * (0.5 * b1 / sqrt_rs + b2) / (denom * denom);
         (eps, deps)
     } else {
