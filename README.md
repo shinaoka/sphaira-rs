@@ -183,21 +183,33 @@ The gate is `1e-6` Ha on every component of every symmetrized term that the refe
 the rounding of the printed `Σ/Ω`, `5e-9 Ω`). The table gives the largest differences over both orbital precisions, with
 the textbook GGA form. "Other terms" are the Pulay, kinetic, grid, Hartree, GGA, atomic-density XC and pair terms.
 
-| System | Nonlocal (Ha) | Neutral atom (Ha) | Other terms (Ha) | Gate (`1e-6` Ha) |
-| --- | --- | --- | --- | --- |
-| Methane_VNA_off | `5.9e-9` | not printed | `1.1e-7` | pass |
-| HMn | `4.0e-9` | `3.3e-8` | `1.6e-7` | pass |
-| Ndia2 | `7.2e-4` | `1.1e-5` | `7.7e-5` (kinetic), `4.6e-5` (Pulay), rest `5.4e-7` | fail (known deviation) |
-| Diamond_Skew_LSDA | `9.1e-4` | `1.7e-5` | `5.6e-7` | fail (known deviation) |
-| Diamond_Skew_PBE | `1.2e-3` | `1.7e-5` | `5.4e-7` | fail (known deviation) |
-| Graphite4 | `1.5e-4` | `1.0e-5` | `6.1e-7` | fail (known deviation) |
-| GaAs | `4.0e-6` | `2.0e-6` | `1.03e-6` (XC quadrature), rest `7.7e-7` | fail (known deviation) |
+| System | Nonlocal (Ha) | Neutral atom (Ha) | Other terms (Ha) | Total (Ha) | Rounding of the total (Ha) | Gate |
+| --- | --- | --- | --- | --- | --- | --- |
+| Methane_VNA_off | `5.9e-9` | not printed | `1.1e-7` | `2.4e-5` | `3.4e-5` | pass |
+| HMn | `4.0e-9` | `3.3e-8` | `1.6e-7` | `3.0e-5` | `3.2e-5` | pass |
+| Ndia2 | `7.2e-4` | `1.1e-5` | `7.7e-5` (kinetic), `4.6e-5` (Pulay), rest `5.4e-7` | `7.3e-4` | `3.8e-7` | fail (known deviation) |
+| Diamond_Skew_LSDA | `9.1e-4` | `1.7e-5` | `5.6e-7` | `9.1e-4` | `3.6e-7` | fail (known deviation) |
+| Diamond_Skew_PBE | `1.2e-3` | `1.7e-5` | `5.4e-7` | `1.2e-3` | `3.6e-7` | fail (known deviation) |
+| Graphite4 | `1.5e-4` | `1.0e-5` | `6.1e-7` | `1.4e-4` | `3.5e-6` | fail (known deviation) |
+| GaAs | `4.0e-6` | `2.1e-6` | `1.03e-6` (XC quadrature), rest `7.7e-7` | `6.0e-6` | `1.5e-6` | fail (known deviation) |
+
+The two molecules have large boxes, so their totals are tested only to about `3e-5` Ha; the separate terms are the
+sharper test there.
 
 The deviations are tracked in
-[ab-initio-common-rust-substrate#15](https://github.com/shinaoka/ab-initio-common-rust-substrate/issues/15). On the
-inputs of Ndia2 and Diamond_Skew_PBE the total stress of sphaira-rs agrees with finite differences to `5.7e-8` and
-`7.0e-7` Ha, the reference's to `7.3e-4` and `1.2e-3` Ha, so for these two the deviation is on the reference side. The
-other three inputs were not checked with finite differences. The code and the gate are unchanged.
+[ab-initio-common-rust-substrate#15](https://github.com/shinaoka/ab-initio-common-rust-substrate/issues/15). On all five
+inputs the total stress of sphaira-rs agrees with central differences of its free energy, and the reference's does not.
+Largest of the six components in Ha (`fixture_*_fd_check`, `f64` orbitals and projector overlaps, `scf.criterion 1e-13`):
+
+| Input | sphaira - FD, step `1e-4` | sphaira - FD, step `1e-5` | reference - FD, step `1e-5` |
+| --- | --- | --- | --- |
+| Ndia2 | `5.1e-5` | `5.7e-8` | `7.3e-4` |
+| Diamond_Skew_LSDA | `4.0e-5` | `7.2e-7` | `9.1e-4` |
+| Diamond_Skew_PBE | `1.0e-5` | `7.0e-7` | `1.2e-3` |
+| Graphite4 | `6.3e-7` | `5.1e-7` | `1.4e-4` |
+| GaAs | `3.0e-6` | `3.0e-7` | `5.5e-6` |
+
+This tests the total, not each term. The code and the gate are unchanged.
 `fixture_*_stress` gates all terms except those that deviate, and the total without them; it passes for the seven systems.
 `fixture_*_stress_known_gap` gates everything and fails for the last five.
 
