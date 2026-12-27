@@ -239,8 +239,17 @@ pub trait PoissonSolver<C: Comm> {
         comm: &C,
         delta_n: &RealField,
     ) -> Result<[[f64; 3]; 3], GridError> {
+        let cutoff = self.config().cutoff;
+        let valid = validate_hartree_stress(
+            comm,
+            delta_n.n_spin(),
+            delta_n.rank(),
+            delta_n.partition().n_ranks(),
+            cutoff,
+        );
+        agree(comm, valid)?;
         let recip = self.forward_fft(comm, delta_n)?;
-        hartree_stress_recip(comm, &recip, self.config().cutoff)
+        hartree_stress_recip(comm, &recip, cutoff)
     }
 }
 
@@ -310,23 +319,13 @@ pub fn hartree_stress_recip<C: Comm>(
     delta_n_recip: &RecipField,
     cutoff: CoulombCutoff,
 ) -> Result<[[f64; 3]; 3], GridError> {
-    let valid = if delta_n_recip.n_spin() != 1 {
-        Err(GridError::InvalidSpinCount {
-            n_spin: delta_n_recip.n_spin(),
-        })
-    } else if cutoff != CoulombCutoff::None {
-        Err(GridError::InvalidParameter {
-            detail: "the Hartree stress is only available for the periodic Coulomb kernel; \
-                     set `scf.coulomb.cutoff off`"
-                .to_string(),
-        })
-    } else {
-        check_comm(
-            comm,
-            delta_n_recip.rank(),
-            delta_n_recip.partition().n_ranks(),
-        )
-    };
+    let valid = validate_hartree_stress(
+        comm,
+        delta_n_recip.n_spin(),
+        delta_n_recip.rank(),
+        delta_n_recip.partition().n_ranks(),
+        cutoff,
+    );
     agree(comm, valid)?;
     let divisions = delta_n_recip.spec().divisions();
     let sums: [f64; 6] =
@@ -341,6 +340,27 @@ pub fn hartree_stress_recip<C: Comm>(
     let scale = 4.0 * PI * delta_n_recip.spec().volume();
     let [xx, yy, zz, xy, xz, yz] = sums.map(|s| scale * s);
     Ok([[xx, xy, xz], [xy, yy, yz], [xz, yz, zz]])
+}
+
+/// Validates the input of the Hartree stress before any FFT or collective transform.
+fn validate_hartree_stress<C: Comm>(
+    comm: &C,
+    n_spin: usize,
+    rank: usize,
+    n_ranks: usize,
+    cutoff: CoulombCutoff,
+) -> Result<(), GridError> {
+    if n_spin != 1 {
+        Err(GridError::InvalidSpinCount { n_spin })
+    } else if cutoff != CoulombCutoff::None {
+        Err(GridError::InvalidParameter {
+            detail: "the Hartree stress is only available for the periodic Coulomb kernel; \
+                     set `scf.coulomb.cutoff off`"
+                .to_string(),
+        })
+    } else {
+        check_comm(comm, rank, n_ranks)
+    }
 }
 
 /// Reverses spatial dimensions `[N_1, N_2, N_3]` (row-major) into column-major order

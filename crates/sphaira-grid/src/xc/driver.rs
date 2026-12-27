@@ -127,12 +127,7 @@ pub fn compute_xc_grid<C: Comm>(
     zeta_clamp: ZetaClampRule,
 ) -> Result<XcGridOutput, GridError> {
     let n_spin = density.n_spin();
-    if !functional.supports_spin_polarized() && n_spin == 2 {
-        return Err(GridError::InvalidParameter {
-            detail: "scf.XcType LDA is only valid for spin-unpolarized calculations (n_spin = 1); use LSDA-CA for collinear spin"
-                .to_string(),
-        });
-    }
+    validate_functional_spin(functional, n_spin)?;
     validate_matching_fields(comm, density, pcc_density, true)?;
 
     let spec = Arc::clone(density.spec());
@@ -558,6 +553,20 @@ pub fn compute_u_xc<C: Comm>(
         total: u_xc0 + u_xc1,
     }
     .with_correction(correction))
+}
+
+/// Validates that `functional` accepts the spin count (`scf.XcType LDA` is unpolarized only).
+pub(crate) fn validate_functional_spin(
+    functional: XcFunctional,
+    n_spin: usize,
+) -> Result<(), GridError> {
+    if !functional.supports_spin_polarized() && n_spin == 2 {
+        return Err(GridError::InvalidParameter {
+            detail: "scf.XcType LDA is only valid for spin-unpolarized calculations (n_spin = 1); use LSDA-CA for collinear spin"
+                .to_string(),
+        });
+    }
+    Ok(())
 }
 
 pub(crate) fn validate_matching_fields<C: Comm>(

@@ -533,6 +533,33 @@ fn gga_gradient_stress_matches_strained_energy_of_fixed_grid_values() {
 }
 
 #[test]
+fn gga_gradient_stress_rejects_spin_polarized_lda_like_xc_driver() {
+    let divisions = [4, 5, 6];
+    let (_, spec) = structure_and_spec(divisions, [0, 0], 0.0);
+    let partition = Arc::new(GridPartition::new(divisions, 1).unwrap());
+    let field = RealField::zeros(spec, partition, 0, 2).unwrap();
+    let stress = compute_gga_gradient_stress(
+        &SelfComm,
+        XcFunctional::LdaCaPz,
+        &field,
+        &field,
+        None,
+        ZetaClampRule::default(),
+        GgaStressForm::default(),
+    );
+    assert!(matches!(stress, Err(GridError::InvalidParameter { .. })));
+    let xc = compute_xc_grid(
+        &SelfComm,
+        XcFunctional::LdaCaPz,
+        &field,
+        &field,
+        None,
+        ZetaClampRule::default(),
+    );
+    assert!(matches!(xc, Err(GridError::InvalidParameter { .. })));
+}
+
+#[test]
 fn gga_gradient_stress_is_zero_for_lda() {
     let (_, spec) = structure_and_spec([4, 5, 6], [0, 0], 0.0);
     let partition = Arc::new(GridPartition::new([4, 5, 6], 1).unwrap());

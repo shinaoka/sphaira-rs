@@ -645,6 +645,74 @@ fn sim_comm_multi_rank_and_empty_ranks_match_serial_and_repeat_bitwise() {
     }
 }
 
+/// A solver whose FFT panics: `hartree_stress` must validate before transforming.
+struct NoFftSolver {
+    spec: Arc<GridSpec>,
+    config: PoissonConfig,
+}
+
+impl<C: Comm> PoissonSolver<C> for NoFftSolver {
+    fn spec(&self) -> &Arc<GridSpec> {
+        &self.spec
+    }
+
+    fn config(&self) -> PoissonConfig {
+        self.config
+    }
+
+    fn spectrum_kind(&self) -> SpectrumKind {
+        SpectrumKind::HalfLastAxis
+    }
+
+    fn forward_fft(&mut self, _comm: &C, _input: &RealField) -> Result<RecipField, GridError> {
+        panic!("hartree_stress ran forward_fft before validating its input")
+    }
+
+    fn inverse_fft(
+        &mut self,
+        _comm: &C,
+        _input: &RecipField,
+        _real_partition: Arc<GridPartition>,
+    ) -> Result<RealField, GridError> {
+        unimplemented!()
+    }
+
+    fn solve_into(
+        &mut self,
+        _comm: &C,
+        _delta_n: &RealField,
+        _potential_out: &mut RealField,
+    ) -> Result<f64, GridError> {
+        unimplemented!()
+    }
+}
+
+#[test]
+fn hartree_stress_validates_spin_and_cutoff_before_forward_fft() {
+    let spec = skewed_spec([4, 5, 6]);
+    let part = Arc::new(GridPartition::new([4, 5, 6], 1).unwrap());
+    let field = |n_spin| RealField::zeros(Arc::clone(&spec), Arc::clone(&part), 0, n_spin).unwrap();
+    let mut periodic = NoFftSolver {
+        spec: Arc::clone(&spec),
+        config: PoissonConfig::default(),
+    };
+    assert!(matches!(
+        periodic.hartree_stress(&SelfComm, &field(2)),
+        Err(GridError::InvalidSpinCount { n_spin: 2 })
+    ));
+    let mut cutoff = NoFftSolver {
+        spec: Arc::clone(&spec),
+        config: PoissonConfig {
+            cutoff: CoulombCutoff::SphericalAuto,
+            ..PoissonConfig::default()
+        },
+    };
+    assert!(matches!(
+        cutoff.hartree_stress(&SelfComm, &field(1)),
+        Err(GridError::InvalidParameter { .. })
+    ));
+}
+
 #[test]
 fn hartree_parseval_matches_solve_on_singleton_axes() {
     // Both conventions map the sole mode on a length-one axis to zero. Check that
