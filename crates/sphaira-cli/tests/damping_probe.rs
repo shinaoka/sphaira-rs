@@ -12,6 +12,10 @@
 //! PROBE <system> stress <label> <9 numbers, row-major>
 //! PROBE <system> force <label> <atom> <3 numbers>
 //! ```
+//!
+//! Labels are `<NL|NA>.<pair class>.<two|three centers>.<row|col overlap>`, or `<NL|NA>.D.<class>`
+//! for the derivative of the damping function. Labels with `.CUT` or a prefix ending in `:` are
+//! alternatives for the comparison and not part of the term.
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -46,7 +50,15 @@ struct Ledger {
 impl Ledger {
     /// `to_label`: the force on `to` is booked under its own label, the force on `from` under
     /// `label`.
+    ///
+    /// For `τ` parallel to `z` the transverse part is also booked as `POLE:<label>`, which is not
+    /// part of the term (`two-center-overlap-kinetic.md` §6: the reference drops `1/sinθ` there).
     fn add(&mut self, label: &str, to_label: &str, from: usize, to: usize, du: Vec3, tau: Vec3) {
+        let transverse = [du[0], du[1], 0.0];
+        if tau[0].hypot(tau[1]) < 1e-8 && norm(tau) > 0.0 && !label.contains(':') {
+            let label = format!("POLE:{label}");
+            self.add(&label, &label, from, to, transverse, tau);
+        }
         let stress = self.stress.entry(label.to_string()).or_default();
         for g in 0..3 {
             for e in 0..3 {
@@ -101,15 +113,15 @@ fn contract(rho: &[f64], a: &Block, b: &Block, w: &[f64], single: bool) -> (Vec3
                 v[j] += x * r(a.0[ap + i]);
             }
         }
-        for i in 0..n_i {
-            h += weight * r(a.0[ap + i]) * u[i];
+        for (i, x) in u.iter().enumerate() {
+            h += weight * r(a.0[ap + i]) * x;
             for (d, g) in da.iter_mut().zip(a.1[ap + i]) {
-                *d += weight * r(g) * u[i];
+                *d += weight * r(g) * x;
             }
         }
-        for j in 0..n_j {
+        for (j, x) in v.iter().enumerate() {
             for (d, g) in db.iter_mut().zip(b.1[bp + j]) {
-                *d += weight * r(g) * v[j];
+                *d += weight * r(g) * x;
             }
         }
     }
@@ -220,6 +232,21 @@ fn probe(name: &str) {
                     "NA.same.inter"
                 };
                 ledger.add(label, &format!("{label}.K"), i.index(), k.index(), du, t);
+                // Not part of the term either: the same block as if it were damped like a pair.
+                let d_ik = norm(t);
+                let cut = tables.species_basis[index(i)].cutoff_radius
+                    + tables.species_basis[index(k)].cutoff_radius;
+                let trace: f64 = density.iter().zip(&value).map(|(x, v)| x * v).sum();
+                let slope = damping_factor_derivative(d_ik, cut);
+                if slope != 0.0 {
+                    let class = if k == i { "image" } else { "inter" };
+                    let label = format!("SAMED:NA.D.{class}");
+                    let du_damp = t.map(|x| x / d_ik * slope * trace);
+                    ledger.add(&label, &label, i.index(), k.index(), du_damp, t);
+                    let label = format!("SAMED:NA.CUT.{class}");
+                    let du_cut = du.map(|x| (1.0 - damping_factor(d_ik, cut)) * x);
+                    ledger.add(&label, &label, i.index(), k.index(), du_cut, t);
+                }
             }
         }
 
@@ -233,7 +260,7 @@ fn probe(name: &str) {
             };
             for (term, trace) in ["NL", "NA"].into_iter().zip(&mut traces) {
                 let nonlocal = term == "NL";
-                if !nonlocal && (class == "same" || !input.vna_projector) {
+                if !nonlocal && !input.vna_projector {
                     continue;
                 }
                 let weights = if nonlocal {
@@ -285,10 +312,21 @@ fn probe(name: &str) {
                 let (da, db, h) = contract(&density, &cache[&ik], &cache[&jk], weights, !nonlocal);
                 *trace += h;
                 for (side, from, du, t) in [("row", i, da, t_ik), ("col", j, db, t_jk)] {
-                    let label = format!("{term}.{class}.{place}.{side}");
+                    // Same-atom V_NA blocks use the direct formula; their projector expansion is
+                    // an alternative and not part of the term.
+                    let alternative = if !nonlocal && class == "same" {
+                        "EXP:"
+                    } else {
+                        ""
+                    };
+                    let label = format!("{alternative}{term}.{class}.{place}.{side}");
                     let to = format!("{label}.K");
                     ledger.add(&label, &to, from.index(), k.index(), du.map(|x| f * x), t);
                     if f != 1.0 {
+                        // As if the block were damped twice, `(f² - f) ∂H`; not part of the term.
+                        let twice = format!("TWICE:{label}");
+                        let du_twice = du.map(|x| (f * f - f) * x);
+                        ledger.add(&twice, &twice, from.index(), k.index(), du_twice, t);
                         // What the damping takes away; not part of the term.
                         let label = format!("{label}.CUT");
                         let to = format!("{label}.K");
@@ -303,6 +341,8 @@ fn probe(name: &str) {
                 let du = tau.map(|x| x / dist * df * trace);
                 let label = format!("{term}.D.{class}");
                 ledger.add(&label, &label, i.index(), j.index(), du, tau);
+                let label = format!("WEIGHTED:{label}");
+                ledger.add(&label, &label, i.index(), j.index(), du.map(|x| f * x), tau);
             }
         }
     }
@@ -340,7 +380,9 @@ fn probe(name: &str) {
         let ds = largest(s.as_flattened(), library_stress.as_flattened());
         let df = largest(f.as_flattened(), library_force.as_flattened());
         println!("PROBE {name} check {term} stress {ds:.2e} force {df:.2e}");
-        assert!(ds < 1e-9 && df < 1e-9, "{name} {term}: {ds:e} {df:e}");
+        // The library also rounds every product of two V_NA overlaps to `f32`; this file does not.
+        let bound = if term == "NA" { 1e-7 } else { 1e-12 };
+        assert!(ds < bound && df < bound, "{name} {term}: {ds:e} {df:e}");
     }
 }
 
