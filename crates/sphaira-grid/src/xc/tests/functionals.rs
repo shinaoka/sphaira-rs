@@ -338,7 +338,7 @@ fn gga_pbe_partial_derivatives_match_finite_differences_and_symmetries() {
             assert!((pt.de_dgrad[1][axis] - recon_d).abs() < 1e-14);
         }
 
-        // Spin-swap symmetry (for |ζ| <= 0.99).
+        // Spin-swap symmetry (for |ζ| <= DEFAULT_ZETA_BOUND).
         let swapped = eval_gga_pbe(n, nd, nu, gd, gu, ZetaClampRule::default());
         assert!((swapped.eps_xc - pt.eps_xc).abs() < 1e-14);
         assert!((swapped.de_dn[0] - pt.de_dn[1]).abs() < 1e-14);
@@ -669,8 +669,7 @@ fn gga_pbe_default_bound_density_potentials_match_finite_differences() {
             + gd[2] * gd[2])
             .sqrt()
             .max(1e-3);
-        for spin in 0..2 {
-            let spin_n = if spin == 0 { nu } else { nd };
+        for (spin, spin_n) in [nu, nd].into_iter().enumerate() {
             // The exchange reduced gradient is s = |∇ñ_σ| / (k_F(2 n_σ) · 2 n_σ). For a minority
             // spin near ζ = 1, k_F(2 n_σ) · 2 n_σ is tiny, so a step based on the total gradient
             // averages the exchange derivative away; use that scale as the upper bound. The
@@ -681,7 +680,7 @@ fn gga_pbe_default_bound_density_potentials_match_finite_differences() {
             let kf = (3.0 * pi * pi * rho).cbrt();
             let hg = (1e-3 * g_scale).min(3e-2 * kf * rho);
             let tol = if spin_n < 1e-3 * n { 2e-4 } else { 1e-8 };
-            for axis in 0..3 {
+            for (axis, &derivative) in pt.de_dgrad[spin].iter().enumerate() {
                 let eval = |delta: f64| {
                     let mut g = if spin == 0 { gu } else { gd };
                     g[axis] += delta;
@@ -689,12 +688,11 @@ fn gga_pbe_default_bound_density_potentials_match_finite_differences() {
                     n * eval_gga_pbe(n, nu, nd, gu, gd, rule).eps_xc
                 };
                 let fd = fd4(hg, eval);
-                let scale = pt.de_dgrad[spin][axis].abs().max(1e-8);
-                let err = (pt.de_dgrad[spin][axis] - fd).abs();
+                let scale = derivative.abs().max(1e-8);
+                let err = (derivative - fd).abs();
                 assert!(
                     err / scale < tol,
-                    "GGA-PBE default-bound de/dgrad[{spin}][{axis}] at ({nu},{nd}): {} vs fd {fd} err={err:.3e}",
-                    pt.de_dgrad[spin][axis]
+                    "GGA-PBE default-bound de/dgrad[{spin}][{axis}] at ({nu},{nd}): {derivative} vs fd {fd} err={err:.3e}"
                 );
             }
         }
@@ -777,6 +775,40 @@ fn reference_clamp_region_potentials_keep_book_values() {
             de_ref[1]
         );
     }
+}
+
+#[test]
+fn default_zeta_bound_has_fixed_input_values_distinct_from_0_99_and_1() {
+    assert_eq!(DEFAULT_ZETA_BOUND, 0.999999);
+    let default = ZetaClampRule::default();
+    assert_eq!(default.clamp(1.0), 0.999999);
+    assert_eq!(default.clamp(-1.0), -0.999999);
+    assert_eq!(ZetaClampRule::symmetric(0.99).clamp(1.0), 0.99);
+    assert_eq!(ZetaClampRule::symmetric(1.0).clamp(1.0), 1.0);
+
+    let close = |got: f64, want: f64| (got - want).abs() < 1e-12;
+
+    // Fixed fully polarized input (n_up, n_dn) = (0.1, 0.0), ζ = 1. The three bounds give
+    // three distinct energies and potentials.
+    let pw = |rule| eval_lsda_pw92(0.1, 0.0, rule);
+    let pw_default = pw(default);
+    assert!(close(pw_default.eps_xc, -0.460167357823892));
+    assert!(close(pw_default.v_xc[0], -0.6078754963285421));
+    assert!(close(pw_default.v_xc[1], -0.03199311403157003));
+    let pw_099 = pw(ZetaClampRule::symmetric(0.99));
+    assert!(close(pw_099.eps_xc, -0.4610135256002802));
+    let pw_one = pw(ZetaClampRule::symmetric(1.0));
+    assert!(close(pw_one.eps_xc, -0.4601672626162271));
+
+    let pbe = |rule| eval_gga_pbe(0.1, 0.1, 0.0, [0.03, -0.01, 0.02], [0.0; 3], rule);
+    let pbe_default = pbe(default);
+    assert!(close(pbe_default.eps_xc, -0.46019618008828517));
+    assert!(close(pbe_default.de_dn[0], -0.6077732657241165));
+    assert!(close(pbe_default.de_dn[1], -0.03326913161092408));
+    let pbe_099 = pbe(ZetaClampRule::symmetric(0.99));
+    assert!(close(pbe_099.eps_xc, -0.46101543510047743));
+    let pbe_one = pbe(ZetaClampRule::symmetric(1.0));
+    assert!(close(pbe_one.eps_xc, -0.46019615013678133));
 }
 
 #[test]
