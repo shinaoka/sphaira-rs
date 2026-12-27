@@ -11,10 +11,11 @@ use sphaira_atomdata::{BesselParams, SpeciesData};
 use sphaira_blocks::BlockMatrix;
 use sphaira_comm::{AtomId, Comm, SelfComm, SpeciesId, Spin};
 use sphaira_grid::{
-    AtomSpheres, AtomicXcQuadrature, ConstantFields, GridError, GridPartition, GridSpec,
-    OrbitalPrecision, PccOpenCore, RealField, SpeciesGridTables, SpherePlan,
+    AtomSpheres, AtomicXcQuadrature, ConstantFields, ForcesAndStress, GridError, GridPartition,
+    GridSpec, OrbitalPrecision, PccOpenCore, RealField, SpeciesGridTables, SpherePlan,
     compute_atomic_density_grid_forces, compute_atomic_xc_grid_term_forces,
-    compute_atomic_xc_quadrature_term_forces, compute_basis_grid_forces,
+    compute_atomic_xc_grid_term_forces_and_stress, compute_atomic_xc_quadrature_term_forces,
+    compute_atomic_xc_quadrature_term_forces_and_stress, compute_basis_grid_forces,
     compute_partial_core_grid_forces, compute_v_na_grid_forces,
 };
 use sphaira_structure::{AtomPartition, FrozenSettings, OrbitalLayout, PairGraph, Structure};
@@ -55,6 +56,15 @@ impl From<Result<Vec<[f64; 3]>, GridError>> for Outcome {
             Err(GridError::PeerRankFailed) => Self::Peer,
             Err(error) => Self::Own(error.to_string()),
         }
+    }
+}
+
+/// The rows of the stress follow the forces.
+impl From<Result<ForcesAndStress, GridError>> for Outcome {
+    fn from(result: Result<ForcesAndStress, GridError>) -> Self {
+        result
+            .map(|r| [r.forces.as_slice(), &r.stress].concat())
+            .into()
     }
 }
 
@@ -132,7 +142,7 @@ fn system() -> System {
     }
 }
 
-const GRID_TERMS: usize = 6;
+const GRID_TERMS: usize = 8;
 
 /// All force terms (the grid terms first), with `fault` on rank `bad_rank` only.
 fn all_forces<C: Comm>(
@@ -299,6 +309,31 @@ fn all_forces<C: Comm>(
             )
             .into(),
         ),
+        (
+            "atomic XC grid with stress",
+            compute_atomic_xc_grid_term_forces_and_stress(
+                comm,
+                structure,
+                grid_tables,
+                &spheres,
+                &plan,
+                &total,
+                &pcc,
+            )
+            .into(),
+        ),
+        (
+            "atomic XC quadrature with stress",
+            compute_atomic_xc_quadrature_term_forces_and_stress(
+                comm,
+                structure,
+                &system.graph,
+                &atoms,
+                grid_tables,
+                quadrature,
+            )
+            .into(),
+        ),
     ];
     assert_eq!(out.len(), GRID_TERMS);
 
@@ -426,7 +461,13 @@ pub fn check<C: Comm>(comm: &C) {
             .iter()
             .enumerate()
         {
-            let takes_rho = !matches!(*name, "atomic density" | "atomic XC quadrature" | "pair");
+            let takes_rho = !matches!(
+                *name,
+                "atomic density"
+                    | "atomic XC quadrature"
+                    | "atomic XC quadrature with stress"
+                    | "pair"
+            );
             let affected = match fault {
                 Fault::None => false,
                 Fault::Tables => true,
