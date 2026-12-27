@@ -32,6 +32,7 @@ sphaira-structure = { path = "crates/sphaira-structure" }
 sphaira-blocks = { path = "crates/sphaira-blocks" }
 sphaira-twocenter = { path = "crates/sphaira-twocenter" }
 sphaira-grid = { path = "crates/sphaira-grid" }
+sphaira-opt = { path = "crates/sphaira-opt" }
 sphaira-scf = { path = "crates/sphaira-scf" }
 
 [workspace.lints.rust]

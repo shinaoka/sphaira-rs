@@ -1,0 +1,402 @@
+//! Acceptance tests of the optimizers (`geometry-md.md` §4, §11).
+
+use sphaira_opt::{
+    CartesianOptimizer, CompatibilityMode, IdentityHessian, InitialHessian, OptimizationMethod,
+    OptimizerConfig, SchlegelHessian, SchlegelPair, StepOutcome,
+};
+
+const METHODS: [OptimizationMethod; 5] = [
+    OptimizationMethod::Opt,
+    OptimizationMethod::Diis,
+    OptimizationMethod::Bfgs,
+    OptimizationMethod::Rf,
+    OptimizationMethod::Ef,
+];
+
+fn max_abs(values: &[f64]) -> f64 {
+    values.iter().map(|v| v.abs()).fold(0.0, f64::max)
+}
+
+fn quadratic_hessian() -> Vec<Vec<f64>> {
+    let dim = 9;
+    let mut h = vec![vec![0.0; dim]; dim];
+    for i in 0..dim {
+        h[i][i] = 1.5;
+        if i + 1 < dim {
+            h[i][i + 1] = 0.25;
+            h[i + 1][i] = 0.25;
+        }
+    }
+    h
+}
+
+fn quadratic_energy_gradient(x: &[f64], x_star: &[f64]) -> (f64, Vec<f64>) {
+    let h = quadratic_hessian();
+    let dim = x.len();
+    let delta: Vec<f64> = (0..dim).map(|i| x[i] - x_star[i]).collect();
+    let mut g = vec![0.0; dim];
+    for i in 0..dim {
+        for j in 0..dim {
+            g[i] += h[i][j] * delta[j];
+        }
+    }
+    let energy = 0.5 * delta.iter().zip(g.iter()).map(|(a, b)| a * b).sum::<f64>();
+    (energy, g)
+}
+
+fn run_to_convergence<F>(
+    opt: &mut CartesianOptimizer<IdentityHessian>,
+    x0: &[f64],
+    mut evaluate: F,
+    max_steps: usize,
+) -> (Vec<f64>, usize)
+where
+    F: FnMut(&[f64]) -> (f64, Vec<f64>),
+{
+    let mut x = x0.to_vec();
+    for step in 0..max_steps {
+        let (energy, g) = evaluate(&x);
+        match opt.step(&x, &g, energy).unwrap() {
+            StepOutcome::Converged => return (x, step),
+            StepOutcome::Next(next) => x = next,
+        }
+    }
+    let (_, g) = evaluate(&x);
+    panic!(
+        "did not converge in {max_steps} steps; max force {:e}",
+        max_abs(&g)
+    );
+}
+
+#[test]
+fn all_methods_converge_on_quadratic_model() {
+    let x_star = vec![0.5, -0.3, 0.2, 0.4, -0.1, 0.25, -0.35, 0.15, 0.45];
+    let x0 = vec![0.0; 9];
+    for method in METHODS {
+        let config = OptimizerConfig::new(method, 3);
+        let mut opt =
+            CartesianOptimizer::new_cartesian(config, vec![false; 9], IdentityHessian).unwrap();
+        let (x, steps) = run_to_convergence(
+            &mut opt,
+            &x0,
+            |x| quadratic_energy_gradient(x, &x_star),
+            1000,
+        );
+        let (_, g) = quadratic_energy_gradient(&x, &x_star);
+        let force = max_abs(&g);
+        assert!(
+            force < 0.0003,
+            "{method:?} finished in {steps} steps with max force {force:e}"
+        );
+        let distance = max_abs(
+            &x.iter()
+                .zip(x_star.iter())
+                .map(|(a, b)| a - b)
+                .collect::<Vec<_>>(),
+        );
+        assert!(
+            distance < 1e-2,
+            "{method:?} distance to minimum {distance:e}"
+        );
+    }
+}
+
+fn morse_energy_gradient(x: &[f64]) -> (f64, Vec<f64>) {
+    let d = 0.2_f64;
+    let a = 1.0_f64;
+    let r_e = 1.5_f64;
+    let mut energy = 0.0;
+    let mut g = vec![0.0; 9];
+    for i in 0..3 {
+        for j in (i + 1)..3 {
+            let diff = [
+                x[3 * i] - x[3 * j],
+                x[3 * i + 1] - x[3 * j + 1],
+                x[3 * i + 2] - x[3 * j + 2],
+            ];
+            let r = (diff[0] * diff[0] + diff[1] * diff[1] + diff[2] * diff[2]).sqrt();
+            let u = [diff[0] / r, diff[1] / r, diff[2] / r];
+            let exp = (-a * (r - r_e)).exp();
+            let one_minus = 1.0 - exp;
+            energy += d * one_minus * one_minus;
+            let dvdr = 2.0 * d * a * one_minus * exp;
+            for alpha in 0..3 {
+                g[3 * i + alpha] += dvdr * u[alpha];
+                g[3 * j + alpha] -= dvdr * u[alpha];
+            }
+        }
+    }
+    (energy, g)
+}
+
+fn schlegel_cluster() -> SchlegelHessian {
+    let mut pairs = Vec::new();
+    for i in 0..3 {
+        for j in 0..3 {
+            if i != j {
+                pairs.push(SchlegelPair {
+                    atom_i: i,
+                    atom_j: j,
+                    shift: [0.0; 3],
+                });
+            }
+        }
+    }
+    SchlegelHessian::new(vec![1, 1, 1], pairs).unwrap()
+}
+
+#[test]
+fn all_methods_converge_on_morse_cluster() {
+    let x0 = vec![
+        0.0, 0.0, 0.0, // atom 0
+        1.53, 0.04, 0.0, // atom 1
+        0.72, 1.35, -0.03, // atom 2
+    ];
+    for method in METHODS {
+        let config = OptimizerConfig::new(method, 3);
+        let mut opt =
+            CartesianOptimizer::new_cartesian(config, vec![false; 9], schlegel_cluster()).unwrap();
+        let mut x = x0.clone();
+        let mut converged = false;
+        for _ in 0..2000 {
+            let (energy, g) = morse_energy_gradient(&x);
+            match opt.step(&x, &g, energy).unwrap() {
+                StepOutcome::Converged => {
+                    converged = true;
+                    break;
+                }
+                StepOutcome::Next(next) => x = next,
+            }
+        }
+        assert!(
+            converged,
+            "{method:?} did not converge on the Morse cluster"
+        );
+        let (energy, g) = morse_energy_gradient(&x);
+        assert!(
+            max_abs(&g) < 0.0003,
+            "{method:?} max force {:e}",
+            max_abs(&g)
+        );
+        assert!(energy.abs() < 1e-4, "{method:?} energy {energy:e}");
+        for i in 0..3 {
+            for j in (i + 1)..3 {
+                let r = ((x[3 * i] - x[3 * j]).powi(2)
+                    + (x[3 * i + 1] - x[3 * j + 1]).powi(2)
+                    + (x[3 * i + 2] - x[3 * j + 2]).powi(2))
+                .sqrt();
+                assert!(
+                    (r - 1.5).abs() < 1e-2,
+                    "{method:?} pair ({i},{j}) distance {r}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn already_converged_at_first_step() {
+    let x = vec![0.0; 9];
+    let g = vec![1e-5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+    for method in METHODS {
+        let config = OptimizerConfig::new(method, 3);
+        let mut opt =
+            CartesianOptimizer::new_cartesian(config, vec![false; 9], IdentityHessian).unwrap();
+        assert_eq!(opt.step(&x, &g, 0.0).unwrap(), StepOutcome::Converged);
+        assert_eq!(opt.state().step_count(), 0);
+    }
+}
+
+#[test]
+fn all_components_fixed_converges_immediately() {
+    let x = vec![0.2, -0.1, 0.3];
+    let g = vec![1.0, 1.0, 1.0];
+    for method in METHODS {
+        let config = OptimizerConfig::new(method, 1);
+        let mut opt =
+            CartesianOptimizer::new_cartesian(config, vec![true; 3], IdentityHessian).unwrap();
+        assert_eq!(opt.step(&x, &g, 0.0).unwrap(), StepOutcome::Converged);
+    }
+}
+
+#[test]
+fn fixed_coordinates_stay_bitwise_unchanged() {
+    let x_star = vec![0.5, -0.3, 0.2, 0.4, -0.1, 0.25, -0.35, 0.15, 0.45];
+    let x0 = vec![0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9];
+    let fixed = vec![true, false, true, false, true, false, false, false, true];
+    for method in METHODS {
+        let config = OptimizerConfig::new(method, 3);
+        let mut opt =
+            CartesianOptimizer::new_cartesian(config, fixed.clone(), IdentityHessian).unwrap();
+        let mut x = x0.clone();
+        for _ in 0..20 {
+            let (energy, g) = quadratic_energy_gradient(&x, &x_star);
+            match opt.step(&x, &g, energy).unwrap() {
+                StepOutcome::Converged => break,
+                StepOutcome::Next(next) => {
+                    for i in 0..x.len() {
+                        if fixed[i] {
+                            assert_eq!(
+                                next[i].to_bits(),
+                                x0[i].to_bits(),
+                                "{method:?} component {i}"
+                            );
+                        }
+                    }
+                    x = next;
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn same_gradient_twice_uses_compatibility_modes() {
+    let g = vec![1.0, 0.0, 0.0];
+    for method in [
+        OptimizationMethod::Diis,
+        OptimizationMethod::Bfgs,
+        OptimizationMethod::Rf,
+        OptimizationMethod::Ef,
+    ] {
+        let mut config = OptimizerConfig::new(method, 1);
+        config.mode = CompatibilityMode::Compatible;
+        let mut compatible =
+            CartesianOptimizer::new_cartesian(config, vec![false; 3], IdentityHessian).unwrap();
+        let StepOutcome::Next(x1) = compatible.step(&[0.0; 3], &g, 0.0).unwrap() else {
+            panic!("{method:?} converged on step 1");
+        };
+        assert_eq!(
+            compatible.step(&x1, &g, 0.0).unwrap(),
+            StepOutcome::Converged,
+            "{method:?} compatible singular GDIIS"
+        );
+
+        let mut config = OptimizerConfig::new(method, 1);
+        config.mode = CompatibilityMode::Recommended;
+        let mut recommended =
+            CartesianOptimizer::new_cartesian(config, vec![false; 3], IdentityHessian).unwrap();
+        let StepOutcome::Next(x1) = recommended.step(&[0.0; 3], &g, 0.0).unwrap() else {
+            panic!("{method:?} converged on step 1");
+        };
+        let StepOutcome::Next(x2) = recommended.step(&x1, &g, 0.0).unwrap() else {
+            panic!("{method:?} recommended singular GDIIS did not fall back");
+        };
+        assert!(x2.iter().all(|v| v.is_finite()));
+        assert!(x2 != x1, "{method:?} fallback did not move");
+    }
+}
+
+#[test]
+fn negative_curvature_switches_rf_and_ef_behavior() {
+    let g0 = vec![1.0, 0.0, 0.0];
+    let g1 = vec![2.0, 0.0, 0.0];
+
+    let mut config = OptimizerConfig::new(OptimizationMethod::Rf, 1);
+    config.mode = CompatibilityMode::Recommended;
+    let mut rf_recommended =
+        CartesianOptimizer::new_cartesian(config, vec![false; 3], IdentityHessian).unwrap();
+    let StepOutcome::Next(x1) = rf_recommended.step(&[0.0; 3], &g0, 0.0).unwrap() else {
+        panic!("RF converged on step 1");
+    };
+    assert!((x1[0] - 0.0).abs() > 0.1);
+    let StepOutcome::Next(_) = rf_recommended.step(&x1, &g1, 0.0).unwrap() else {
+        panic!("RF recommended did not step");
+    };
+    let expected_identity = vec![1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
+    assert_eq!(rf_recommended.state().hessian().unwrap(), expected_identity);
+
+    let mut config = OptimizerConfig::new(OptimizationMethod::Rf, 1);
+    config.mode = CompatibilityMode::Compatible;
+    let mut rf_compatible =
+        CartesianOptimizer::new_cartesian(config, vec![false; 3], IdentityHessian).unwrap();
+    let StepOutcome::Next(x1c) = rf_compatible.step(&[0.0; 3], &g0, 0.0).unwrap() else {
+        panic!("RF compatible converged on step 1");
+    };
+    let StepOutcome::Next(_) = rf_compatible.step(&x1c, &g1, 0.0).unwrap() else {
+        panic!("RF compatible did not step");
+    };
+    let compatible_h = rf_compatible.state().hessian().unwrap();
+    assert_ne!(compatible_h, expected_identity.as_slice());
+    assert!(compatible_h.iter().all(|v| v.is_finite()));
+
+    let config = OptimizerConfig::new(OptimizationMethod::Ef, 1);
+    let mut ef =
+        CartesianOptimizer::new_cartesian(config, vec![false; 3], IdentityHessian).unwrap();
+    let StepOutcome::Next(x1e) = ef.step(&[0.0; 3], &g0, 0.0).unwrap() else {
+        panic!("EF converged on step 1");
+    };
+    let StepOutcome::Next(_) = ef.step(&x1e, &g1, 0.0).unwrap() else {
+        panic!("EF did not step");
+    };
+    assert_eq!(ef.state().hessian().unwrap(), expected_identity);
+}
+
+#[test]
+fn restart_is_bitwise_identical() {
+    let x_star = vec![0.5, -0.3, 0.2, 0.4, -0.1, 0.25, -0.35, 0.15, 0.45];
+    let x0 = vec![0.0; 9];
+    let stop_after = 3;
+    let total_steps = 8;
+    for method in METHODS {
+        let config = OptimizerConfig::new(method, 3);
+        let mut continuous =
+            CartesianOptimizer::new_cartesian(config.clone(), vec![false; 9], IdentityHessian)
+                .unwrap();
+        let mut x = x0.clone();
+        let mut continuous_positions = Vec::new();
+        for _ in 0..total_steps {
+            let (energy, g) = quadratic_energy_gradient(&x, &x_star);
+            match continuous.step(&x, &g, energy).unwrap() {
+                StepOutcome::Converged => {
+                    continuous_positions.push(x.clone());
+                }
+                StepOutcome::Next(next) => {
+                    x = next;
+                    continuous_positions.push(x.clone());
+                }
+            }
+        }
+
+        let mut split =
+            CartesianOptimizer::new_cartesian(config, vec![false; 9], IdentityHessian).unwrap();
+        let mut x = x0.clone();
+        for _ in 0..stop_after {
+            let (energy, g) = quadratic_energy_gradient(&x, &x_star);
+            if let StepOutcome::Next(next) = split.step(&x, &g, energy).unwrap() {
+                x = next;
+            }
+        }
+        let json = serde_json::to_string(&split).unwrap();
+        let mut restored: CartesianOptimizer<IdentityHessian> =
+            serde_json::from_str(&json).unwrap();
+        for (step, expected) in continuous_positions
+            .iter()
+            .enumerate()
+            .take(total_steps)
+            .skip(stop_after)
+        {
+            let (energy, g) = quadratic_energy_gradient(&x, &x_star);
+            match restored.step(&x, &g, energy).unwrap() {
+                StepOutcome::Converged => {}
+                StepOutcome::Next(next) => x = next,
+            }
+            let bits_now: Vec<u64> = x.iter().map(|v| v.to_bits()).collect();
+            let bits_cont: Vec<u64> = expected.iter().map(|v| v.to_bits()).collect();
+            assert_eq!(
+                bits_now, bits_cont,
+                "{method:?} diverged after restart at step {step}"
+            );
+        }
+    }
+}
+
+#[test]
+fn schlegel_model_builds_through_initial_hessian_trait() {
+    let model = schlegel_cluster();
+    let h = model
+        .build(&[0.0, 0.0, 0.0, 1.5, 0.0, 0.0, 0.75, 1.3, 0.0], &[false; 9])
+        .unwrap();
+    assert_eq!(h.len(), 81);
+    assert!(h.iter().all(|v| v.is_finite()));
+}
