@@ -35,7 +35,7 @@ fn dft_data_dir() -> std::path::PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/DFT_DATA19")
 }
 
-fn load_c_species() -> SpeciesData {
+pub(crate) fn load_c_species() -> SpeciesData {
     let data = dft_data_dir();
     SpeciesData::from_files(
         "C5.0-s1p1",
@@ -46,7 +46,7 @@ fn load_c_species() -> SpeciesData {
     .unwrap()
 }
 
-fn load_h_species() -> SpeciesData {
+pub(crate) fn load_h_species() -> SpeciesData {
     let data = dft_data_dir();
     SpeciesData::from_files(
         "H5.0-s1",
@@ -72,7 +72,7 @@ fn ch_positions() -> Vec<[f64; 3]> {
 }
 
 /// Deterministic symmetric density matrix (including spin-dependent diagonal scaling).
-fn make_symmetric_rho(
+pub(crate) fn make_symmetric_rho(
     graph: Arc<PairGraph>,
     layout: Arc<OrbitalLayout>,
     atom_part: Arc<AtomPartition>,
@@ -112,7 +112,7 @@ fn make_symmetric_rho(
     rho
 }
 
-fn add_total_density(dst: &mut RealField, density: &RealField) -> Result<(), GridError> {
+pub(crate) fn add_total_density(dst: &mut RealField, density: &RealField) -> Result<(), GridError> {
     if dst.n_spin() != 1 {
         return Err(GridError::InvalidParameter {
             detail: "dst must have n_spin == 1".to_string(),
@@ -375,7 +375,8 @@ fn analytic_forces_fixed_rho(
         &case.rho,
         &v_eff,
     )
-    .unwrap();
+    .unwrap()
+    .forces;
     let f2 = compute_atomic_density_grid_forces(
         &SelfComm,
         &structure,
@@ -384,7 +385,8 @@ fn analytic_forces_fixed_rho(
         &plan,
         &hartree.potential,
     )
-    .unwrap();
+    .unwrap()
+    .forces;
     let f3 = compute_partial_core_grid_forces(
         &SelfComm,
         &structure,
@@ -394,7 +396,8 @@ fn analytic_forces_fixed_rho(
         &plan,
         &xc.v_xc,
     )
-    .unwrap();
+    .unwrap()
+    .forces;
     let f4 = if case.include_v_na {
         compute_v_na_grid_forces(
             &SelfComm,
@@ -405,6 +408,7 @@ fn analytic_forces_fixed_rho(
             &density,
         )
         .unwrap()
+        .forces
     } else {
         vec![[0.0; 3]; case.species.len() + 1]
     };
@@ -687,7 +691,8 @@ fn basis_force_matches_finite_difference_of_fixed_potential_energy() {
     let force = compute_basis_grid_forces(
         &SelfComm, &structure, &species, &spheres, &plan, &rho, &potential,
     )
-    .unwrap();
+    .unwrap()
+    .forces;
     let h = 1.0e-4;
     let mut residuals = Vec::new();
     for k in 0..2 {
@@ -747,7 +752,8 @@ fn atomic_density_force_matches_finite_difference() {
     let force = compute_atomic_density_grid_forces(
         &SelfComm, &structure, &tables, &spheres, &plan, &delta_v_h,
     )
-    .unwrap();
+    .unwrap()
+    .forces;
     let energy = |positions: Vec<[f64; 3]>| -> f64 {
         let s = displaced_structure(positions);
         let sph =
@@ -809,7 +815,8 @@ fn partial_core_force_matches_finite_difference_for_balanced_and_open_core() {
         let force = compute_partial_core_grid_forces(
             &SelfComm, &structure, &tables, &open_core, &spheres, &plan, &v_xc,
         )
-        .unwrap();
+        .unwrap()
+        .forces;
         let energy = |positions: Vec<[f64; 3]>| -> f64 {
             let s = displaced_structure(positions);
             let sph = AtomSpheres::from_cutoffs(
@@ -871,7 +878,8 @@ fn v_na_force_matches_finite_difference() {
         .collect();
     let density = RealField::from_data(Arc::clone(&spec), Arc::clone(&gpart), 0, 1, vals).unwrap();
     let force = compute_v_na_grid_forces(&SelfComm, &structure, &tables, &spheres, &plan, &density)
-        .unwrap();
+        .unwrap()
+        .forces;
     let energy = |positions: Vec<[f64; 3]>| -> f64 {
         let s = displaced_structure(positions);
         let sph =
@@ -918,11 +926,18 @@ fn compute_all_forces<C: Comm>(
     dens: &RealField,
 ) -> [Vec<[f64; 3]>; 4] {
     [
-        compute_basis_grid_forces(comm, structure, species, spheres, plan, rho, v_eff).unwrap(),
-        compute_atomic_density_grid_forces(comm, structure, tables, spheres, plan, dvh).unwrap(),
+        compute_basis_grid_forces(comm, structure, species, spheres, plan, rho, v_eff)
+            .unwrap()
+            .forces,
+        compute_atomic_density_grid_forces(comm, structure, tables, spheres, plan, dvh)
+            .unwrap()
+            .forces,
         compute_partial_core_grid_forces(comm, structure, tables, open_core, spheres, plan, vxc)
-            .unwrap(),
-        compute_v_na_grid_forces(comm, structure, tables, spheres, plan, dens).unwrap(),
+            .unwrap()
+            .forces,
+        compute_v_na_grid_forces(comm, structure, tables, spheres, plan, dens)
+            .unwrap()
+            .forces,
     ]
 }
 

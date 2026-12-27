@@ -188,6 +188,7 @@ impl Scf<'_> {
                 &self.plan,
                 &state.electron_density,
             )?
+            .forces
         };
         let basis_grid = compute_basis_grid_forces(
             comm,
@@ -197,7 +198,8 @@ impl Scf<'_> {
             &self.plan,
             rho,
             &self.local_potential(&state.delta_v_h, &state.v_xc),
-        )?;
+        )?
+        .forces;
         let atomic_density = compute_atomic_density_grid_forces(
             comm,
             structure,
@@ -205,7 +207,8 @@ impl Scf<'_> {
             &self.spheres,
             &self.plan,
             &state.delta_v_h,
-        )?;
+        )?
+        .forces;
         let partial_core = compute_partial_core_grid_forces(
             comm,
             structure,
@@ -214,7 +217,8 @@ impl Scf<'_> {
             &self.spheres,
             &self.plan,
             &state.v_xc,
-        )?;
+        )?
+        .forces;
         let xc_grid = compute_atomic_xc_grid_term_forces(
             comm,
             structure,

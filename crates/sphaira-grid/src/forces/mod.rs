@@ -1,9 +1,10 @@
 //! Forces from the real-space grid terms (`energy-force.md`, "Derivatives of grid terms",
 //! items 1–5; `grid-poisson-xc.md` §6, §4.5, §4.7).
 //!
-//! Grid points stay fixed; only functions attached to atoms move. Each function returns the
-//! force `F_K = -∂U/∂R_K` (Hartree/bohr), one `[f64; 3]` per atom in `Structure` order, for one
-//! energy term:
+//! For the forces the grid points stay fixed; only functions attached to atoms move. Each function
+//! returns the force `F_K = -∂U/∂R_K` (Hartree/bohr), one `[f64; 3]` per atom in `Structure`
+//! order, for one energy term. Kernels 1–4 also return their part of the stress in the same pass
+//! ([`GridForces`]):
 //!
 //! 1. [`compute_basis_grid_forces`] — movement of the basis functions at fixed density matrix
 //!    `ρ`:
@@ -48,7 +49,7 @@ use crate::spheres::{AtomSpheres, eval_species_orbitals_at, eval_species_orbital
 use crate::xc::{AtomicXcQuadrature, LDA_CA_DENSITY_THRESHOLD, LebedevRule, eval_lda_ca_pz};
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 /// Radial gradient `(df/dr) * (disp / |disp|)` of a radial function evaluated at `disp`.
 #[inline]
@@ -60,6 +61,83 @@ fn radial_gradient(disp: [f64; 3], df_dr: f64) -> [f64; 3] {
         let s = df_dr / r;
         [s * disp[0], s * disp[1], s * disp[2]]
     }
+}
+
+/// Forces and stress of the functions that move with the atoms, for one grid term, identical on
+/// every rank.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GridForces {
+    /// `F_K = -∂U/∂R_K` (Hartree/bohr), one per atom in `Structure` order, at fixed grid points.
+    pub forces: Vec<[f64; 3]>,
+    /// Stress `Σ_γη = Σ_K Σ_p f_{K,γ}(r_p) (r_p - R_K)_η` (Hartree), indexed `[γ][η]`, where
+    /// `f_K(r_p)` is the summand of `F_K` and `r_p - R_K` is the vector to the periodic image of
+    /// `K` whose sphere contains the point (`energy-force.md`, "Relation to the force kernels").
+    /// It is the strain derivative of the term when atoms and grid points move with the cell, for
+    /// the movement of these functions only: the volume, Hartree-kernel and GGA terms are in
+    /// [`crate::stress`]. Not symmetrized.
+    pub stress: [[f64; 3]; 3],
+}
+
+/// Force and stress of one atom in one grid term.
+#[derive(Clone, Copy, Default)]
+struct AtomTerm {
+    force: [f64; 3],
+    stress: [[f64; 3]; 3],
+}
+
+impl AtomTerm {
+    /// Number of values in the reduction buffer.
+    const LEN: usize = 12;
+
+    /// Adds the force summand `f` of the sphere point at `disp = r_p - R_K`.
+    #[inline]
+    fn add_point(&mut self, f: [f64; 3], disp: [f64; 3]) {
+        for (dst, x) in self.force.iter_mut().zip(f) {
+            *dst += x;
+        }
+        self.add_point_stress(f, disp);
+    }
+
+    #[inline]
+    fn add_point_stress(&mut self, f: [f64; 3], disp: [f64; 3]) {
+        for (row, x) in self.stress.iter_mut().zip(f) {
+            for (dst, d) in row.iter_mut().zip(disp) {
+                *dst += x * d;
+            }
+        }
+    }
+
+    fn scaled(self, scale: f64) -> Self {
+        Self {
+            force: self.force.map(|x| scale * x),
+            stress: self.stress.map(|row| row.map(|x| scale * x)),
+        }
+    }
+}
+
+/// Deterministic ordered all-reduce of the per-atom terms. The stress is reduced per atom and
+/// then summed in atom order, so that it does not depend on how the atoms are distributed.
+fn reduce_atom_terms<C: Comm>(comm: &C, local: &[AtomTerm]) -> GridForces {
+    let mut flat = Vec::with_capacity(AtomTerm::LEN * local.len());
+    for term in local {
+        flat.extend_from_slice(&term.force);
+        flat.extend_from_slice(term.stress.as_flattened());
+    }
+    let mut global = vec![0.0f64; flat.len()];
+    if !flat.is_empty() {
+        comm.allreduce_ordered(&flat, &mut global);
+    }
+    let mut out = GridForces {
+        forces: Vec::with_capacity(local.len()),
+        stress: [[0.0; 3]; 3],
+    };
+    for atom in global.as_chunks::<{ AtomTerm::LEN }>().0 {
+        out.forces.push([atom[0], atom[1], atom[2]]);
+        for (dst, x) in out.stress.as_flattened_mut().iter_mut().zip(&atom[3..]) {
+            *dst += x;
+        }
+    }
+    out
 }
 
 /// Deterministic ordered all-reduce of a per-atom force array replicated on every rank.
@@ -87,10 +165,13 @@ fn validate_force_plan<C: Comm>(
     validate_driver_plan(spheres, plan)
 }
 
-/// Agrees on the input validation of all ranks before the first [`SpherePlan::gather_into`], and on
-/// the number of spin channels, which decides how many gathers follow. `local` is the validated
+/// Agrees on the input validation of all ranks before the first collective exchange, and on the
+/// number of spin channels, which decides how many exchanges follow. `local` is the validated
 /// spin count of this rank. Collective.
-fn agree_on_inputs<C: Comm>(comm: &C, local: Result<usize, GridError>) -> Result<usize, GridError> {
+pub(crate) fn agree_on_inputs<C: Comm>(
+    comm: &C,
+    local: Result<usize, GridError>,
+) -> Result<usize, GridError> {
     let n_spin = agree(comm, local)?;
     let counts = comm.allgather_count(n_spin);
     if counts.iter().any(|&c| c != n_spin) {
@@ -128,8 +209,45 @@ fn eval_pair_weight(
     Ok(slice.to_vec())
 }
 
-/// Force on every atom from the movement of basis functions at fixed density matrix `ρ`
-/// (`energy-force.md`, "Derivatives of grid terms", item 1):
+/// Adds `v_p Σ_α W_{αm} ∇φ_α(r_p)` over the points `(m, p)` of one pair and spin to `term`.
+/// `weight` is `W_{αm}` (column-major, `n_i` rows), `grad` holds `n_i` gradients per sphere point.
+fn add_basis_points(
+    points: impl Iterator<Item = (usize, usize)>,
+    n_i: usize,
+    weight: &[f64],
+    grad: &[[f64; 3]],
+    potential: &[f64],
+    disps: &[[f64; 3]],
+    term: &mut AtomTerm,
+) {
+    let mut contrib = [0.0f64; 3];
+    // contraction-kernel-ok: scalar three-component accumulation over sphere points whose stress
+    // needs the point-wise force summand; the dense contraction with the density matrix is in
+    // `eval_pair_weight`.
+    for (m, pt) in points {
+        let v = potential[pt];
+        if v == 0.0 {
+            continue;
+        }
+        let w_pt = &weight[m * n_i..(m + 1) * n_i];
+        let g_pt = &grad[pt * n_i..(pt + 1) * n_i];
+        let mut f_pt = [0.0f64; 3];
+        for (&w, g) in w_pt.iter().zip(g_pt) {
+            for axis in 0..3 {
+                let f = v * w * g[axis];
+                contrib[axis] += f;
+                f_pt[axis] += f;
+            }
+        }
+        term.add_point_stress(f_pt, disps[pt]);
+    }
+    for (dst, x) in term.force.iter_mut().zip(contrib) {
+        *dst += x;
+    }
+}
+
+/// Force on every atom, and stress, from the movement of basis functions at fixed density
+/// matrix `ρ` (`energy-force.md`, "Derivatives of grid terms", item 1):
 ///
 /// ```text
 /// F_K = +2 g_s ΔV Σ_p Σ_σ V_σ(r_p) Σ_α ∇φ_{Kα}(r_p - R_K)
@@ -143,8 +261,7 @@ fn eval_pair_weight(
 /// evaluated on the fly from the same radial interpolant used for the orbital values and
 /// `real_ylm_with_gradient`.
 ///
-/// Returns one `[f64; 3]` force per atom in `Structure` order, replicated on every rank via an
-/// ordered reduction.
+/// Returns the forces and the stress of this term ([`GridForces`]).
 ///
 /// # Errors
 ///
@@ -163,7 +280,7 @@ pub fn compute_basis_grid_forces<C: Comm>(
     plan: &SpherePlan,
     rho: &BlockMatrix<f64>,
     potential: &RealField,
-) -> Result<Vec<[f64; 3]>, GridError> {
+) -> Result<GridForces, GridError> {
     let valid = (|| {
         validate_force_plan(comm, spheres, plan)?;
         validate_block_sphere_inputs(structure, species, spheres, rho.graph(), rho.layout(), rho)?;
@@ -194,12 +311,12 @@ pub fn compute_basis_grid_forces<C: Comm>(
     }
 
     // The contractions below can fail on one rank: the ranks agree again before the reduction.
-    let local = (|| -> Result<Vec<[f64; 3]>, GridError> {
+    let local = (|| -> Result<Vec<AtomTerm>, GridError> {
         let dv = spheres.spec().voxel_volume();
         let g_s = if n_spin == 1 { 2.0 } else { 1.0 };
         let precision = spheres.precision();
         let mut engine = CpuEngine::serial();
-        let mut forces = vec![[0.0; 3]; structure.n_atoms()];
+        let mut terms = vec![AtomTerm::default(); structure.n_atoms()];
 
         let mut grad_i: Vec<[f64; 3]> = Vec::new();
         let mut active_pts: Vec<usize> = Vec::new();
@@ -237,7 +354,7 @@ pub fn compute_basis_grid_forces<C: Comm>(
                 None
             };
 
-            let mut force = [0.0f64; 3];
+            let mut term = AtomTerm::default();
             for pair in rho.graph().row_pairs(atom_i) {
                 debug_assert_eq!(rho.local_pairs()[local_pair_idx], pair);
                 let col_atom = rho.graph().pair_col(pair);
@@ -259,23 +376,15 @@ pub fn compute_basis_grid_forces<C: Comm>(
                         let w = eval_pair_weight(&mut engine, n_i, n_j, phi_j_t, rho_blk)?;
                         let pot_s = &sphere_potential
                             [s * n_total_pts + atom_start..s * n_total_pts + atom_start + n_pts_i];
-                        let mut contrib = [0.0f64; 3];
-                        for (pt, &v) in pot_s.iter().enumerate() {
-                            if v == 0.0 {
-                                continue;
-                            }
-                            let base = pt * n_i;
-                            for a in 0..n_i {
-                                let wv = w[base + a];
-                                let g = grad_i[base + a];
-                                contrib[0] += v * wv * g[0];
-                                contrib[1] += v * wv * g[1];
-                                contrib[2] += v * wv * g[2];
-                            }
-                        }
-                        force[0] += contrib[0];
-                        force[1] += contrib[1];
-                        force[2] += contrib[2];
+                        add_basis_points(
+                            (0..n_pts_i).map(|pt| (pt, pt)),
+                            n_i,
+                            &w,
+                            &grad_i,
+                            pot_s,
+                            row_disps,
+                            &mut term,
+                        );
                     }
                 } else {
                     let tau_ij = structure.displacement(atom_i, col_atom, cell);
@@ -315,25 +424,15 @@ pub fn compute_basis_grid_forces<C: Comm>(
                             let w = eval_pair_weight(&mut engine, n_i, n_j, &phi_j_t, rho_blk)?;
                             let pot_s = &sphere_potential[s * n_total_pts + atom_start
                                 ..s * n_total_pts + atom_start + n_pts_i];
-                            let mut contrib = [0.0f64; 3];
-                            for (m, &pt) in active_pts.iter().enumerate() {
-                                let v = pot_s[pt];
-                                if v == 0.0 {
-                                    continue;
-                                }
-                                let base_w = m * n_i;
-                                let base_g = pt * n_i;
-                                for a in 0..n_i {
-                                    let wv = w[base_w + a];
-                                    let g = grad_i[base_g + a];
-                                    contrib[0] += v * wv * g[0];
-                                    contrib[1] += v * wv * g[1];
-                                    contrib[2] += v * wv * g[2];
-                                }
-                            }
-                            force[0] += contrib[0];
-                            force[1] += contrib[1];
-                            force[2] += contrib[2];
+                            add_basis_points(
+                                active_pts.iter().copied().enumerate(),
+                                n_i,
+                                &w,
+                                &grad_i,
+                                pot_s,
+                                row_disps,
+                                &mut term,
+                            );
                         }
                     }
                 }
@@ -341,16 +440,16 @@ pub fn compute_basis_grid_forces<C: Comm>(
                 local_pair_idx += 1;
             }
             let scale = 2.0 * g_s * dv;
-            forces[atom_i.index()] = [scale * force[0], scale * force[1], scale * force[2]];
+            terms[atom_i.index()] = term.scaled(scale);
         }
         debug_assert_eq!(local_pair_idx, rho.n_local_pairs());
-        Ok(forces)
+        Ok(terms)
     })();
-    let forces = agree(comm, local)?;
-    Ok(allreduce_forces(comm, forces))
+    let terms = agree(comm, local)?;
+    Ok(reduce_atom_terms(comm, &terms))
 }
 
-/// Force on every atom from the movement of the atomic density `n^a` in `δn`
+/// Force on every atom, and stress, from the movement of the atomic density `n^a` in `δn`
 /// (`energy-force.md`, "Derivatives of grid terms", item 2):
 ///
 /// ```text
@@ -375,7 +474,7 @@ pub fn compute_atomic_density_grid_forces<C: Comm>(
     spheres: &AtomSpheres,
     plan: &SpherePlan,
     delta_v_h: &RealField,
-) -> Result<Vec<[f64; 3]>, GridError> {
+) -> Result<GridForces, GridError> {
     let valid = (|| {
         validate_force_plan(comm, spheres, plan)?;
         validate_constant_inputs(structure, tables, spheres, plan)?;
@@ -401,26 +500,24 @@ pub fn compute_atomic_density_grid_forces<C: Comm>(
     plan.gather_into(comm, delta_v_h, Spin::new(0), &mut sphere_v)?;
 
     let dv = spheres.spec().voxel_volume();
-    let mut forces = vec![[0.0; 3]; structure.n_atoms()];
+    let mut terms = vec![AtomTerm::default(); structure.n_atoms()];
     for (li, &atom) in spheres.local_atoms().iter().enumerate() {
         let table = &tables[structure.species(atom).index()];
         let range = spheres.atom_range(li);
         let disps = spheres.atom_point_disps(li);
-        let mut force = [0.0f64; 3];
+        let mut term = AtomTerm::default();
         for (q, &disp) in disps.iter().enumerate() {
             let (_, df) = table.eval_atomic_density_with_derivative(vec_norm(disp));
             let grad = radial_gradient(disp, df);
             let w = -dv * sphere_v[range.start + q];
-            force[0] += w * grad[0];
-            force[1] += w * grad[1];
-            force[2] += w * grad[2];
+            term.add_point(grad.map(|g| w * g), disp);
         }
-        forces[atom.index()] = force;
+        terms[atom.index()] = term;
     }
-    Ok(allreduce_forces(comm, forces))
+    Ok(reduce_atom_terms(comm, &terms))
 }
 
-/// Force on every atom from the movement of the partial-core density
+/// Force on every atom, and stress, from the movement of the partial-core density
 /// (`energy-force.md`, "Derivatives of grid terms", item 3):
 ///
 /// ```text
@@ -451,7 +548,7 @@ pub fn compute_partial_core_grid_forces<C: Comm>(
     spheres: &AtomSpheres,
     plan: &SpherePlan,
     v_xc: &RealField,
-) -> Result<Vec<[f64; 3]>, GridError> {
+) -> Result<GridForces, GridError> {
     let valid = (|| {
         validate_force_plan(comm, spheres, plan)?;
         validate_constant_inputs(structure, tables, spheres, plan)?;
@@ -492,14 +589,14 @@ pub fn compute_partial_core_grid_forces<C: Comm>(
 
     let dv = spheres.spec().voxel_volume();
     let g_s = if n_spin == 1 { 2.0 } else { 1.0 };
-    let mut forces = vec![[0.0; 3]; structure.n_atoms()];
+    let mut terms = vec![AtomTerm::default(); structure.n_atoms()];
     for (li, &atom) in spheres.local_atoms().iter().enumerate() {
         let sp_id = structure.species(atom).index();
         let table = &tables[sp_id];
         let weights = open_core[sp_id].spin_weights();
         let range = spheres.atom_range(li);
         let disps = spheres.atom_point_disps(li);
-        let mut force = [0.0f64; 3];
+        let mut term = AtomTerm::default();
         for (q, &disp) in disps.iter().enumerate() {
             let (_, df) = table.eval_pcc_density_with_derivative(vec_norm(disp));
             let grad = radial_gradient(disp, df);
@@ -509,17 +606,15 @@ pub fn compute_partial_core_grid_forces<C: Comm>(
                 v_weighted += g_s * weights[s] * sphere_v[s * n_pts + pt];
             }
             let w = dv * v_weighted;
-            force[0] += w * grad[0];
-            force[1] += w * grad[1];
-            force[2] += w * grad[2];
+            term.add_point(grad.map(|g| w * g), disp);
         }
-        forces[atom.index()] = force;
+        terms[atom.index()] = term;
     }
-    Ok(allreduce_forces(comm, forces))
+    Ok(reduce_atom_terms(comm, &terms))
 }
 
-/// Force on every atom from the movement of the grid neutral-atom potential `V_NA` in grid mode
-/// (`energy-force.md`, "Derivatives of grid terms", item 4):
+/// Force on every atom, and stress, from the movement of the grid neutral-atom potential `V_NA`
+/// in grid mode (`energy-force.md`, "Derivatives of grid terms", item 4):
 ///
 /// ```text
 /// F_K = +ΔV Σ_p n(r_p) ∇V_{NA,K}(r_p - R_K)
@@ -544,7 +639,7 @@ pub fn compute_v_na_grid_forces<C: Comm>(
     spheres: &AtomSpheres,
     plan: &SpherePlan,
     density: &RealField,
-) -> Result<Vec<[f64; 3]>, GridError> {
+) -> Result<GridForces, GridError> {
     let valid = (|| {
         validate_force_plan(comm, spheres, plan)?;
         validate_constant_inputs(structure, tables, spheres, plan)?;
@@ -574,23 +669,21 @@ pub fn compute_v_na_grid_forces<C: Comm>(
     }
 
     let dv = spheres.spec().voxel_volume();
-    let mut forces = vec![[0.0; 3]; structure.n_atoms()];
+    let mut terms = vec![AtomTerm::default(); structure.n_atoms()];
     for (li, &atom) in spheres.local_atoms().iter().enumerate() {
         let table = &tables[structure.species(atom).index()];
         let range = spheres.atom_range(li);
         let disps = spheres.atom_point_disps(li);
-        let mut force = [0.0f64; 3];
+        let mut term = AtomTerm::default();
         for (q, &disp) in disps.iter().enumerate() {
             let (_, df) = table.eval_v_na_with_derivative(vec_norm(disp));
             let grad = radial_gradient(disp, df);
             let w = dv * sphere_n[range.start + q];
-            force[0] += w * grad[0];
-            force[1] += w * grad[1];
-            force[2] += w * grad[2];
+            term.add_point(grad.map(|g| w * g), disp);
         }
-        forces[atom.index()] = force;
+        terms[atom.index()] = term;
     }
-    Ok(allreduce_forces(comm, forces))
+    Ok(reduce_atom_terms(comm, &terms))
 }
 
 /// Evaluates `n̂(r) = n^a(r) + n^{pcc}(r)` and `d n̂/dr` using the atom-centred partial-core

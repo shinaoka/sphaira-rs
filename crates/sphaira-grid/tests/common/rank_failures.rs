@@ -11,8 +11,8 @@ use sphaira_atomdata::{BesselParams, SpeciesData};
 use sphaira_blocks::BlockMatrix;
 use sphaira_comm::{AtomId, Comm, SelfComm, SpeciesId, Spin};
 use sphaira_grid::{
-    AtomSpheres, AtomicXcQuadrature, ConstantFields, GridError, GridPartition, GridSpec,
-    OrbitalPrecision, PccOpenCore, RealField, SpeciesGridTables, SpherePlan,
+    AtomSpheres, AtomicXcQuadrature, ConstantFields, GridError, GridForces, GridPartition,
+    GridSpec, OrbitalPrecision, PccOpenCore, RealField, SpeciesGridTables, SpherePlan,
     compute_atomic_density_grid_forces, compute_atomic_xc_grid_term_forces,
     compute_atomic_xc_quadrature_term_forces, compute_basis_grid_forces,
     compute_partial_core_grid_forces, compute_v_na_grid_forces,
@@ -55,6 +55,18 @@ impl From<Result<Vec<[f64; 3]>, GridError>> for Outcome {
             Err(GridError::PeerRankFailed) => Self::Peer,
             Err(error) => Self::Own(error.to_string()),
         }
+    }
+}
+
+impl From<Result<GridForces, GridError>> for Outcome {
+    fn from(result: Result<GridForces, GridError>) -> Self {
+        // The stress rows are compared like three more atoms.
+        result
+            .map(|mut out| {
+                out.forces.extend(out.stress);
+                out.forces
+            })
+            .into()
     }
 }
 
