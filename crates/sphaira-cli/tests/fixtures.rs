@@ -705,9 +705,9 @@ fn stress_groups(s: &Stress) -> [(&'static str, Vec<&'static str>, Matrix); 10] 
 /// Every stress term and the total against the reference, for both orbital precisions, with the
 /// textbook form of the GGA term. The largest difference of every term is printed.
 ///
-/// `known` names the terms in which the reference is not the strain derivative of its energy
-/// (ab-initio-common-rust-substrate#KNOWN). They are printed, not compared, and are taken out of
-/// both totals. The `_known_gap` tests compare everything.
+/// `known` names the terms that deviate although the total stress passes the finite-difference
+/// check (ab-initio-common-rust-substrate#15). They are printed, not gated, and are taken out of
+/// both totals. The `_known_gap` tests gate everything.
 fn check_stress(name: &str, known: &[&str]) {
     let Some(root) = fixtures() else { return };
     let directory = root.join(format!("#102/stress/{name}"));

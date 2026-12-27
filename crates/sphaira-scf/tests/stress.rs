@@ -133,11 +133,17 @@ fn compare(
 /// Every component must reach [`TARGET`] at one of [`STEPS`], and so must the pressure as `3Ω P`
 /// (Ha per cell) against `-dA/dV` under uniform scaling.
 ///
-/// No single step suits every component: see `check_all_steps` in `forces.rs` for the jump of the
-/// Perdew-Zunger correlation energy at `r_s = 1`. A strain moves every grid and quadrature point
-/// relative to the atoms, so more points cross that density than for one displaced atom. Except
-/// with LDA and LSDA-CA, only the atomic-density XC correction has this jump, so the difference
-/// without that correction (printed as well) shows the accuracy of all other terms.
+/// No single step suits every component: besides the `O(h²)` error of large steps, the energy has
+/// small jumps, and one jump `J` within `±h` changes the difference quotient by `J / 2h`. The
+/// analytic stress is the derivative between the jumps. A strain moves every grid and quadrature
+/// point relative to the atoms, so there are more jumps than for one displaced atom:
+///
+/// - The Perdew-Zunger correlation energy jumps at `r_s = 1` (see `check_all_steps` in
+///   `forces.rs`). It is always present through the atomic-density XC correction, so the
+///   difference without that correction is printed as well. With LDA it is also in the functional.
+/// - The partial-core density of carbon is still `8.8e-10` at the cutoff radius, where it is
+///   truncated. A grid point that crosses this radius changes the energy by about `1e-10` Ha. This
+///   limits the diamond cases to a few `1e-6` Ha.
 fn check_all_steps(name: &str, case: &Case) {
     let stress = forces_and_stress(case, &SelfComm).1;
     println!("{name}: analytic stress (Ha) = {:?}", stress.total);
