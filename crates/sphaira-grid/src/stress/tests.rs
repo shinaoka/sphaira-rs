@@ -533,6 +533,106 @@ fn gga_gradient_stress_matches_strained_energy_of_fixed_grid_values() {
 }
 
 #[test]
+fn gga_gradient_stress_rejects_spin_polarized_lda_like_xc_driver() {
+    let divisions = [4, 5, 6];
+    let (_, spec) = structure_and_spec(divisions, [0, 0], 0.0);
+    let partition = Arc::new(GridPartition::new(divisions, 1).unwrap());
+    let field = RealField::zeros(spec, partition, 0, 2).unwrap();
+    let stress = compute_gga_gradient_stress(
+        &SelfComm,
+        XcFunctional::LdaCaPz,
+        &field,
+        &field,
+        None,
+        ZetaClampRule::default(),
+        GgaStressForm::default(),
+    );
+    assert!(matches!(stress, Err(GridError::InvalidParameter { .. })));
+    let xc = compute_xc_grid(
+        &SelfComm,
+        XcFunctional::LdaCaPz,
+        &field,
+        &field,
+        None,
+        ZetaClampRule::default(),
+    );
+    assert!(matches!(xc, Err(GridError::InvalidParameter { .. })));
+}
+
+#[test]
+fn gga_covariant_stress_uses_shear_index_on_skewed_cell() {
+    let divisions = [8, 6, 8];
+    let n: usize = divisions.iter().product();
+    let (_, spec) = structure_and_spec(divisions, [0, 0], 0.0);
+    let partition = Arc::new(GridPartition::new(divisions, 1).unwrap());
+    let halo = HaloPlan::build(&SelfComm, Arc::clone(&partition)).unwrap();
+    let fit = GradFit27::from_grid_spec(&spec).unwrap();
+    let values: Vec<f64> = random_values(n, 0x2468_ace0)
+        .iter()
+        .map(|x| 0.05 + 0.1 * x)
+        .collect();
+    let field = RealField::from_data(spec, partition, 0, 1, values).unwrap();
+    let mut pcc = field.clone();
+    pcc.scale_mut(0.2);
+    let stress = compute_gga_gradient_stress(
+        &SelfComm,
+        XcFunctional::GgaPbe,
+        &field,
+        &pcc,
+        Some((&halo, &fit)),
+        ZetaClampRule::default(),
+        GgaStressForm::Covariant,
+    )
+    .unwrap();
+
+    let mut n_tilde = field.clone();
+    n_tilde.axpy_mut(1.0, &pcc).unwrap();
+    let mut halo_buf = HaloBuffer::zeros(&halo);
+    halo.exchange_into(&SelfComm, &n_tilde, Spin::new(0), &mut halo_buf)
+        .unwrap();
+    let halos = [halo_buf];
+    // Σ_γη = -g_s ΔV Σ_p ∂_γ ñ ∂e/∂(∂_η ñ), with the indices written out explicitly.
+    let mut expected = [[0.0f64; 3]; 3];
+    for_each_gga_point(
+        &field,
+        &halos,
+        &fit,
+        ZetaClampRule::default(),
+        |_, grad, de_dgrad| {
+            for gamma in 0..3 {
+                for eta in 0..3 {
+                    expected[gamma][eta] -= grad[gamma] * de_dgrad[eta];
+                }
+            }
+        },
+    );
+    let scale = 2.0 * field.spec().voxel_volume();
+    for row in &mut expected {
+        for x in row {
+            *x *= scale;
+        }
+    }
+    let magnitude = max_finite_residual(expected.as_flattened().iter().map(|x| x.abs()));
+    let difference = max_finite_residual(
+        expected
+            .as_flattened()
+            .iter()
+            .zip(stress.as_flattened())
+            .map(|(a, b)| (a - b).abs()),
+    );
+    assert!(
+        difference < 1e-12 * magnitude,
+        "covariant stress differs from the explicit shear index: {difference:.3e}"
+    );
+    assert!(
+        (stress[0][1] - stress[1][0]).abs() > 1e-8,
+        "skewed-cell shear components must differ: {:.3e} vs {:.3e}",
+        stress[0][1],
+        stress[1][0]
+    );
+}
+
+#[test]
 fn gga_gradient_stress_is_zero_for_lda() {
     let (_, spec) = structure_and_spec([4, 5, 6], [0, 0], 0.0);
     let partition = Arc::new(GridPartition::new([4, 5, 6], 1).unwrap());

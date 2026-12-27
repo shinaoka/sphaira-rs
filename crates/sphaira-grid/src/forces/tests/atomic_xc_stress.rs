@@ -111,7 +111,7 @@ impl Case {
         comm: &C,
         tables: &[SpeciesGridTables],
         quadrature: AtomicXcQuadrature,
-    ) -> [ForcesAndStress; 2] {
+    ) -> [GridForces; 2] {
         [
             compute_atomic_xc_grid_term_forces_and_stress(
                 comm,
@@ -308,7 +308,7 @@ fn stress_is_rank_independent_and_forces_are_bitwise_unchanged_with_simcomm() {
             {
                 for (t, part) in PARTS.iter().enumerate() {
                     let context = format!("n_spin={n_spin} P={p} rank={rank} {part}");
-                    let ForcesAndStress { forces: f, stress } = &with_stress[t];
+                    let GridForces { forces: f, stress } = &with_stress[t];
                     assert_eq!(bits(f), bits(&forces[t]), "{context}: forces");
                     assert_eq!(
                         bits(f),

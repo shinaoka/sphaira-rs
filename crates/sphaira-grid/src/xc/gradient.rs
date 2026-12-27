@@ -197,8 +197,9 @@ impl GradFit27 {
     /// derivative of the fit").
     ///
     /// The strain moves the grid, `h_i → (1 + ε) h_i`, at fixed grid values; each of the nine
-    /// components of `ε` is independent. For `γ = η` this is `-δ_{aγ} w_γ`. For a shear it is
-    /// **not** `-δ_{aγ} w_η`, because the 27 monomials do not span a shear-invariant space.
+    /// components of `ε` is independent. For `γ = η` this is `-δ_{aγ} w_γ`. A covariant gradient
+    /// would give `-δ_{aη} w_γ` for a shear; the 27 monomials do not span a shear-invariant space,
+    /// so the actual weights differ from it.
     pub fn strain_weights(&self) -> &[[[[f64; 27]; 3]; 3]; 3] {
         &self.strain_weights
     }

@@ -11,9 +11,9 @@ use sphaira_atomdata::{BesselParams, SpeciesData};
 use sphaira_blocks::BlockMatrix;
 use sphaira_comm::{AtomId, Comm, SelfComm, SpeciesId, Spin};
 use sphaira_grid::{
-    AtomSpheres, AtomicXcQuadrature, ConstantFields, ForcesAndStress, GridError, GridForces,
-    GridPartition, GridSpec, OrbitalPrecision, PccOpenCore, RealField, SpeciesGridTables,
-    SpherePlan, compute_atomic_density_grid_forces, compute_atomic_xc_grid_term_forces,
+    AtomSpheres, AtomicXcQuadrature, ConstantFields, GridError, GridForces, GridPartition,
+    GridSpec, OrbitalPrecision, PccOpenCore, RealField, SpeciesGridTables, SpherePlan,
+    compute_atomic_density_grid_forces, compute_atomic_xc_grid_term_forces,
     compute_atomic_xc_grid_term_forces_and_stress, compute_atomic_xc_quadrature_term_forces,
     compute_atomic_xc_quadrature_term_forces_and_stress, compute_basis_grid_forces,
     compute_partial_core_grid_forces, compute_v_na_grid_forces,
@@ -67,15 +67,6 @@ impl From<Result<GridForces, GridError>> for Outcome {
                 out.forces.extend(out.stress);
                 out.forces
             })
-            .into()
-    }
-}
-
-/// The rows of the stress follow the forces.
-impl From<Result<ForcesAndStress, GridError>> for Outcome {
-    fn from(result: Result<ForcesAndStress, GridError>) -> Self {
-        result
-            .map(|r| [r.forces.as_slice(), &r.stress].concat())
             .into()
     }
 }

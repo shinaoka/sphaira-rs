@@ -23,7 +23,7 @@ use crate::error::GridError;
 use crate::field::RealField;
 use crate::forces::agree_on_inputs;
 use crate::plans::{HaloBuffer, HaloPlan};
-use crate::xc::driver::validate_matching_fields;
+use crate::xc::driver::{validate_functional_spin, validate_matching_fields};
 use crate::xc::{GradFit27, XcFunctional, ZetaClampRule, eval_gga_pbe};
 
 #[cfg(test)]
@@ -87,7 +87,8 @@ pub fn compute_gga_gradient_stress<C: Comm>(
     zeta_clamp: ZetaClampRule,
     form: GgaStressForm,
 ) -> Result<[[f64; 3]; 3], GridError> {
-    let valid = validate_matching_fields(comm, density, pcc_density, true)
+    let valid = validate_functional_spin(functional, density.n_spin())
+        .and_then(|()| validate_matching_fields(comm, density, pcc_density, true))
         .and_then(|()| validate_gga_context(functional, density, gga_ctx))
         .map(|()| density.n_spin());
     let n_spin = agree_on_inputs(comm, valid)?;
