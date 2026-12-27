@@ -48,7 +48,7 @@ fn params(ngrid: [usize; 3]) -> ScfParams {
         vna_projector: true,
         vna_overlap_precision: VnaOverlapPrecision::F64,
         orbital_precision: OrbitalPrecision::F64,
-        zeta_clamp: ZetaClampRule::Symmetric,
+        zeta_clamp: ZetaClampRule::default(),
         mixing: MixingParams {
             method: MixingMethod::RmmDiis,
             start_pulay: 4,

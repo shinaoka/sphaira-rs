@@ -91,7 +91,7 @@ fn non_magnetic_h2_spin_on_reproduces_spin_off() {
             vna_projector: true,
             vna_overlap_precision: VnaOverlapPrecision::F32,
             orbital_precision: OrbitalPrecision::F64,
-            zeta_clamp: ZetaClampRule::Symmetric,
+            zeta_clamp: ZetaClampRule::default(),
             mixing: MixingParams {
                 method,
                 start_pulay: 5,
@@ -151,7 +151,7 @@ fn spin_flip_symmetry_hydrogen_atom_and_distributed_consistency() {
 
     // LSDA-CA clamps `|ζ| > 1 -> ±(1 - 1e-15)`, which is spin-flip symmetric even at full
     // polarization (`|ζ| = 1` on a 1-electron H atom). LSDA-PW and GGA-PBE use the default
-    // symmetric ±0.99 clamp (`ZetaClampRule::Symmetric`), covered separately below.
+    // symmetric clamp at ±0.999999 (`ZetaClampRule::default()`), covered separately below.
     let params = ScfParams {
         solver: SolverPath::Cluster,
         kgrid: [1, 1, 1],
@@ -169,7 +169,7 @@ fn spin_flip_symmetry_hydrogen_atom_and_distributed_consistency() {
         vna_projector: true,
         vna_overlap_precision: VnaOverlapPrecision::F32,
         orbital_precision: OrbitalPrecision::F64,
-        zeta_clamp: ZetaClampRule::Symmetric,
+        zeta_clamp: ZetaClampRule::default(),
         mixing: MixingParams {
             method: MixingMethod::RmmDiisk,
             start_pulay: 4,
@@ -303,6 +303,62 @@ fn default_symmetric_clamp_keeps_hydrogen_spin_flip_symmetry_for_lsda_pw_and_gga
 }
 
 #[test]
+fn hydrogen_utot_with_default_bound_is_close_to_unbounded() {
+    let species = [h_species()];
+    let structure = Structure::new(
+        [[10.0, 0.0, 0.0], [0.0, 10.0, 0.0], [0.0, 0.0, 10.0]],
+        vec![[0.0; 3]],
+        vec![SpeciesId::new(0)],
+        vec![[1.0, 0.0]],
+    )
+    .unwrap();
+    for xc in [XcFunctional::LsdaPw92, XcFunctional::GgaPbe] {
+        let mut params = ScfParams {
+            solver: SolverPath::Cluster,
+            kgrid: [1, 1, 1],
+            kgrid_method: KGridMethod::GCenter,
+            xc,
+            spin_polarized: true,
+            pcc_open_core: Vec::new(),
+            energy_cutoff_ry: 40.0,
+            ngrid: None,
+            grid_origin: None,
+            temperature: 300.0,
+            charge: 0.0,
+            max_iterations: 40,
+            criterion: 1e-10,
+            vna_projector: true,
+            vna_overlap_precision: VnaOverlapPrecision::F32,
+            orbital_precision: OrbitalPrecision::F64,
+            zeta_clamp: ZetaClampRule::default(),
+            mixing: MixingParams {
+                method: MixingMethod::RmmDiisk,
+                start_pulay: 4,
+                history: 10,
+                ..MixingParams::default()
+            },
+        };
+        let (conv_default, rec_default) = run_one(&structure, &species, params.clone(), &SelfComm);
+        params.zeta_clamp = ZetaClampRule::symmetric(1.0);
+        let (conv_one, rec_one) = run_one(&structure, &species, params, &SelfComm);
+        assert!(
+            conv_default && conv_one,
+            "{xc:?}: H default={conv_default} bound1={conv_one}"
+        );
+        let diff = rec_default.energy.total() - rec_one.energy.total();
+        eprintln!(
+            "{xc:?}: H Utot default={:.12} bound1={:.12} diff={diff:+.3e}",
+            rec_default.energy.total(),
+            rec_one.energy.total()
+        );
+        assert!(
+            diff.abs() < 2e-6,
+            "{xc:?}: H Utot default - bound1 = {diff:+.3e}"
+        );
+    }
+}
+
+#[test]
 fn pcc_open_core_spin_flip_symmetry_and_distinct_from_balanced() {
     let species = [c_species()];
     assert!(
@@ -335,7 +391,7 @@ fn pcc_open_core_spin_flip_symmetry_and_distinct_from_balanced() {
         vna_projector: true,
         vna_overlap_precision: VnaOverlapPrecision::F32,
         orbital_precision: OrbitalPrecision::F64,
-        zeta_clamp: ZetaClampRule::Symmetric,
+        zeta_clamp: ZetaClampRule::default(),
         mixing: MixingParams {
             method: MixingMethod::RmmDiis,
             start_pulay: 5,
@@ -405,7 +461,7 @@ fn non_magnetic_h2_spin_on_reproduces_spin_off_on_band_path() {
         vna_projector: true,
         vna_overlap_precision: VnaOverlapPrecision::F32,
         orbital_precision: OrbitalPrecision::F64,
-        zeta_clamp: ZetaClampRule::Symmetric,
+        zeta_clamp: ZetaClampRule::default(),
         mixing: MixingParams {
             method: MixingMethod::RmmDiisk,
             init_weight: 0.3,
@@ -488,7 +544,7 @@ fn spin_polarized_band_path_reports_per_channel_band_energies() {
         vna_projector: true,
         vna_overlap_precision: VnaOverlapPrecision::F32,
         orbital_precision: OrbitalPrecision::F64,
-        zeta_clamp: ZetaClampRule::Symmetric,
+        zeta_clamp: ZetaClampRule::default(),
         mixing: MixingParams {
             method: MixingMethod::RmmDiisk,
             start_pulay: 4,

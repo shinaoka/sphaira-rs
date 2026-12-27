@@ -168,6 +168,17 @@ fn setup_fixed_rho_case(
     include_v_na: bool,
     open_core: Vec<PccOpenCore>,
 ) -> FixedRhoSetup {
+    let spin_scale = if n_spin == 1 { [1.0, 1.0] } else { [1.0, 0.82] };
+    setup_fixed_rho_case_scaled(functional, n_spin, include_v_na, open_core, spin_scale)
+}
+
+fn setup_fixed_rho_case_scaled(
+    functional: XcFunctional,
+    n_spin: usize,
+    include_v_na: bool,
+    open_core: Vec<PccOpenCore>,
+    spin_scale: [f64; 2],
+) -> FixedRhoSetup {
     let species = vec![load_c_species(), load_h_species()];
     let positions = ch_positions();
     let structure = ch_system(positions.clone());
@@ -178,7 +189,6 @@ fn setup_fixed_rho_case(
         GridSpec::from_divisions(&structure, [12, 12, 12], Some([0.0, 0.0, 0.0])).unwrap(),
     );
     let gpart = Arc::new(GridPartition::new(spec.divisions(), 1).unwrap());
-    let spin_scale = if n_spin == 1 { [1.0, 1.0] } else { [1.0, 0.82] };
     let rho = make_symmetric_rho(
         Arc::clone(&graph),
         Arc::clone(&layout),
@@ -510,6 +520,28 @@ fn fixed_rho_collinear_spin_matches_finite_differences() {
         vec![PccOpenCore::Balanced, PccOpenCore::Balanced],
     );
     assert_fixed_rho_case("collinear GGA-PBE", &case, &spec, &gpart, &atom_part);
+}
+
+#[test]
+fn fixed_rho_collinear_spin_near_default_zeta_bound_matches_finite_differences() {
+    // The symmetric ratio puts the far-tail ζ near 0.999999 on both sides of the default bound;
+    // the partial core of C mixes in lower ζ. Forces must be the derivative of the clamped energy.
+    for (label, down_scale) in [("just outside", 5.0e-6), ("just inside", 2.5e-7)] {
+        let (case, spec, gpart, atom_part) = setup_fixed_rho_case_scaled(
+            XcFunctional::GgaPbe,
+            2,
+            false,
+            vec![PccOpenCore::Balanced, PccOpenCore::Balanced],
+            [1.0, down_scale],
+        );
+        assert_fixed_rho_case(
+            &format!("collinear GGA-PBE near bound ({label})"),
+            &case,
+            &spec,
+            &gpart,
+            &atom_part,
+        );
+    }
 }
 
 #[test]

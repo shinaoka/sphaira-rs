@@ -8,8 +8,9 @@
 //!
 //! All energies and potentials are in Hartree atomic units (Ha, bohr⁻³). Small-density thresholds
 //! follow `grid-poisson-xc.md` §4.3 `[Convention]`. `ζ` clamping for `LSDA-PW` and `GGA-PBE` is
-//! selected by [`ZetaClampRule`]: [`ZetaClampRule::Symmetric`] is the default, and
-//! [`ZetaClampRule::Reference`] selects the book's §4.3 rule for comparison with the reference.
+//! selected by [`ZetaClampRule`]: the symmetric rule with bound [`DEFAULT_ZETA_BOUND`] is the
+//! default, and [`ZetaClampRule::Reference`] selects the book's §4.3 rule for comparison with the
+//! reference.
 
 use std::f64::consts::PI;
 
@@ -76,6 +77,10 @@ const PBE_SPIN_FLOOR: f64 = 0.5e-14;
 
 /// Minimum gradient-norm floor for `GGA-PBE` active points (`grid-poisson-xc.md` §4.3).
 const PBE_GRAD_FLOOR: f64 = 1e-14;
+
+/// Default bound of the symmetric `ζ` clamp for `LSDA-PW` and `GGA-PBE` correlation
+/// (`shinaoka/sphaira-rs#114`).
+pub const DEFAULT_ZETA_BOUND: f64 = 0.999999;
 
 // Exact geometric/universal constants.
 const ONE_THIRD: f64 = 1.0 / 3.0;
@@ -181,46 +186,78 @@ fn pw92_corr_rs_zeta(rs: f64, zeta: f64) -> (f64, f64, f64) {
 }
 
 /// Clamp rule for `ζ` in the `LSDA-PW` and `GGA-PBE` correlation
-/// (`grid-poisson-xc.md` §4.3, `shinaoka/sphaira-rs#71`).
+/// (`grid-poisson-xc.md` §4.3, `shinaoka/sphaira-rs#71`, `shinaoka/sphaira-rs#114`).
 ///
-/// [`Self::Symmetric`] is the default: it clamps `ζ > 0.99` to `0.99` and
-/// `ζ < -0.99` to `-0.99`, so exchanging up and down leaves the energy unchanged
-/// and swaps the spin channels of the potentials. [`Self::Reference`] selects the
-/// book's §4.3 rule for comparison with the reference fixtures: `ζ > 0.99`
-/// becomes `0.99`, and only `ζ < -1` becomes `-0.99`. The correlation energy is
-/// evaluated at the clamped `ζ`. For the default [`Self::Symmetric`] rule, where
-/// the clamp is active, the `ζ`-derivative contribution to the correlation
-/// potential is dropped so that the potential is the derivative of the energy
-/// actually evaluated; [`Self::Reference`] keeps the book's potential (including
-/// the `ζ`-derivative term) in the clamp region.
+/// [`Self::Symmetric`] is the default, with `bound = DEFAULT_ZETA_BOUND` (0.999999): it clamps
+/// `ζ > bound` to `bound` and `ζ < -bound` to `-bound`, so exchanging up and down leaves the
+/// energy unchanged and swaps the spin channels of the potentials. The bound is a parameter of
+/// the rule; [`Self::symmetric`] builds one with a chosen bound, for example 0.99.
+/// [`Self::Reference`] selects the book's §4.3 rule for comparison with the reference fixtures:
+/// `ζ > 0.99` becomes `0.99`, and only `ζ < -1` becomes `-0.99`. The correlation energy is
+/// evaluated at the clamped `ζ`. For [`Self::Symmetric`], where the clamp is active, the
+/// `ζ`-derivative contribution to the correlation potential is dropped so that the potential is
+/// the derivative of the energy actually evaluated; [`Self::Reference`] keeps the book's
+/// potential (including the `ζ`-derivative term) in the clamp region. The symmetric bound must
+/// be finite and in `(0, 1]`; [`Self::symmetric`] rejects other values, and [`Self::clamp`]
+/// rejects a directly constructed [`Self::Symmetric`] with an invalid bound.
 ///
 /// # Examples
 ///
 /// ```
-/// use sphaira_grid::ZetaClampRule;
+/// use sphaira_grid::{DEFAULT_ZETA_BOUND, ZetaClampRule};
 ///
-/// assert_eq!(ZetaClampRule::default(), ZetaClampRule::Symmetric);
-/// assert_eq!(ZetaClampRule::Symmetric.clamp(-0.999), -0.99);
+/// let default = ZetaClampRule::default();
+/// assert_eq!(default, ZetaClampRule::symmetric(DEFAULT_ZETA_BOUND));
+/// assert_eq!(default.clamp(-1.0), -DEFAULT_ZETA_BOUND);
+/// let old = ZetaClampRule::symmetric(0.99);
+/// assert_eq!(old.clamp(-0.999), -0.99);
 /// assert_eq!(ZetaClampRule::Reference.clamp(-0.999), -0.999);
 /// assert_eq!(ZetaClampRule::Reference.clamp(-1.0), -1.0);
 /// assert_eq!(ZetaClampRule::Reference.clamp(-1.001), -0.99);
 /// ```
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ZetaClampRule {
-    /// Symmetric clamp at `±0.99` (default).
-    #[default]
-    Symmetric,
+    /// Symmetric clamp at `±bound` (default bound [`DEFAULT_ZETA_BOUND`]).
+    Symmetric {
+        /// Bound on `|ζ|`, finite and in `(0, 1]`; the clamp acts where `|ζ| > bound`.
+        bound: f64,
+    },
     /// Book §4.3 clamp: `ζ > 0.99` to `0.99`, and only `ζ < -1` to `-0.99`; for comparison
     /// with the reference fixtures.
     Reference,
 }
 
+impl Default for ZetaClampRule {
+    fn default() -> Self {
+        Self::symmetric(DEFAULT_ZETA_BOUND)
+    }
+}
+
 impl ZetaClampRule {
+    /// Symmetric clamp with the given `bound` on `|ζ|`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `bound` is not finite or not in `(0, 1]`.
+    #[inline]
+    pub fn symmetric(bound: f64) -> Self {
+        assert_valid_zeta_bound(bound);
+        Self::Symmetric { bound }
+    }
+
     /// Applies the selected clamp rule to `ζ`.
+    ///
+    /// # Panics
+    ///
+    /// For a directly constructed [`Self::Symmetric`], panics if `bound` is not finite or not in
+    /// `(0, 1]`; [`Self::symmetric`] rejects such values when the rule is built.
     #[inline]
     pub fn clamp(self, zeta: f64) -> f64 {
         match self {
-            Self::Symmetric => zeta.clamp(-0.99, 0.99),
+            Self::Symmetric { bound } => {
+                assert_valid_zeta_bound(bound);
+                zeta.clamp(-bound, bound)
+            }
             Self::Reference => {
                 if zeta > 0.99 {
                     0.99
@@ -234,10 +271,17 @@ impl ZetaClampRule {
     }
 }
 
+fn assert_valid_zeta_bound(bound: f64) {
+    assert!(
+        bound.is_finite() && 0.0 < bound && bound <= 1.0,
+        "ζ bound must be finite and in (0, 1], got {bound}"
+    );
+}
+
 impl std::fmt::Display for ZetaClampRule {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Symmetric => f.write_str("symmetric"),
+            Self::Symmetric { bound } => write!(f, "symmetric {bound}"),
             Self::Reference => f.write_str("reference"),
         }
     }
@@ -335,7 +379,8 @@ pub fn eval_lsda_ca_pz(n_up: f64, n_dn: f64) -> LdaPoint {
 /// per-spin densities `(n_up, n_dn)` (after adding PCC) (`grid-poisson-xc.md` §4.2–§4.3).
 ///
 /// Returns `0` for `n = n_up + n_dn < 1e-14` bohr⁻³. In correlation, clamps `ζ` with
-/// `zeta_clamp` (`grid-poisson-xc.md` §4.3; [`ZetaClampRule::Symmetric`] is the default).
+/// `zeta_clamp` (`grid-poisson-xc.md` §4.3; [`ZetaClampRule::default`] uses the symmetric rule
+/// with bound [`DEFAULT_ZETA_BOUND`]).
 pub fn eval_lsda_pw92(n_up: f64, n_dn: f64, zeta_clamp: ZetaClampRule) -> LdaPoint {
     let n = n_up + n_dn;
     if !n.is_finite() || n < PW_PBE_DENSITY_THRESHOLD {
@@ -361,9 +406,9 @@ pub fn eval_lsda_pw92(n_up: f64, n_dn: f64, zeta_clamp: ZetaClampRule) -> LdaPoi
     let zeta_c = zeta_clamp.clamp(zeta_raw);
     let (eps_c, deps_c_drs, deps_c_dz) = pw92_corr_rs_zeta(rs, zeta_c);
     let vc_base = eps_c - ONE_THIRD * rs * deps_c_drs;
-    // Under the default Symmetric rule the energy is flat in the raw ζ inside the clamp
-    // region, so drop its ζ-derivative; Reference keeps the book's potential there.
-    let drop_dz = zeta_clamp == ZetaClampRule::Symmetric && zeta_c != zeta_raw;
+    // Under the Symmetric rule the energy is flat in the raw ζ inside the clamp region, so drop
+    // its ζ-derivative; Reference keeps the book's potential there.
+    let drop_dz = matches!(zeta_clamp, ZetaClampRule::Symmetric { .. }) && zeta_c != zeta_raw;
     let (vc_up, vc_dn) = if drop_dz {
         (vc_base, vc_base)
     } else {
@@ -424,9 +469,9 @@ pub fn eval_gga_pbe(
     let rs = c_rs() / n.cbrt();
     let zeta_raw = (nu - nd) / n;
     let zeta = zeta_clamp.clamp(zeta_raw);
-    // Under the default Symmetric rule the energy is flat in the raw ζ inside the clamp
-    // region, so drop its ζ-derivative; Reference keeps the book's potential there.
-    let drop_dz = zeta_clamp == ZetaClampRule::Symmetric && zeta != zeta_raw;
+    // Under the Symmetric rule the energy is flat in the raw ζ inside the clamp region, so drop
+    // its ζ-derivative; Reference keeps the book's potential there.
+    let drop_dz = matches!(zeta_clamp, ZetaClampRule::Symmetric { .. }) && zeta != zeta_raw;
     let (ecu, decu_drs, decu_dz) = pw92_corr_rs_zeta(rs, zeta);
     let vc_pw_base = ecu - ONE_THIRD * rs * decu_drs;
     let (vc_pw_up, vc_pw_dn) = if drop_dz {
@@ -565,7 +610,7 @@ fn pbe_exchange_spin(rho: f64, grad_spin: [f64; 3], kappa: f64, mu: f64) -> (f64
 pub fn eval_gga_pbe_unpolarized(n: f64, grad_norm: f64) -> (f64, f64, f64) {
     let half_n = 0.5 * n;
     let half_g = [0.5 * grad_norm, 0.0, 0.0];
-    let pt = eval_gga_pbe(n, half_n, half_n, half_g, half_g, ZetaClampRule::Symmetric);
+    let pt = eval_gga_pbe(n, half_n, half_n, half_g, half_g, ZetaClampRule::default());
     let v_sigma_total = 0.25 * (pt.v_sigma[0] + pt.v_sigma[1] + pt.v_sigma[2]);
     (pt.eps_xc, pt.de_dn[0], v_sigma_total)
 }

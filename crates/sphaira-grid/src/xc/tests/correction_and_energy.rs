@@ -378,7 +378,7 @@ fn atomic_xc_correction_two_atoms_cancels_egg_box_and_is_rank_independent() {
             &consts.initial_density,
             &consts.pcc_density,
             None,
-            ZetaClampRule::Symmetric,
+            ZetaClampRule::default(),
         )
         .unwrap();
         (

@@ -70,7 +70,10 @@ fn reports_total_energy_of_the_system_and_per_atom() {
         String::from_utf8_lossy(&output.stderr)
     );
     assert!(stdout.contains("\nConverged after "), "{stdout}");
-    assert!(stdout.contains("Zeta clamp: symmetric\n"), "{stdout}");
+    assert!(
+        stdout.contains("Zeta clamp: symmetric 0.999999\n"),
+        "{stdout}"
+    );
     let total = value(&stdout, "Utot");
     let per_atom = value(&stdout, "Utot/atom");
     assert!((total - UTOT).abs() < 1e-8, "Utot {total:.12}");
@@ -230,6 +233,47 @@ fn accepts_zeta_clamp_reference_option() {
     let stdout = String::from_utf8(output.stdout).unwrap();
     assert!(output.status.success(), "{stdout}");
     assert!(stdout.contains("Zeta clamp: reference\n"), "{stdout}");
+}
+
+#[test]
+fn accepts_zeta_clamp_symmetric_bound_option() {
+    let deck = Path::new(env!("CARGO_TARGET_TMPDIR")).join("h2_zeta_bound.dat");
+    std::fs::write(&deck, DECK.replace("MAXITER", "20")).unwrap();
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/DFT_DATA19");
+    let run = |clamp: &str| {
+        Command::new(env!("CARGO_BIN_EXE_sphaira-cli"))
+            .arg(&deck)
+            .arg("--data")
+            .arg(&data)
+            .arg("--zeta-clamp")
+            .arg(clamp)
+            .output()
+            .unwrap()
+    };
+    for (clamp, printed) in [("symmetric:0.99", "0.99"), ("symmetric:1", "1")] {
+        let output = run(clamp);
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        assert!(output.status.success(), "{clamp}: {stdout}");
+        assert!(
+            stdout.contains(&format!("Zeta clamp: symmetric {printed}\n")),
+            "{clamp}: {stdout}"
+        );
+    }
+    for bad in [
+        "symmetric:0",
+        "symmetric:-0.5",
+        "symmetric:1.01",
+        "symmetric:NaN",
+        "symmetric:inf",
+        "symmetric:abc",
+        "0.99",
+        "symmetric=0.99",
+    ] {
+        let rejected = run(bad);
+        let stderr = String::from_utf8(rejected.stderr).unwrap();
+        assert_eq!(rejected.status.code(), Some(1), "{bad}: {stderr}");
+        assert!(stderr.contains("usage:"), "{bad}: {stderr}");
+    }
 }
 
 /// The three numbers of every atom line in the table `title`.

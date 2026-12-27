@@ -1,12 +1,13 @@
 //! `sphaira-cli <input.dat> [--data <DFT_DATA19>] [--orbital-precision f64|f32]
-//! [--zeta-clamp symmetric|reference] [--forces total|terms|off] [--stress total|terms]
-//! [--gga-stress exact|covariant]`.
+//! [--zeta-clamp symmetric|symmetric:<bound>|reference] [--forces total|terms|off]
+//! [--stress total|terms] [--gga-stress exact|covariant]`.
 //!
 //! The data directory holds `PAO/` and `VPS/`; without `--data` it is `DATA.PATH` of the input,
 //! else `../DFT_DATA19`. `f32` rounds grid orbital values to single precision, as the reference
 //! stores them (`grid-poisson-xc.md` §5.2). `--zeta-clamp` selects the `LSDA-PW`/`GGA-PBE`
-//! correlation `ζ` clamp (`grid-poisson-xc.md` §4.3): `symmetric` (default) or `reference` (the
-//! book's asymmetric rule, for comparison with the reference). `--forces` prints the total
+//! correlation `ζ` clamp (`grid-poisson-xc.md` §4.3): `symmetric` (default bound 0.999999),
+//! `symmetric:<bound>` (symmetric rule at a chosen bound, e.g. `symmetric:0.99`), or `reference`
+//! (the book's asymmetric rule, for comparison with the reference). `--forces` prints the total
 //! force on every atom (`total`, default), also every term (`terms`), or nothing (`off`).
 //!
 //! The stress is computed with `scf.stress.tensor on` in the input; the two stress options only
@@ -24,7 +25,7 @@ use sphaira_cli::{CliError, ForceOutput, Input, RunOptions, StressOutput, run_sc
 use sphaira_comm::SelfComm;
 use sphaira_grid::{GgaStressForm, OrbitalPrecision, ZetaClampRule};
 
-const USAGE: &str = "usage: sphaira-cli <input.dat> [--data <DFT_DATA19>] [--orbital-precision f64|f32] [--zeta-clamp symmetric|reference] [--forces total|terms|off] [--stress total|terms] [--gga-stress exact|covariant]";
+const USAGE: &str = "usage: sphaira-cli <input.dat> [--data <DFT_DATA19>] [--orbital-precision f64|f32] [--zeta-clamp symmetric|symmetric:<bound>|reference] [--forces total|terms|off] [--stress total|terms] [--gga-stress exact|covariant]";
 
 struct Args {
     input: PathBuf,
@@ -48,11 +49,7 @@ fn args() -> Option<Args> {
                 }
             }
             Some("--zeta-clamp") => {
-                options.zeta_clamp = match words.next()?.to_str()? {
-                    "symmetric" => ZetaClampRule::Symmetric,
-                    "reference" => ZetaClampRule::Reference,
-                    _ => return None,
-                }
+                options.zeta_clamp = parse_zeta_clamp(words.next()?.to_str()?)?;
             }
             Some("--forces") => {
                 options.forces = match words.next()?.to_str()? {
@@ -85,6 +82,18 @@ fn args() -> Option<Args> {
         data,
         options,
     })
+}
+
+fn parse_zeta_clamp(word: &str) -> Option<ZetaClampRule> {
+    match word {
+        "symmetric" => Some(ZetaClampRule::default()),
+        "reference" => Some(ZetaClampRule::Reference),
+        _ => {
+            let bound: f64 = word.strip_prefix("symmetric:")?.parse().ok()?;
+            (bound.is_finite() && 0.0 < bound && bound <= 1.0)
+                .then(|| ZetaClampRule::symmetric(bound))
+        }
+    }
 }
 
 fn run(args: &Args) -> Result<bool, CliError> {

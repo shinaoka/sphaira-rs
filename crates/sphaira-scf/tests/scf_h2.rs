@@ -44,7 +44,7 @@ fn run<C: Comm>(comm: &C) -> (bool, Vec<EnergyTerms>, Vec<Vec<f64>>) {
         vna_projector: true,
         vna_overlap_precision: VnaOverlapPrecision::F32,
         orbital_precision: OrbitalPrecision::F64,
-        zeta_clamp: ZetaClampRule::Symmetric,
+        zeta_clamp: ZetaClampRule::default(),
         mixing: MixingParams {
             method: MixingMethod::RmmDiis,
             start_pulay: 5,
