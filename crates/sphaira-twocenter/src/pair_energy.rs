@@ -7,6 +7,7 @@ use std::f64::consts::{PI, TAU};
 use sphaira_comm::{AtomId, Cell, Comm};
 use sphaira_structure::{AtomPartition, FrozenSettings, PairGraph, Structure};
 
+use crate::derivative::strain_derivative_add_into;
 use crate::error::{TwoCenterError, agree_result};
 use crate::neutral_atom::AtomicElectrostatics;
 use crate::overlap_kinetic::QuadratureGrid;
@@ -435,6 +436,64 @@ pub fn compute_pair_energy_forces<C: Comm>(
     frozen: &FrozenSettings,
     comm: &C,
 ) -> Result<Vec<[f64; 3]>, TwoCenterError> {
+    pair_energy_derivatives(
+        structure,
+        graph,
+        partition,
+        electrostatics,
+        frozen,
+        comm,
+        false,
+    )
+    .map(|(forces, _)| forces)
+}
+
+/// Forces of [`compute_pair_energy_forces`] and the strain derivative of `Ucore + UH0` (Hartree, not
+/// symmetrized; `energy-force.md`, "Stress": "Contributions of each term"), over the same pairs as
+/// [`compute_pair_energy`]:
+///
+/// ```text
+/// Σ_γη = Σ_{I,(J,L) != (I,0)} { -(1/2) Z_I Z_J / d^3
+///                               - (1/4) [s_IJ dJ_IJ/dd + s_JI dJ_JI/dd] / d } τ_γ τ_η
+/// ```
+///
+/// `s_IJ` is a constant. Pairs of an atom with its own periodic image give no force, but they do
+/// contribute here. Returns `(forces, stress)`; the forces are bitwise those of
+/// [`compute_pair_energy_forces`].
+///
+/// # Errors
+///
+/// Those of [`compute_pair_energy_forces`].
+pub fn compute_pair_energy_forces_and_stress<C: Comm>(
+    structure: &Structure,
+    graph: &PairGraph,
+    partition: &AtomPartition,
+    electrostatics: &[AtomicElectrostatics],
+    frozen: &FrozenSettings,
+    comm: &C,
+) -> Result<(Vec<[f64; 3]>, [[f64; 3]; 3]), TwoCenterError> {
+    pair_energy_derivatives(
+        structure,
+        graph,
+        partition,
+        electrostatics,
+        frozen,
+        comm,
+        true,
+    )
+}
+
+fn pair_energy_derivatives<C: Comm>(
+    structure: &Structure,
+    graph: &PairGraph,
+    partition: &AtomPartition,
+    electrostatics: &[AtomicElectrostatics],
+    frozen: &FrozenSettings,
+    comm: &C,
+    with_stress: bool,
+) -> Result<(Vec<[f64; 3]>, [[f64; 3]; 3]), TwoCenterError> {
+    let zero_cell = Cell::new([0, 0, 0]);
+    let mut local_stress = [[0.0f64; 3]; 3];
     let local = (|| -> Result<Vec<[f64; 3]>, TwoCenterError> {
         validate_pair_inputs(structure, graph, partition, electrostatics, frozen, comm)?;
         let quadratures: Vec<PairQuadrature> = electrostatics
@@ -452,9 +511,10 @@ pub fn compute_pair_energy_forces<C: Comm>(
             for pair in graph.row_pairs(row_atom) {
                 let col_atom = graph.pair_col(pair);
                 let cell = graph.pair_cell(pair);
-                // Same-atom pairs (including periodic images) have a fixed displacement and zero
-                // derivative with respect to the atom position; the self term I = J, L = 0 gives none.
-                if row_atom == col_atom {
+                // Same-atom pairs do not depend on the atom position: a periodic image gives no
+                // force, but it is strained; the self term I = J, L = 0 contributes to neither.
+                let same_atom = row_atom == col_atom;
+                if same_atom && (!with_stress || cell == zero_cell) {
                     continue;
                 }
                 let sp_j = structure.species(col_atom);
@@ -491,9 +551,17 @@ pub fn compute_pair_energy_forces<C: Comm>(
                     dist,
                 )?;
                 let coeff = core_coeff - 0.5 * (s_ij * dj_ij + s_ji * dj_ji) * inv_d;
-                force[0] += coeff * tau[0];
-                force[1] += coeff * tau[1];
-                force[2] += coeff * tau[2];
+                if !same_atom {
+                    force[0] += coeff * tau[0];
+                    force[1] += coeff * tau[1];
+                    force[2] += coeff * tau[2];
+                }
+                if with_stress {
+                    // `coeff τ` is the force on I from (I, J, L) and its transposed pair together;
+                    // the stress sum visits both, so each adds half.
+                    let du_dtau = tau.map(|t| 0.5 * coeff * t);
+                    strain_derivative_add_into(&mut local_stress, du_dtau, tau);
+                }
             }
             local.push(force);
         }
@@ -524,5 +592,10 @@ pub fn compute_pair_energy_forces<C: Comm>(
         forces.push([gathered[base], gathered[base + 1], gathered[base + 2]]);
         rank_seen[rank] += 1;
     }
-    Ok(forces)
+
+    let mut stress = [[0.0f64; 3]; 3];
+    if with_stress {
+        comm.allreduce_ordered(local_stress.as_flattened(), stress.as_flattened_mut());
+    }
+    Ok((forces, stress))
 }

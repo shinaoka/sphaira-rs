@@ -1,7 +1,8 @@
-//! Analytic two- and three-center force terms in the `sphaira-twocenter` crate
+//! Analytic two- and three-center force and stress terms in the `sphaira-twocenter` crate
 //! (`energy-force.md`, "Forces": "Derivatives of matrix elements", "Derivatives of screened
 //! interatomic terms"; `two-center-overlap-kinetic.md`, "Derivatives with respect to the
-//! interatomic vector"; `nonlocal-pseudopotential.md` §6; `neutral-atom.md` §7.1–§7.2).
+//! interatomic vector"; `nonlocal-pseudopotential.md` §6; `neutral-atom.md` §7.1–§7.2; "Stress":
+//! "Contributions of each term", "Relation to the force kernels").
 //!
 //! Every driver returns `F_K = -∂U/∂R_K` (Hartree/bohr), one `[f64; 3]` per atom in `Structure`
 //! order, for one energy term:
@@ -13,6 +14,12 @@
 //! * [`compute_vna_forces`] — neutral-atom potential `-g_s Σ_σ Σ_pairs ρ^σ ∂V_NA/∂R_K`,
 //!   including both projector-expansion blocks (with the force on the third atom `K` and the
 //!   truncation derivative) and same-atom blocks.
+//!
+//! Each driver has a `*_forces_and_stress` form that also returns the strain derivative
+//! `Σ_γη = ∂U/∂ε_γη` (Hartree, not symmetrized, first index the direction `γ` of the derivative)
+//! from the same pass: every two-center factor adds `(∂U/∂τ_γ) τ_η` with its own interatomic vector
+//! `τ`. Pairs of an atom with its own periodic image (`J = I`, `L ≠ 0`) give no force, but they do
+//! contribute to the stress; the forces-only form does not evaluate the blocks only they need.
 //!
 //! Each rank loops over its own rows, accumulates into an array over all atoms, and combines the
 //! arrays with [`Comm::allreduce_ordered`]. The only other communication is an agreement on the input
@@ -26,6 +33,7 @@ use sphaira_blocks::BlockMatrix;
 use sphaira_comm::{Cell, Comm, Spin};
 use sphaira_structure::{AtomPartition, OrbitalLayout, PairGraph, Structure};
 
+use crate::derivative::strain_derivative_add_into;
 use crate::error::{TwoCenterError, agree_result};
 use crate::gaunt::{RealGauntTable, damping_factor, damping_factor_derivative};
 use crate::neutral_atom::{
@@ -40,19 +48,49 @@ use crate::overlap_kinetic::{
 #[cfg(test)]
 mod tests;
 
-/// Deterministic ordered all-reduce of a per-atom force array replicated on every rank.
-fn allreduce_forces<C: Comm>(comm: &C, local: Vec<[f64; 3]>) -> Vec<[f64; 3]> {
-    let n_atoms = local.len();
-    if n_atoms == 0 {
-        return Vec::new();
+/// Rank-local sums of one energy term over the owned rows.
+struct DerivativeSums {
+    /// Force on every atom.
+    forces: Vec<[f64; 3]>,
+    /// Strain derivative, if requested.
+    stress: Option<[[f64; 3]; 3]>,
+}
+
+impl DerivativeSums {
+    fn new(n_atoms: usize, with_stress: bool) -> Self {
+        Self {
+            forces: vec![[0.0; 3]; n_atoms],
+            stress: with_stress.then_some([[0.0; 3]; 3]),
+        }
     }
-    let mut flat = Vec::with_capacity(3 * n_atoms);
-    for f in &local {
-        flat.extend_from_slice(f);
+
+    /// Adds `scale · (∂U/∂τ_γ) τ_η` to the stress, if requested.
+    fn add_stress(&mut self, scale: f64, du_dtau: [f64; 3], tau: [f64; 3]) {
+        if let Some(stress) = &mut self.stress {
+            strain_derivative_add_into(stress, du_dtau.map(|g| scale * g), tau);
+        }
     }
-    let mut global = vec![0.0f64; 3 * n_atoms];
-    comm.allreduce_ordered(&flat, &mut global);
-    global.as_chunks::<3>().0.to_vec()
+
+    /// Deterministic ordered all-reduce of the forces and, if requested, the stress (zero
+    /// otherwise), in one collective.
+    fn reduce<C: Comm>(self, comm: &C) -> (Vec<[f64; 3]>, [[f64; 3]; 3]) {
+        let n_atoms = self.forces.len();
+        let mut stress = [[0.0f64; 3]; 3];
+        if n_atoms == 0 {
+            return (Vec::new(), stress);
+        }
+        let mut flat = self.forces.into_flattened();
+        if let Some(local) = &self.stress {
+            flat.extend_from_slice(local.as_flattened());
+        }
+        let mut global = vec![0.0f64; flat.len()];
+        comm.allreduce_ordered(&flat, &mut global);
+        let (forces, rest) = global.split_at(3 * n_atoms);
+        if self.stress.is_some() {
+            stress.as_flattened_mut().copy_from_slice(rest);
+        }
+        (forces.as_chunks::<3>().0.to_vec(), stress)
+    }
 }
 
 fn ensure_f64(buf: &mut Vec<f64>, len: usize) -> &mut [f64] {
@@ -174,7 +212,7 @@ enum TwoCenterTerm {
 
 #[allow(clippy::too_many_arguments)]
 // INVARIANT: shared two-center driver takes explicit immutable inputs per data-structures §9.
-fn compute_two_center_forces<C: Comm>(
+fn two_center_derivatives<C: Comm>(
     comm: &C,
     structure: &Structure,
     graph: Arc<PairGraph>,
@@ -186,7 +224,8 @@ fn compute_two_center_forces<C: Comm>(
     gaunt: &RealGauntTable,
     weights: &BlockMatrix<f64>,
     term: TwoCenterTerm,
-) -> Result<Vec<[f64; 3]>, TwoCenterError> {
+    with_stress: bool,
+) -> Result<(Vec<[f64; 3]>, [[f64; 3]; 3]), TwoCenterError> {
     let weights_name = match term {
         TwoCenterTerm::Overlap => "epsilon",
         TwoCenterTerm::Kinetic => "rho",
@@ -204,22 +243,25 @@ fn compute_two_center_forces<C: Comm>(
     );
     agree_result(comm, valid)?;
 
+    let zero_cell = Cell::new([0, 0, 0]);
     let mut scratch = OverlapBlockScratch::new();
     let mut s_buf: Vec<f64> = Vec::new();
     let mut t_buf: Vec<f64> = Vec::new();
     let mut ds_buf: Vec<[f64; 3]> = Vec::new();
     let mut dt_buf: Vec<[f64; 3]> = Vec::new();
-    let mut local = vec![[0.0f64; 3]; structure.n_atoms()];
+    let mut local = DerivativeSums::new(structure.n_atoms(), with_stress);
 
     for local_idx in 0..weights.n_local_pairs() {
         let pair = weights.local_pairs()[local_idx];
         let row_atom = graph.pair_row(pair);
         let col_atom = graph.pair_col(pair);
-        if row_atom == col_atom {
-            // τ_{IIL} = L is independent of the atomic positions.
+        let cell = graph.pair_cell(pair);
+        // τ_{IIL} = L is independent of the atomic positions: a periodic image gives no force, but
+        // it is strained. The on-site block has τ = 0 and contributes to neither.
+        let same_atom = row_atom == col_atom;
+        if same_atom && (!with_stress || cell == zero_cell) {
             continue;
         }
-        let cell = graph.pair_cell(pair);
         let n_i = layout.atom_n_orbitals(row_atom);
         let n_j = layout.atom_n_orbitals(col_atom);
         if n_i == 0 || n_j == 0 {
@@ -251,10 +293,13 @@ fn compute_two_center_forces<C: Comm>(
                     );
                 }
                 let c = contract_block_gradient(weights, local_idx, len, &ds_buf[..len], n_spin);
-                for d in 0..3 {
-                    local[row_atom.index()][d] -= c[d];
-                    local[col_atom.index()][d] += c[d];
+                if !same_atom {
+                    for d in 0..3 {
+                        local.forces[row_atom.index()][d] -= c[d];
+                        local.forces[col_atom.index()][d] += c[d];
+                    }
                 }
+                local.add_stress(-1.0, c, tau);
             }
             TwoCenterTerm::Kinetic => {
                 {
@@ -276,15 +321,18 @@ fn compute_two_center_forces<C: Comm>(
                     );
                 }
                 let c = contract_block_gradient(weights, local_idx, len, &dt_buf[..len], n_spin);
-                for d in 0..3 {
-                    local[row_atom.index()][d] += c[d];
-                    local[col_atom.index()][d] -= c[d];
+                if !same_atom {
+                    for d in 0..3 {
+                        local.forces[row_atom.index()][d] += c[d];
+                        local.forces[col_atom.index()][d] -= c[d];
+                    }
                 }
+                local.add_stress(1.0, c, tau);
             }
         }
     }
 
-    Ok(allreduce_forces(comm, local))
+    Ok(local.reduce(comm))
 }
 
 /// Force on every atom from the overlap Pulay term (`energy-force.md`, "Overall form";
@@ -321,7 +369,7 @@ pub fn compute_pulay_forces<C: Comm>(
     gaunt: &RealGauntTable,
     epsilon: &BlockMatrix<f64>,
 ) -> Result<Vec<[f64; 3]>, TwoCenterError> {
-    compute_two_center_forces(
+    two_center_derivatives(
         comm,
         structure,
         graph,
@@ -333,6 +381,50 @@ pub fn compute_pulay_forces<C: Comm>(
         gaunt,
         epsilon,
         TwoCenterTerm::Overlap,
+        false,
+    )
+    .map(|(forces, _)| forces)
+}
+
+/// Forces of [`compute_pulay_forces`] and the strain derivative of the same term (Hartree, not
+/// symmetrized; `energy-force.md`, "Stress": "Contributions of each term"):
+///
+/// ```text
+/// Σ_γη = -g_s Σ_σ Σ_pairs ε^σ_{Iα,Jβ}(L) ∂S_{Iα,Jβ}(L)/∂τ_γ τ_η
+/// ```
+///
+/// Returns `(forces, stress)`; the forces are bitwise those of [`compute_pulay_forces`].
+///
+/// # Errors
+///
+/// Those of [`compute_pulay_forces`].
+#[allow(clippy::too_many_arguments)]
+// INVARIANT: driver takes explicit immutable inputs per data-structures §9 (no global state).
+pub fn compute_pulay_forces_and_stress<C: Comm>(
+    comm: &C,
+    structure: &Structure,
+    graph: Arc<PairGraph>,
+    layout: Arc<OrbitalLayout>,
+    partition: Arc<AtomPartition>,
+    n_spin: usize,
+    species_basis: &[SpeciesBasisWaveTables],
+    k_grid: &QuadratureGrid,
+    gaunt: &RealGauntTable,
+    epsilon: &BlockMatrix<f64>,
+) -> Result<(Vec<[f64; 3]>, [[f64; 3]; 3]), TwoCenterError> {
+    two_center_derivatives(
+        comm,
+        structure,
+        graph,
+        layout,
+        partition,
+        n_spin,
+        species_basis,
+        k_grid,
+        gaunt,
+        epsilon,
+        TwoCenterTerm::Overlap,
+        true,
     )
 }
 
@@ -368,7 +460,7 @@ pub fn compute_kinetic_forces<C: Comm>(
     gaunt: &RealGauntTable,
     rho: &BlockMatrix<f64>,
 ) -> Result<Vec<[f64; 3]>, TwoCenterError> {
-    compute_two_center_forces(
+    two_center_derivatives(
         comm,
         structure,
         graph,
@@ -380,6 +472,50 @@ pub fn compute_kinetic_forces<C: Comm>(
         gaunt,
         rho,
         TwoCenterTerm::Kinetic,
+        false,
+    )
+    .map(|(forces, _)| forces)
+}
+
+/// Forces of [`compute_kinetic_forces`] and the strain derivative of the same term (Hartree, not
+/// symmetrized; `energy-force.md`, "Stress": "Contributions of each term"):
+///
+/// ```text
+/// Σ_γη = g_s Σ_σ Σ_pairs ρ^σ_{Iα,Jβ}(L) ∂T_{Iα,Jβ}(L)/∂τ_γ τ_η
+/// ```
+///
+/// Returns `(forces, stress)`; the forces are bitwise those of [`compute_kinetic_forces`].
+///
+/// # Errors
+///
+/// Those of [`compute_kinetic_forces`].
+#[allow(clippy::too_many_arguments)]
+// INVARIANT: driver takes explicit immutable inputs per data-structures §9 (no global state).
+pub fn compute_kinetic_forces_and_stress<C: Comm>(
+    comm: &C,
+    structure: &Structure,
+    graph: Arc<PairGraph>,
+    layout: Arc<OrbitalLayout>,
+    partition: Arc<AtomPartition>,
+    n_spin: usize,
+    species_basis: &[SpeciesBasisWaveTables],
+    k_grid: &QuadratureGrid,
+    gaunt: &RealGauntTable,
+    rho: &BlockMatrix<f64>,
+) -> Result<(Vec<[f64; 3]>, [[f64; 3]; 3]), TwoCenterError> {
+    two_center_derivatives(
+        comm,
+        structure,
+        graph,
+        layout,
+        partition,
+        n_spin,
+        species_basis,
+        k_grid,
+        gaunt,
+        rho,
+        TwoCenterTerm::Kinetic,
+        true,
     )
 }
 
@@ -519,6 +655,7 @@ fn contract_projector_derivatives(
 /// * [`TwoCenterError::PeerRankFailed`] if the inputs of another rank are invalid; the ranks agree
 ///   on this before the all-reduce.
 #[allow(clippy::too_many_arguments)]
+// INVARIANT: driver takes explicit immutable inputs per data-structures §9 (no global state).
 pub fn compute_vnl_forces<C: Comm>(
     comm: &C,
     structure: &Structure,
@@ -532,6 +669,85 @@ pub fn compute_vnl_forces<C: Comm>(
     gaunt: &RealGauntTable,
     rho: &BlockMatrix<f64>,
 ) -> Result<Vec<[f64; 3]>, TwoCenterError> {
+    vnl_derivatives(
+        comm,
+        structure,
+        graph,
+        layout,
+        partition,
+        n_spin,
+        species_basis,
+        species_nl,
+        k_grid,
+        gaunt,
+        rho,
+        false,
+    )
+    .map(|(forces, _)| forces)
+}
+
+/// Forces of [`compute_vnl_forces`] and the strain derivative of the same term (Hartree, not
+/// symmetrized; `energy-force.md`, "Stress": "Contributions of each term"):
+///
+/// ```text
+/// Σ_γη = g_s Σ_σ Σ_pairs ρ^σ_{Iα,Jβ}(L) Σ_factors ∂V_NL_{Iα,Jβ}(L)/∂τ_γ τ_η
+/// ```
+///
+/// The factors are the two projector overlaps `⟨φ_I|β_K⟩` and `⟨φ_J|β_K⟩`, with the vectors `τ_IK`
+/// and `τ_JK`, and the pair damping function with `τ_IJ`.
+///
+/// Returns `(forces, stress)`; the forces are bitwise those of [`compute_vnl_forces`].
+///
+/// # Errors
+///
+/// Those of [`compute_vnl_forces`].
+#[allow(clippy::too_many_arguments)]
+// INVARIANT: driver takes explicit immutable inputs per data-structures §9 (no global state).
+pub fn compute_vnl_forces_and_stress<C: Comm>(
+    comm: &C,
+    structure: &Structure,
+    graph: Arc<PairGraph>,
+    layout: Arc<OrbitalLayout>,
+    partition: Arc<AtomPartition>,
+    n_spin: usize,
+    species_basis: &[SpeciesBasisWaveTables],
+    species_nl: &[NonlocalSpeciesTable],
+    k_grid: &QuadratureGrid,
+    gaunt: &RealGauntTable,
+    rho: &BlockMatrix<f64>,
+) -> Result<(Vec<[f64; 3]>, [[f64; 3]; 3]), TwoCenterError> {
+    vnl_derivatives(
+        comm,
+        structure,
+        graph,
+        layout,
+        partition,
+        n_spin,
+        species_basis,
+        species_nl,
+        k_grid,
+        gaunt,
+        rho,
+        true,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+// INVARIANT: shared driver takes explicit immutable inputs per data-structures §9.
+fn vnl_derivatives<C: Comm>(
+    comm: &C,
+    structure: &Structure,
+    graph: Arc<PairGraph>,
+    layout: Arc<OrbitalLayout>,
+    partition: Arc<AtomPartition>,
+    n_spin: usize,
+    species_basis: &[SpeciesBasisWaveTables],
+    species_nl: &[NonlocalSpeciesTable],
+    k_grid: &QuadratureGrid,
+    gaunt: &RealGauntTable,
+    rho: &BlockMatrix<f64>,
+    with_stress: bool,
+) -> Result<(Vec<[f64; 3]>, [[f64; 3]; 3]), TwoCenterError> {
     let valid = validate_force_inputs(
         comm,
         structure,
@@ -566,7 +782,7 @@ pub fn compute_vnl_forces<C: Comm>(
     let mut u_buf: Vec<f64> = Vec::new();
     let mut v_buf: Vec<f64> = Vec::new();
     let mut common_buf: Vec<(sphaira_comm::PairId, sphaira_comm::PairId)> = Vec::new();
-    let mut local = vec![[0.0f64; 3]; structure.n_atoms()];
+    let mut local = DerivativeSums::new(structure.n_atoms(), with_stress);
 
     for local_idx in 0..rho.n_local_pairs() {
         let pair = rho.local_pairs()[local_idx];
@@ -678,22 +894,29 @@ pub fn compute_vnl_forces<C: Comm>(
             }
 
             for d in 0..3 {
-                local[row_atom.index()][d] += damp * c_ik[d];
-                local[col_atom.index()][d] += damp * c_jk[d];
-                local[k_atom.index()][d] -= damp * (c_ik[d] + c_jk[d]);
+                local.forces[row_atom.index()][d] += damp * c_ik[d];
+                local.forces[col_atom.index()][d] += damp * c_jk[d];
+                local.forces[k_atom.index()][d] -= damp * (c_ik[d] + c_jk[d]);
             }
+            // Each factor ⟨φ|β_K⟩ is strained along its own vector, not along τ_IJ.
+            local.add_stress(damp, c_ik, tau_ik);
+            local.add_stress(damp, c_jk, tau_jk);
         }
 
-        if row_atom != col_atom && damp_d != 0.0 && tr_rho_h != 0.0 {
-            for d in 0..3 {
-                let df = u_ij[d] * damp_d * tr_rho_h;
-                local[row_atom.index()][d] += df;
-                local[col_atom.index()][d] -= df;
+        if damp_d != 0.0 && tr_rho_h != 0.0 {
+            if row_atom != col_atom {
+                for d in 0..3 {
+                    let df = u_ij[d] * damp_d * tr_rho_h;
+                    local.forces[row_atom.index()][d] += df;
+                    local.forces[col_atom.index()][d] -= df;
+                }
             }
+            // The damping of a periodic-image pair gives no force, but it is strained.
+            local.add_stress(damp_d * tr_rho_h, u_ij, tau_ij);
         }
     }
 
-    Ok(allreduce_forces(comm, local))
+    Ok(local.reduce(comm))
 }
 
 /// Force on every atom from the neutral-atom potential matrix elements
@@ -718,6 +941,7 @@ pub fn compute_vnl_forces<C: Comm>(
 /// * [`TwoCenterError::PeerRankFailed`] if the inputs of another rank are invalid; the ranks agree
 ///   on this before the all-reduce.
 #[allow(clippy::too_many_arguments)]
+// INVARIANT: driver takes explicit immutable inputs per data-structures §9 (no global state).
 pub fn compute_vna_forces<C: Comm>(
     comm: &C,
     structure: &Structure,
@@ -731,6 +955,86 @@ pub fn compute_vna_forces<C: Comm>(
     gaunt: &RealGauntTable,
     rho: &BlockMatrix<f64>,
 ) -> Result<Vec<[f64; 3]>, TwoCenterError> {
+    vna_derivatives(
+        comm,
+        structure,
+        graph,
+        layout,
+        partition,
+        n_spin,
+        species_basis,
+        species_vna,
+        k_grid_gl,
+        gaunt,
+        rho,
+        false,
+    )
+    .map(|(forces, _)| forces)
+}
+
+/// Forces of [`compute_vna_forces`] and the strain derivative of the same term (Hartree, not
+/// symmetrized; `energy-force.md`, "Stress": "Contributions of each term"):
+///
+/// ```text
+/// Σ_γη = g_s Σ_σ Σ_pairs ρ^σ_{Iα,Jβ}(L) Σ_factors ∂V_NA_{Iα,Jβ}(L)/∂τ_γ τ_η
+/// ```
+///
+/// The factors of an off-site block are the two projector overlaps, with the vectors `τ_IK` and
+/// `τ_JK`, and the truncation function with `τ_IJ`; a same-atom block has one term per neighbor `K`
+/// with `τ_IK`.
+///
+/// Returns `(forces, stress)`; the forces are bitwise those of [`compute_vna_forces`].
+///
+/// # Errors
+///
+/// Those of [`compute_vna_forces`].
+#[allow(clippy::too_many_arguments)]
+// INVARIANT: driver takes explicit immutable inputs per data-structures §9 (no global state).
+pub fn compute_vna_forces_and_stress<C: Comm>(
+    comm: &C,
+    structure: &Structure,
+    graph: Arc<PairGraph>,
+    layout: Arc<OrbitalLayout>,
+    partition: Arc<AtomPartition>,
+    n_spin: usize,
+    species_basis: &[SpeciesBasisWaveTables],
+    species_vna: &[VnaSpeciesTable],
+    k_grid_gl: &QuadratureGrid,
+    gaunt: &RealGauntTable,
+    rho: &BlockMatrix<f64>,
+) -> Result<(Vec<[f64; 3]>, [[f64; 3]; 3]), TwoCenterError> {
+    vna_derivatives(
+        comm,
+        structure,
+        graph,
+        layout,
+        partition,
+        n_spin,
+        species_basis,
+        species_vna,
+        k_grid_gl,
+        gaunt,
+        rho,
+        true,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+// INVARIANT: shared driver takes explicit immutable inputs per data-structures §9.
+fn vna_derivatives<C: Comm>(
+    comm: &C,
+    structure: &Structure,
+    graph: Arc<PairGraph>,
+    layout: Arc<OrbitalLayout>,
+    partition: Arc<AtomPartition>,
+    n_spin: usize,
+    species_basis: &[SpeciesBasisWaveTables],
+    species_vna: &[VnaSpeciesTable],
+    k_grid_gl: &QuadratureGrid,
+    gaunt: &RealGauntTable,
+    rho: &BlockMatrix<f64>,
+    with_stress: bool,
+) -> Result<(Vec<[f64; 3]>, [[f64; 3]; 3]), TwoCenterError> {
     let valid = validate_force_inputs(
         comm,
         structure,
@@ -769,7 +1073,7 @@ pub fn compute_vna_forces<C: Comm>(
     let mut u_buf: Vec<f64> = Vec::new();
     let mut v_buf: Vec<f64> = Vec::new();
     let mut common_buf: Vec<(sphaira_comm::PairId, sphaira_comm::PairId)> = Vec::new();
-    let mut local = vec![[0.0f64; 3]; structure.n_atoms()];
+    let mut local = DerivativeSums::new(structure.n_atoms(), with_stress);
 
     for local_idx in 0..rho.n_local_pairs() {
         let pair = rho.local_pairs()[local_idx];
@@ -788,12 +1092,15 @@ pub fn compute_vna_forces<C: Comm>(
             let len = n_i * n_i;
             for pair_ik in graph.row_pairs(row_atom) {
                 let k_atom = graph.pair_col(pair_ik);
-                if k_atom == row_atom {
-                    // τ_{I, I+L} = L is independent of atomic positions.
+                let cell_ik = graph.pair_cell(pair_ik);
+                // τ_{I, I+L} = L is independent of the atomic positions (no force), but it is
+                // strained; the one-center term has τ = 0 and contributes to neither.
+                let same_atom = k_atom == row_atom;
+                if same_atom && (!with_stress || cell_ik == zero_cell) {
                     continue;
                 }
                 let vna_k = &species_vna[structure.species(k_atom).index()];
-                let tau_ik = structure.displacement(row_atom, k_atom, graph.pair_cell(pair_ik));
+                let tau_ik = structure.displacement(row_atom, k_atom, cell_ik);
                 {
                     let val_slice = ensure_f64(&mut same_val_buf, len);
                     let grad_slice = ensure_vec3(&mut same_grad_buf, len);
@@ -811,10 +1118,13 @@ pub fn compute_vna_forces<C: Comm>(
                     );
                 }
                 let c = contract_block_gradient(rho, local_idx, len, &same_grad_buf[..len], n_spin);
-                for d in 0..3 {
-                    local[row_atom.index()][d] += c[d];
-                    local[k_atom.index()][d] -= c[d];
+                if !same_atom {
+                    for d in 0..3 {
+                        local.forces[row_atom.index()][d] += c[d];
+                        local.forces[k_atom.index()][d] -= c[d];
+                    }
                 }
+                local.add_stress(1.0, c, tau_ik);
             }
             continue;
         }
@@ -920,20 +1230,27 @@ pub fn compute_vna_forces<C: Comm>(
             }
 
             for d in 0..3 {
-                local[row_atom.index()][d] += damp * c_ik[d];
-                local[col_atom.index()][d] += damp * c_jk[d];
-                local[k_atom.index()][d] -= damp * (c_ik[d] + c_jk[d]);
+                local.forces[row_atom.index()][d] += damp * c_ik[d];
+                local.forces[col_atom.index()][d] += damp * c_jk[d];
+                local.forces[k_atom.index()][d] -= damp * (c_ik[d] + c_jk[d]);
             }
+            // Each factor ⟨φ|β_K⟩ is strained along its own vector, not along τ_IJ.
+            local.add_stress(damp, c_ik, tau_ik);
+            local.add_stress(damp, c_jk, tau_jk);
         }
 
-        if row_atom != col_atom && damp_d != 0.0 && tr_rho_h != 0.0 {
-            for d in 0..3 {
-                let df = u_ij[d] * damp_d * tr_rho_h;
-                local[row_atom.index()][d] += df;
-                local[col_atom.index()][d] -= df;
+        if damp_d != 0.0 && tr_rho_h != 0.0 {
+            if row_atom != col_atom {
+                for d in 0..3 {
+                    let df = u_ij[d] * damp_d * tr_rho_h;
+                    local.forces[row_atom.index()][d] += df;
+                    local.forces[col_atom.index()][d] -= df;
+                }
             }
+            // The damping of a periodic-image pair gives no force, but it is strained.
+            local.add_stress(damp_d * tr_rho_h, u_ij, tau_ij);
         }
     }
 
-    Ok(allreduce_forces(comm, local))
+    Ok(local.reduce(comm))
 }

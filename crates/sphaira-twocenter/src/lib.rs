@@ -1,12 +1,12 @@
 //! Two-center integrals (`S`, `T`), nonlocal pseudopotential (`V_NL`), neutral-atom potential
 //! (`V_NA`), screened pair energies (`Ucore + UH0`), and structure-only Hamiltonian
-//! `H0 = T + V_NL + V_NA`.
+//! `H0 = T + V_NL + V_NA`, with the forces and the stress of these terms.
 //!
 //! Built against the specification book commit recorded in `SPEC_VERSION`:
 //! * `two-center-overlap-kinetic.md`
 //! * `nonlocal-pseudopotential.md` (§1.3, §3, §4, §7)
 //! * `neutral-atom.md` (§1–§4, §8, with the quadrature and interpolation of §1.5)
-//! * `energy-force.md` ("Screened interatomic terms: Ucore and UH0", "Forces")
+//! * `energy-force.md` ("Screened interatomic terms: Ucore and UH0", "Forces", "Stress")
 //! * `data-structures.md` (§4, §8, §8.1)
 
 pub(crate) mod contract;
@@ -22,7 +22,9 @@ pub mod pair_energy;
 
 pub use error::TwoCenterError;
 pub use forces::{
-    compute_kinetic_forces, compute_pulay_forces, compute_vna_forces, compute_vnl_forces,
+    compute_kinetic_forces, compute_kinetic_forces_and_stress, compute_pulay_forces,
+    compute_pulay_forces_and_stress, compute_vna_forces, compute_vna_forces_and_stress,
+    compute_vnl_forces, compute_vnl_forces_and_stress,
 };
 pub use gaunt::{RealGauntEntry, RealGauntTable, damping_factor, damping_factor_derivative};
 pub use h0::{H0Matrices, TwoCenterTables, compute_h0};
@@ -43,5 +45,6 @@ pub use overlap_kinetic::{
 };
 pub use pair_energy::{
     PAIR_ENERGY_GL_RHO_POINTS, PairEnergy, compute_pair_energy, compute_pair_energy_forces,
-    compute_screening_factors, coulomb_pair_integral_j, coulomb_pair_integral_j_derivative,
+    compute_pair_energy_forces_and_stress, compute_screening_factors, coulomb_pair_integral_j,
+    coulomb_pair_integral_j_derivative,
 };
