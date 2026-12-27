@@ -111,7 +111,7 @@ impl Case {
         comm: &C,
         tables: &[SpeciesGridTables],
         quadrature: AtomicXcQuadrature,
-    ) -> [(Vec<[f64; 3]>, Matrix); 2] {
+    ) -> [ForcesAndStress; 2] {
         [
             compute_atomic_xc_grid_term_forces_and_stress(
                 comm,
@@ -238,10 +238,12 @@ fn stress_matches_finite_differences_under_strain_with_partial_core() {
             .count()
             > 1
     );
-    let [(_, grid), (_, atomic)] = case.forces_and_stress(&SelfComm, &tables, QUADRATURE);
+    let [grid, atomic] = case
+        .forces_and_stress(&SelfComm, &tables, QUADRATURE)
+        .map(|r| r.stress);
 
-    // Neither a grid point nor a quadrature point crosses r_s = 1, where the PZ81 correlation
-    // energy jumps, within ±h (it happens for some components at h = 2e-3 and above).
+    // The PZ81 correlation energy jumps at r_s = 1 by 3.2e-5 Ha per electron: a grid or quadrature
+    // point crossing that density within ±h would add J / 2h to a residual. None does here.
     let h = 1.0e-4;
     let mut residuals = [const { Vec::new() }; 3];
     for (g, e) in COMPONENTS {
@@ -272,7 +274,8 @@ fn stress_matches_finite_differences_under_strain_with_partial_core() {
         "atomic XC correction stress FD max residuals: grid={grid_res:.3e} \
          atom-centred={atomic_res:.3e} sum={sum_res:.3e} Ha"
     );
-    // Well inside the required 1e-6 Ha.
+    // Tighter than the required 1e-6 Ha: with the partial-core table of the grid part, the
+    // atom-centred stress would be wrong by only 9.9e-7 Ha here.
     assert!(grid_res < 1e-7, "grid part: {grid_res:.3e} Ha");
     assert!(atomic_res < 1e-8, "atom-centred part: {atomic_res:.3e} Ha");
     assert!(sum_res < 1e-7, "sum: {sum_res:.3e} Ha");
@@ -305,12 +308,20 @@ fn stress_is_rank_independent_and_forces_are_bitwise_unchanged_with_simcomm() {
             {
                 for (t, part) in PARTS.iter().enumerate() {
                     let context = format!("n_spin={n_spin} P={p} rank={rank} {part}");
-                    let (f, stress) = &with_stress[t];
+                    let ForcesAndStress { forces: f, stress } = &with_stress[t];
                     assert_eq!(bits(f), bits(&forces[t]), "{context}: forces");
-                    assert_eq!(bits(f), bits(&again[t].0), "{context}: forces repeated");
-                    assert_eq!(bits(stress), bits(&again[t].1), "{context}: repeated");
-                    assert_eq!(bits(stress), bits(&first[0].0[t].1), "{context}: rank 0");
-                    let expected = &serial[0].0[t].1;
+                    assert_eq!(
+                        bits(f),
+                        bits(&again[t].forces),
+                        "{context}: forces repeated"
+                    );
+                    assert_eq!(bits(stress), bits(&again[t].stress), "{context}: repeated");
+                    assert_eq!(
+                        bits(stress),
+                        bits(&first[0].0[t].stress),
+                        "{context}: rank 0"
+                    );
+                    let expected = &serial[0].0[t].stress;
                     for (x, y) in stress.as_flattened().iter().zip(expected.as_flattened()) {
                         let diff = (x - y).abs();
                         assert!(diff < 1e-13, "{context}: differs from P=1 by {diff:.3e}");

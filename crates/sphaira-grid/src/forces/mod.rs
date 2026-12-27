@@ -58,6 +58,17 @@ use crate::xc::{
 #[cfg(test)]
 mod tests;
 
+/// Forces and stress of one energy term, evaluated in the same pass (`energy-force.md`, "Stress",
+/// "Relation to the force kernels").
+#[derive(Clone, Debug, PartialEq)]
+pub struct ForcesAndStress {
+    /// `F_K = -∂U/∂R_K` (Hartree/bohr) of each atom in `Structure` order.
+    pub forces: Vec<[f64; 3]>,
+    /// `stress[γ][η] = Σ_γη = ∂U/∂ε_γη` in Hartree: not divided by the cell volume, and not
+    /// symmetrized (the book symmetrizes the total).
+    pub stress: [[f64; 3]; 3],
+}
+
 /// Radial gradient `(df/dr) * (disp / |disp|)` of a radial function evaluated at `disp`.
 #[inline]
 fn radial_gradient(disp: [f64; 3], df_dr: f64) -> [f64; 3] {
@@ -661,7 +672,7 @@ pub fn compute_atomic_xc_grid_term_forces<C: Comm>(
     atomic_density: &RealField,
     pcc_density: &RealField,
 ) -> Result<Vec<[f64; 3]>, GridError> {
-    let (forces, _) = atomic_xc_grid_term_local(
+    let local = atomic_xc_grid_term_local(
         comm,
         structure,
         tables,
@@ -670,7 +681,7 @@ pub fn compute_atomic_xc_grid_term_forces<C: Comm>(
         atomic_density,
         pcc_density,
     )?;
-    Ok(allreduce_forces(comm, forces))
+    Ok(allreduce_forces(comm, local.forces))
 }
 
 /// Forces and stress of the grid term `-E_xc^{grid,0}` of the atomic-density XC correction, in one
@@ -686,9 +697,8 @@ pub fn compute_atomic_xc_grid_term_forces<C: Comm>(
 /// division numbers. `r_p - R_K` is the vector to the periodic image that the sphere point belongs
 /// to. The gradient is that of the VPS-table interpolant (`grid-poisson-xc.md` §4.7 rule 1).
 ///
-/// Returns `(forces, stress)`, replicated on every rank. The forces are bitwise those of
-/// [`compute_atomic_xc_grid_term_forces`]. `stress[γ][η]` is `Σ_γη = ∂U/∂ε_γη` in Hartree: not
-/// divided by the cell volume, and not symmetrized.
+/// The result is replicated on every rank. The forces are bitwise those of
+/// [`compute_atomic_xc_grid_term_forces`].
 ///
 /// # Errors
 ///
@@ -701,8 +711,8 @@ pub fn compute_atomic_xc_grid_term_forces_and_stress<C: Comm>(
     plan: &SpherePlan,
     atomic_density: &RealField,
     pcc_density: &RealField,
-) -> Result<(Vec<[f64; 3]>, [[f64; 3]; 3]), GridError> {
-    let (forces, stress) = atomic_xc_grid_term_local(
+) -> Result<ForcesAndStress, GridError> {
+    let local = atomic_xc_grid_term_local(
         comm,
         structure,
         tables,
@@ -711,15 +721,15 @@ pub fn compute_atomic_xc_grid_term_forces_and_stress<C: Comm>(
         atomic_density,
         pcc_density,
     )?;
-    let forces = allreduce_forces(comm, forces);
-    let mut stress = allreduce_stress(comm, &stress);
+    let forces = allreduce_forces(comm, local.forces);
+    let mut stress = allreduce_stress(comm, &local.stress);
     // Volume term: the energy itself. The ranks agreed above on everything this call validates, so
     // no rank returns before its reduction.
     let grid_energy = compute_atomic_xc_grid_term(comm, atomic_density, pcc_density)?;
     for (axis, row) in stress.iter_mut().enumerate() {
         row[axis] -= grid_energy;
     }
-    Ok((forces, stress))
+    Ok(ForcesAndStress { forces, stress })
 }
 
 /// This rank's share of the forces of [`compute_atomic_xc_grid_term_forces`] and of the
@@ -732,7 +742,7 @@ fn atomic_xc_grid_term_local<C: Comm>(
     plan: &SpherePlan,
     atomic_density: &RealField,
     pcc_density: &RealField,
-) -> Result<(Vec<[f64; 3]>, [[f64; 3]; 3]), GridError> {
+) -> Result<ForcesAndStress, GridError> {
     let valid = (|| {
         validate_force_plan(comm, spheres, plan)?;
         validate_constant_inputs(structure, tables, spheres, plan)?;
@@ -816,7 +826,7 @@ fn atomic_xc_grid_term_local<C: Comm>(
         }
         forces[atom.index()] = force;
     }
-    Ok((forces, stress))
+    Ok(ForcesAndStress { forces, stress })
 }
 
 /// Force on every atom from the atom-centred quadrature term of the atomic-density XC correction
@@ -855,7 +865,7 @@ pub fn compute_atomic_xc_quadrature_term_forces<C: Comm>(
     tables: &[SpeciesGridTables],
     quadrature: AtomicXcQuadrature,
 ) -> Result<Vec<[f64; 3]>, GridError> {
-    let (forces, _) = atomic_xc_quadrature_term_local(
+    let local = atomic_xc_quadrature_term_local(
         comm,
         structure,
         graph,
@@ -863,7 +873,7 @@ pub fn compute_atomic_xc_quadrature_term_forces<C: Comm>(
         tables,
         quadrature,
     )?;
-    Ok(allreduce_forces(comm, forces))
+    Ok(allreduce_forces(comm, local.forces))
 }
 
 /// Forces and stress of the atom-centred quadrature term `E_xc^(0)` of the atomic-density XC
@@ -880,10 +890,9 @@ pub fn compute_atomic_xc_quadrature_term_forces<C: Comm>(
 /// which exert no force but do contribute to the stress. The gradient is that of the PAO-grid
 /// partial-core interpolant (`grid-poisson-xc.md` §4.7 rule 2).
 ///
-/// Returns `(forces, stress)`, replicated on every rank. The forces are bitwise those of
-/// [`compute_atomic_xc_quadrature_term_forces`]. `stress[γ][η]` is `Σ_γη = ∂U/∂ε_γη` in Hartree:
-/// not divided by the cell volume, and not symmetrized. It is symmetric only up to the error of the
-/// angular quadrature, because a finite Lebedev rule is not rotationally invariant.
+/// The result is replicated on every rank. The forces are bitwise those of
+/// [`compute_atomic_xc_quadrature_term_forces`]. The stress is symmetric only up to the error of
+/// the angular quadrature, because a finite Lebedev rule is not rotationally invariant.
 ///
 /// # Errors
 ///
@@ -895,8 +904,8 @@ pub fn compute_atomic_xc_quadrature_term_forces_and_stress<C: Comm>(
     atom_partition: &AtomPartition,
     tables: &[SpeciesGridTables],
     quadrature: AtomicXcQuadrature,
-) -> Result<(Vec<[f64; 3]>, [[f64; 3]; 3]), GridError> {
-    let (forces, stress) = atomic_xc_quadrature_term_local(
+) -> Result<ForcesAndStress, GridError> {
+    let local = atomic_xc_quadrature_term_local(
         comm,
         structure,
         graph,
@@ -904,8 +913,10 @@ pub fn compute_atomic_xc_quadrature_term_forces_and_stress<C: Comm>(
         tables,
         quadrature,
     )?;
-    let forces = allreduce_forces(comm, forces);
-    Ok((forces, allreduce_stress(comm, &stress)))
+    Ok(ForcesAndStress {
+        forces: allreduce_forces(comm, local.forces),
+        stress: allreduce_stress(comm, &local.stress),
+    })
 }
 
 /// This rank's share of the forces and stress of
@@ -918,7 +929,7 @@ fn atomic_xc_quadrature_term_local<C: Comm>(
     atom_partition: &AtomPartition,
     tables: &[SpeciesGridTables],
     quadrature: AtomicXcQuadrature,
-) -> Result<(Vec<[f64; 3]>, [[f64; 3]; 3]), GridError> {
+) -> Result<ForcesAndStress, GridError> {
     let prepared = (|| {
         if quadrature.n_radial == 0 {
             return Err(GridError::InvalidParameter {
@@ -1064,5 +1075,5 @@ fn atomic_xc_quadrature_term_local<C: Comm>(
             add_outer(&mut stress, [-f[0], -f[1], -f[2]], tau);
         }
     }
-    Ok((forces, stress))
+    Ok(ForcesAndStress { forces, stress })
 }
