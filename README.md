@@ -137,7 +137,19 @@ the same comparison without the atomic-density XC correction in both the stress 
 Every component is within `1e-5` Ha at one of these steps, and so is `3ΩP` against `-dA/dV` under uniform scaling
 (best step: diamond `3.0e-6` and `2.9e-6`, O2 `2.4e-9`, H2O `3.0e-6` for both). Small steps are limited by jumps of the energy, not by
 the stress: the Perdew-Zunger correlation energy is discontinuous at `r_s = 1`, and the partial-core density of carbon
-does not vanish (`8.8e-10`) at the radius where it is truncated. The tests are heavy (1 to 4 minutes each with four
+does not vanish (`8.8e-10`) at the radius where it is truncated.
+
+A finite-difference step is safe only when no quadrature point crosses the `r_s = 1` jump of the Perdew-Zunger
+correlation energy inside the interval; no general limit is known
+([book](https://github.com/shinaoka/ab-initio-common-rust-substrate/blob/73312ac/src/methods/lcao-openmx/modules/energy-force.md#finite-differences-and-the-jump-of-the-correlation-energy)).
+Measured in the book: a strain step of `1e-5` is safe in the five periodic stress systems (agreement within `7.2e-7` Ha
+with `f64` orbitals and projector overlaps, `scf.criterion 1e-13`); at `1e-4` the largest deviation is `5.1e-5` Ha
+(Ndia2), and at `5e-4` with `f32` grid orbitals it is still `6.5e-5` Ha. In Ndia2 a `Uxc` step lies between `1e-4` and
+`2e-4` bohr displacement, so a finite-difference force at `2e-4` or `5e-4` bohr differs from the analytic force by
+`7.8e-4` or `3.5e-4` Ha/bohr. Equal finite differences of two programs at the same step only show that their energies
+agree, not that a stress is right.
+
+The tests are heavy (1 to 4 minutes each with four
 threads):
 
 ```
