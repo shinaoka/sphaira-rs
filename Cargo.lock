@@ -1181,6 +1181,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "sphaira-opt"
+version = "0.0.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tenferro-cpu",
+ "tenferro-linalg",
+ "tenferro-tensor",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "sphaira-scf"
 version = "0.0.0"
 dependencies = [
