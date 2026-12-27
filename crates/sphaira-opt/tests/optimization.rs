@@ -317,8 +317,16 @@ fn negative_curvature_switches_rf_and_ef_behavior() {
         panic!("RF compatible did not step");
     };
     let compatible_h = rf_compatible.state().hessian().unwrap();
-    assert_ne!(compatible_h, expected_identity.as_slice());
-    assert!(compatible_h.iter().all(|v| v.is_finite()));
+    assert!(
+        (compatible_h[0] - 1e10).abs() < 1e-6,
+        "RF compatible clamped entry {}",
+        compatible_h[0]
+    );
+    let mut expected_compatible = vec![0.0; 9];
+    expected_compatible[0] = compatible_h[0];
+    expected_compatible[4] = 1.0;
+    expected_compatible[8] = 1.0;
+    assert_eq!(compatible_h, expected_compatible.as_slice());
 
     let config = OptimizerConfig::new(OptimizationMethod::Ef, 1);
     let mut ef =
@@ -393,12 +401,153 @@ fn restart_is_bitwise_identical() {
 
 #[test]
 fn schlegel_model_builds_through_initial_hessian_trait() {
-    let model = schlegel_cluster();
+    let model = SchlegelHessian::new(
+        vec![1, 1],
+        vec![
+            SchlegelPair {
+                atom_i: 0,
+                atom_j: 1,
+                shift: [0.0; 3],
+            },
+            SchlegelPair {
+                atom_i: 1,
+                atom_j: 0,
+                shift: [0.0; 3],
+            },
+        ],
+    )
+    .unwrap();
     let h = model
-        .build(&[0.0, 0.0, 0.0, 1.5, 0.0, 0.0, 0.75, 1.3, 0.0], &[false; 9])
+        .build(&[0.0, 0.0, 0.0, 1.0, 0.0, 0.0], &[false; 6])
         .unwrap();
-    assert_eq!(h.len(), 81);
-    assert!(h.iter().all(|v| v.is_finite()));
+    let d = 1.0 - (-0.2573);
+    let k = 1.734 / (d * d * d);
+    let expected = vec![
+        0.1 + k,
+        0.0,
+        0.0,
+        -k,
+        0.0,
+        0.0, // column 0
+        0.0,
+        0.1,
+        0.0,
+        0.0,
+        0.0,
+        0.0, // column 1
+        0.0,
+        0.0,
+        0.1,
+        0.0,
+        0.0,
+        0.0, // column 2
+        -k,
+        0.0,
+        0.0,
+        0.1 + k,
+        0.0,
+        0.0, // column 3
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.1,
+        0.0, // column 4
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.1, // column 5
+    ];
+    assert_eq!(h, expected);
+}
+
+#[test]
+fn quasi_newton_caps_total_displacement_from_current_x() {
+    let mut config = OptimizerConfig::new(OptimizationMethod::Bfgs, 1);
+    config.mode = CompatibilityMode::Recommended;
+    let mut opt =
+        CartesianOptimizer::new_cartesian(config, vec![false; 3], IdentityHessian).unwrap();
+    let StepOutcome::Next(x1) = opt.step(&[0.0; 3], &[1.0, 0.0, 0.0], 0.0).unwrap() else {
+        panic!("BFGS converged on step 1");
+    };
+    assert!((x1[0] + 0.5).abs() < 1e-14, "step 1 x {}", x1[0]);
+    let StepOutcome::Next(x2) = opt.step(&x1, &[0.99, 0.0, 0.0], 0.0).unwrap() else {
+        panic!("BFGS converged on step 2");
+    };
+    assert!((x2[0] + 1.0).abs() < 1e-12, "capped x {}", x2[0]);
+    assert_eq!(x2[1], 0.0);
+    assert_eq!(x2[2], 0.0);
+    assert!(opt.state().last_max_displacement() <= 0.5 + 1e-14);
+}
+
+#[test]
+fn singular_gdiis_fallback_resumes_quasi_newton_on_step_3() {
+    let g = vec![1.0, 0.0, 0.0];
+    for method in [
+        OptimizationMethod::Diis,
+        OptimizationMethod::Bfgs,
+        OptimizationMethod::Rf,
+        OptimizationMethod::Ef,
+    ] {
+        let mut config = OptimizerConfig::new(method, 1);
+        config.mode = CompatibilityMode::Recommended;
+        let mut opt =
+            CartesianOptimizer::new_cartesian(config, vec![false; 3], IdentityHessian).unwrap();
+        let StepOutcome::Next(x1) = opt.step(&[0.0; 3], &g, 0.0).unwrap() else {
+            panic!("{method:?} converged on step 1");
+        };
+        let StepOutcome::Next(x2) = opt.step(&x1, &g, 0.0).unwrap() else {
+            panic!("{method:?} did not fall back on step 2");
+        };
+        assert!(
+            (x2[0] - (x1[0] - 0.5)).abs() < 1e-14,
+            "{method:?} fallback is not steepest descent"
+        );
+        assert_eq!(opt.state().stage_step(), 0, "{method:?} stage not reset");
+        let StepOutcome::Next(x3) = opt.step(&x2, &g, 0.0).unwrap() else {
+            panic!("{method:?} converged on step 3");
+        };
+        assert_eq!(
+            opt.state().stage_step(),
+            1,
+            "{method:?} did not resume quasi-Newton at k = 1 on step 3"
+        );
+        match method {
+            OptimizationMethod::Bfgs => {
+                assert!(
+                    opt.state().inverse_hessian().is_some(),
+                    "BFGS inverse Hessian missing on step 3"
+                );
+            }
+            OptimizationMethod::Rf | OptimizationMethod::Ef => {
+                assert!(
+                    opt.state().hessian().is_some(),
+                    "{method:?} Hessian missing on step 3"
+                );
+            }
+            _ => {}
+        }
+        assert!(x3.iter().all(|v| v.is_finite()));
+    }
+}
+
+#[test]
+fn rf_recommended_skips_update_on_zero_curvature() {
+    let mut config = OptimizerConfig::new(OptimizationMethod::Rf, 1);
+    config.mode = CompatibilityMode::Recommended;
+    let mut opt =
+        CartesianOptimizer::new_cartesian(config, vec![false; 3], IdentityHessian).unwrap();
+    let StepOutcome::Next(x1) = opt.step(&[0.0; 3], &[1.0, 0.0, 0.0], 0.0).unwrap() else {
+        panic!("RF converged on step 1");
+    };
+    // g1 - g0 is orthogonal to x1 - x0, so dx·dg == 0.
+    let StepOutcome::Next(_) = opt.step(&x1, &[1.0, 1.0, 0.0], 0.0).unwrap() else {
+        panic!("RF did not step on step 2");
+    };
+    let identity = vec![1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
+    assert_eq!(opt.state().hessian().unwrap(), identity.as_slice());
 }
 
 #[test]
@@ -482,6 +631,36 @@ fn steepest_descent_switches_to_quasi_newton_at_start_diis() {
             1 | 2 => assert_eq!(opt.state().stage_step(), step),
             3 | 4 => assert_eq!(opt.state().stage_step(), step - 2),
             _ => unreachable!(),
+        }
+    }
+}
+
+#[test]
+fn steepest_descent_stays_until_start_diis_when_every_diis_is_smaller() {
+    let mut config = OptimizerConfig::new(OptimizationMethod::Bfgs, 1);
+    config.start_diis = 5;
+    config.every_diis = 2;
+    let mut opt =
+        CartesianOptimizer::new_cartesian(config, vec![false; 3], IdentityHessian).unwrap();
+    let mut x = vec![0.0; 3];
+    for step in 1..=5 {
+        let g = vec![0.01 * (step as f64 + 1.0), 0.0, 0.0];
+        let StepOutcome::Next(next) = opt.step(&x, &g, 1.0).unwrap() else {
+            panic!("converged at step {step}");
+        };
+        x = next;
+        if step < 5 {
+            assert_eq!(
+                opt.state().stage_step(),
+                step,
+                "left steepest descent before start_diis at step {step}"
+            );
+        } else {
+            assert_eq!(
+                opt.state().stage_step(),
+                1,
+                "did not enter quasi-Newton at start_diis"
+            );
         }
     }
 }

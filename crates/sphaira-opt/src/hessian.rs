@@ -108,6 +108,7 @@ impl SchlegelHessian {
     ///
     /// * [`OptError::InvalidAtomicNumber`] if an atomic number is outside `1..=103`.
     /// * [`OptError::PairAtomOutOfRange`] if a pair references a non-existent atom.
+    /// * [`OptError::NonFiniteInput`] if a pair shift contains a non-finite value.
     ///
     /// # Examples
     ///
@@ -133,7 +134,7 @@ impl SchlegelHessian {
                 });
             }
         }
-        for pair in &pairs {
+        for (pair_index, pair) in pairs.iter().enumerate() {
             for atom in [pair.atom_i, pair.atom_j] {
                 if atom >= atomic_numbers.len() {
                     return Err(OptError::PairAtomOutOfRange {
@@ -141,6 +142,12 @@ impl SchlegelHessian {
                         n_atoms: atomic_numbers.len(),
                     });
                 }
+            }
+            if let Some(component) = pair.shift.iter().position(|v| !v.is_finite()) {
+                return Err(OptError::NonFiniteInput {
+                    name: "pair shift",
+                    index: 3 * pair_index + component,
+                });
             }
         }
         Ok(Self {

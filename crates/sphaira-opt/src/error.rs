@@ -70,6 +70,12 @@ pub enum OptError {
         /// Description of the failure.
         detail: String,
     },
+    /// A BFGS update denominator is zero.
+    #[error("BFGS update denominator {name} is zero; supply a step with nonzero curvature")]
+    ZeroUpdateDenominator {
+        /// Name of the zero denominator.
+        name: &'static str,
+    },
     /// The optimizer state is missing a quantity required by its current stage.
     #[error(
         "invalid optimizer state: {detail}; restart from a serialized state or rebuild the optimizer"

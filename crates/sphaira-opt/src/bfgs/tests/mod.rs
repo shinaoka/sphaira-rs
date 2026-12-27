@@ -78,5 +78,28 @@ fn direct_hessian_update_accepts_negative_curvature() {
     let dx = vec![0.5, 0.0];
     let dg = vec![-1.0, 0.0];
     let updated = bfgs_update_hessian(&h, &dx, &dg, 2).unwrap();
-    assert!(updated.iter().all(|v| v.is_finite()));
+    assert_eq!(updated, vec![-2.0, 0.0, 0.0, 3.0]);
+}
+
+#[test]
+fn updates_reject_zero_denominators() {
+    let h = vec![1.0, 0.0, 0.0, 1.0];
+    let dx = vec![0.5, 0.0];
+    let dg = vec![0.0, 1.0];
+    let err = bfgs_update_inverse_hessian(&h, &dx, &dg, 2).unwrap_err();
+    assert!(matches!(
+        err,
+        OptError::ZeroUpdateDenominator { name: "dx·dg" }
+    ));
+    let err = bfgs_update_hessian(&h, &dx, &dg, 2).unwrap_err();
+    assert!(matches!(
+        err,
+        OptError::ZeroUpdateDenominator { name: "dx·dg" }
+    ));
+    let indefinite = vec![1.0, 0.0, 0.0, -1.0];
+    let err = bfgs_update_hessian(&indefinite, &[1.0, 1.0], &[1.0, 0.0], 2).unwrap_err();
+    assert!(matches!(
+        err,
+        OptError::ZeroUpdateDenominator { name: "dx·H·dx" }
+    ));
 }

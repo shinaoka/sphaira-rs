@@ -45,12 +45,13 @@ fn validate_update_inputs(
 /// Updates an inverse Hessian by the BFGS formula (`geometry-md.md` §4.5).
 ///
 /// `h_inv` is column-major `dim × dim`. The update is applied unconditionally, including
-/// `dx·dg <= 0`, as required by §4.5.
+/// negative `dx·dg`, as required by §4.5.
 ///
 /// # Errors
 ///
 /// * [`OptError::DimensionMismatch`] if an argument length disagrees with `dim`.
 /// * [`OptError::NonFiniteInput`] if an input contains a non-finite value.
+/// * [`OptError::ZeroUpdateDenominator`] if `dx·dg == 0`.
 ///
 /// # Examples
 ///
@@ -73,6 +74,9 @@ pub fn bfgs_update_inverse_hessian(
 ) -> Result<Vec<f64>, OptError> {
     validate_update_inputs(h_inv, dx, dg, dim)?;
     let dx_dg = dot(dx, dg);
+    if dx_dg == 0.0 {
+        return Err(OptError::ZeroUpdateDenominator { name: "dx·dg" });
+    }
     let h_dg = mat_vec(h_inv, dg, dim);
     let dg_h_dg = dot(dg, &h_dg);
     let coeff = (dx_dg + dg_h_dg) / (dx_dg * dx_dg);
@@ -96,6 +100,7 @@ pub fn bfgs_update_inverse_hessian(
 ///
 /// * [`OptError::DimensionMismatch`] if an argument length disagrees with `dim`.
 /// * [`OptError::NonFiniteInput`] if an input contains a non-finite value.
+/// * [`OptError::ZeroUpdateDenominator`] if `dx·dg == 0` or `dx·H·dx == 0`.
 ///
 /// # Examples
 ///
@@ -117,8 +122,14 @@ pub fn bfgs_update_hessian(
 ) -> Result<Vec<f64>, OptError> {
     validate_update_inputs(h, dx, dg, dim)?;
     let dx_dg = dot(dx, dg);
+    if dx_dg == 0.0 {
+        return Err(OptError::ZeroUpdateDenominator { name: "dx·dg" });
+    }
     let h_dx = mat_vec(h, dx, dim);
     let dx_h_dx = dot(dx, &h_dx);
+    if dx_h_dx == 0.0 {
+        return Err(OptError::ZeroUpdateDenominator { name: "dx·H·dx" });
+    }
     let mut out = h.to_vec();
     // contraction-kernel-ok: rank-2 BFGS update of the small optimizer matrix (3N × 3N).
     for i in 0..dim {

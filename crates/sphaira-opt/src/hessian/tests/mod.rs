@@ -101,6 +101,26 @@ fn schlegel_lower_bounds_r_minus_b() {
 }
 
 #[test]
+fn schlegel_rejects_non_finite_shift() {
+    let err = SchlegelHessian::new(
+        vec![1, 1],
+        vec![SchlegelPair {
+            atom_i: 0,
+            atom_j: 1,
+            shift: [0.0, f64::NAN, 0.0],
+        }],
+    )
+    .unwrap_err();
+    assert!(matches!(
+        err,
+        OptError::NonFiniteInput {
+            name: "pair shift",
+            index: 1
+        }
+    ));
+}
+
+#[test]
 fn schlegel_self_periodic_image_cancels_in_diagonal_block() {
     let model = SchlegelHessian::new(
         vec![1],

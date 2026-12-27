@@ -111,7 +111,7 @@ pub(crate) enum Stage {
 }
 
 /// Mutable optimizer state, serialized as a whole for restarts (`geometry-md.md` §4.11).
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct OptimizerState {
     step: usize,
     stage: Stage,
@@ -125,6 +125,28 @@ pub struct OptimizerState {
     hessian: Option<Vec<f64>>,
     last_max_force: f64,
     last_max_displacement: f64,
+}
+
+impl std::fmt::Debug for OptimizerState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OptimizerState")
+            .field("step", &self.step)
+            .field("stage", &self.stage)
+            .field("stage_step", &self.stage_step)
+            .field("sd_prefactor", &self.sd_prefactor)
+            .field("energy_history_len", &self.energy_history.len())
+            .field("prev_step_energy", &self.prev_step_energy)
+            .field("ef_prefactor", &self.ef_prefactor)
+            .field("history_len", &self.history.len())
+            .field(
+                "inverse_hessian_len",
+                &self.inverse_hessian.as_ref().map(Vec::len),
+            )
+            .field("hessian_len", &self.hessian.as_ref().map(Vec::len))
+            .field("last_max_force", &self.last_max_force)
+            .field("last_max_displacement", &self.last_max_displacement)
+            .finish()
+    }
 }
 
 impl OptimizerState {
@@ -497,10 +519,10 @@ impl<C: ConvergenceRule, D: DisplacementRule, H: InitialHessian> Optimizer<C, D,
                 return Ok(StepOutcome::Converged);
             }
             self.state.history.clear();
-            self.enter_sd();
-            self.push_history(current);
             let next = self.steepest_descent_step(x, &g, energy, n, 1, max_force);
             self.commit_step(n, 1, energy, max_force, &next, x);
+            self.state.history.clear();
+            self.enter_qn();
             return Ok(StepOutcome::Next(next));
         };
 
@@ -511,6 +533,9 @@ impl<C: ConvergenceRule, D: DisplacementRule, H: InitialHessian> Optimizer<C, D,
 
     fn advance_stage(&mut self, n: usize) {
         if self.config.method == OptimizationMethod::Opt {
+            return;
+        }
+        if n < self.config.start_diis {
             return;
         }
         if n == self.config.start_diis && self.state.stage == Stage::SteepestDescent {
@@ -598,7 +623,7 @@ impl<C: ConvergenceRule, D: DisplacementRule, H: InitialHessian> Optimizer<C, D,
         k: usize,
     ) -> Result<Vec<f64>, OptError> {
         let dim = x.len();
-        let mut update =
+        let update =
             match self.config.method {
                 OptimizationMethod::Opt => {
                     return Err(OptError::InternalState {
@@ -651,16 +676,25 @@ impl<C: ConvergenceRule, D: DisplacementRule, H: InitialHessian> Optimizer<C, D,
                             self.initial_hessian.build(x, &self.fixed)?
                         } else {
                             let (dx_step, dg_step) = self.raw_difference(x, g);
-                            let dx_dg = dot(&dx_step, &dg_step);
                             let previous = self.state.hessian.as_ref().ok_or_else(|| {
                                 OptError::InternalState {
                                     detail: "RF Hessian is missing at step k > 1".into(),
                                 }
                             })?;
-                            if self.config.mode == CompatibilityMode::Recommended && dx_dg < 0.0 {
-                                previous.clone()
-                            } else {
-                                bfgs_update_hessian_rf_compatible(previous, &dx_step, &dg_step, dim)
+                            match self.config.mode {
+                                CompatibilityMode::Recommended => {
+                                    let dx_dg = dot(&dx_step, &dg_step);
+                                    let h_dx = mat_vec(previous, &dx_step, dim);
+                                    let dx_h_dx = dot(&dx_step, &h_dx);
+                                    if dx_dg <= 0.0 || dx_h_dx <= 0.0 {
+                                        previous.clone()
+                                    } else {
+                                        bfgs_update_hessian(previous, &dx_step, &dg_step, dim)?
+                                    }
+                                }
+                                CompatibilityMode::Compatible => bfgs_update_hessian_rf_compatible(
+                                    previous, &dx_step, &dg_step, dim,
+                                ),
                             }
                         };
                     let step = rf_step(&h, &result.g_tilde, dim)?;
@@ -723,8 +757,22 @@ impl<C: ConvergenceRule, D: DisplacementRule, H: InitialHessian> Optimizer<C, D,
                     step
                 }
             };
-        self.cap_update(&result.x_tilde, &mut update);
-        Ok(self.assemble_next(&result.x_tilde, &update, x))
+        // Cap the total displacement from the current x, not only the update around x_tilde:
+        // GDIIS can place x_tilde far from x even when the gradient-derived update is small.
+        let mut total_dx = vec![0.0; dim];
+        for i in 0..dim {
+            if !self.fixed[i] {
+                total_dx[i] = (result.x_tilde[i] + update[i]) - x[i];
+            }
+        }
+        let max_disp = self.displacement.max_displacement(x, &total_dx);
+        if max_disp > MAX_DISPLACEMENT {
+            let scale = MAX_DISPLACEMENT / max_disp;
+            for value in &mut total_dx {
+                *value *= scale;
+            }
+        }
+        Ok(self.assemble_next(x, &total_dx, x))
     }
 
     fn raw_difference(&self, x: &[f64], g: &[f64]) -> (Vec<f64>, Vec<f64>) {
@@ -741,26 +789,6 @@ impl<C: ConvergenceRule, D: DisplacementRule, H: InitialHessian> Optimizer<C, D,
             .map(|(a, b)| a - b)
             .collect();
         (dx, dg)
-    }
-
-    fn cap_update(&self, base: &[f64], update: &mut [f64]) {
-        for (i, value) in update.iter_mut().enumerate() {
-            if self.fixed[i] {
-                *value = 0.0;
-            }
-        }
-        let max_disp = self.displacement.max_displacement(base, update);
-        if max_disp > MAX_DISPLACEMENT {
-            let scale = MAX_DISPLACEMENT / max_disp;
-            for value in update.iter_mut() {
-                *value *= scale;
-            }
-        }
-        for (i, value) in update.iter_mut().enumerate() {
-            if self.fixed[i] {
-                *value = 0.0;
-            }
-        }
     }
 
     fn assemble_next(&self, base: &[f64], delta: &[f64], original_x: &[f64]) -> Vec<f64> {
