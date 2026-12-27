@@ -514,6 +514,22 @@ fn grad_fit_27_strain_weights_match_strained_fit() {
                         );
                     }
                 }
+                if gamma != eta {
+                    // A transposed index must not match the one-sided strain on a skewed cell.
+                    let transposed = &fit.strain_weights()[eta][gamma];
+                    let mut transposed_error = 0.0f64;
+                    for a in 0..3 {
+                        for m in 0..27 {
+                            let fd = (plus[a][m] - minus[a][m]) / (2.0 * eps);
+                            transposed_error = transposed_error.max((transposed[a][m] - fd).abs());
+                        }
+                    }
+                    assert!(
+                        transposed_error > 1e-3 * scale,
+                        "h={h:?} transposed [{eta}][{gamma}] vs [{gamma}][{eta}]: \
+                         {transposed_error:.3e}"
+                    );
+                }
             }
         }
         // A shear is not a rotation of the weights, even on the orthogonal grid: a covariant
@@ -522,53 +538,5 @@ fn grad_fit_27_strain_weights_match_strained_fit() {
             (0..27).map(|m| (fit.strain_weights()[0][1][1][m] + fit.weights()[0][m]).abs()),
         );
         assert!(non_covariance > 0.1 * scale, "{non_covariance:.3e}");
-    }
-}
-
-#[test]
-fn grad_fit_27_shear_strain_weights_are_not_transposed_on_skewed_cell() {
-    // Non-orthogonal cell: the off-diagonal indices (0, 1) and (1, 0) are not interchangeable,
-    // so a transposed strain_weights index fails this finite difference.
-    let h = [[0.20, 0.0, 0.0], [0.07, 0.19, 0.0], [0.03, 0.05, 0.21]];
-    let fit = GradFit27::from_step_vectors(h).unwrap();
-    let scale = max_finite_residual(fit.weights().as_flattened().iter().map(|w| w.abs()));
-    let eps = 1e-5;
-    for gamma in 0..3 {
-        for eta in 0..3 {
-            if gamma == eta {
-                continue;
-            }
-            let strained = |e: f64| {
-                let mut steps = h;
-                for v in &mut steps {
-                    v[gamma] += e * v[eta];
-                }
-                *GradFit27::from_step_vectors(steps).unwrap().weights()
-            };
-            let plus = strained(eps);
-            let minus = strained(-eps);
-            let fd_error = |weights: &[[f64; 27]; 3]| -> f64 {
-                let mut max = 0.0f64;
-                for a in 0..3 {
-                    for m in 0..27 {
-                        let fd = (plus[a][m] - minus[a][m]) / (2.0 * eps);
-                        max = max.max((weights[a][m] - fd).abs());
-                    }
-                }
-                max
-            };
-            let stored = &fit.strain_weights()[gamma][eta];
-            let transposed = &fit.strain_weights()[eta][gamma];
-            let error = fd_error(stored);
-            assert!(
-                error < 1e-8 * scale,
-                "[{gamma}][{eta}] does not match the strained fit: {error:.3e}"
-            );
-            let transposed_error = fd_error(transposed);
-            assert!(
-                transposed_error > 1e-3 * scale,
-                "[{gamma}][{eta}] vs transposed [{eta}][{gamma}]: {transposed_error:.3e}"
-            );
-        }
     }
 }

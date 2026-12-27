@@ -81,8 +81,9 @@ pub struct GridForces {
     /// `f_K(r_p)` is the summand of `F_K` and `r_p - R_K` is the vector to the periodic image of
     /// `K` whose sphere contains the point (`energy-force.md`, "Relation to the force kernels").
     /// It is the strain derivative of the term when atoms and grid points move with the cell, for
-    /// the movement of these functions only: the volume, Hartree-kernel and GGA terms are in
-    /// [`crate::stress`]. Not symmetrized.
+    /// the movement of these functions only: the Hartree-kernel and GGA terms are in
+    /// [`crate::stress`]. The atomic-density XC grid term includes its own volume term; the
+    /// atom-centred quadrature term has none. Not symmetrized.
     pub stress: [[f64; 3]; 3],
 }
 
@@ -702,7 +703,8 @@ fn atom_centered_n_hat_with_derivative(table: &SpeciesGridTables, r: f64) -> (f6
 /// radial interpolant used for the grid term (`grid-poisson-xc.md` §4.7 rule 1).
 ///
 /// Returns one `[f64; 3]` force per atom in `Structure` order, replicated on every rank via an
-/// ordered reduction.
+/// ordered reduction. The reduction uses the same per-atom force+stress buffer as
+/// [`compute_atomic_xc_grid_term_forces_and_stress`].
 ///
 /// # Errors
 ///
@@ -890,7 +892,8 @@ fn atomic_xc_grid_term_local<C: Comm>(
 /// [`crate::compute_atomic_xc_quadrature_term`].
 ///
 /// Returns one `[f64; 3]` force per atom in `Structure` order, replicated on every rank via an
-/// ordered reduction.
+/// ordered reduction. The reduction uses the same per-atom force+stress buffer as
+/// [`compute_atomic_xc_quadrature_term_forces_and_stress`].
 ///
 /// # Errors
 ///

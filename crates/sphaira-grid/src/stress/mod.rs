@@ -73,7 +73,9 @@ pub enum GgaStressForm {
 ///
 /// # Errors
 ///
-/// * [`GridError::InvalidParameter`] if `functional.is_gga()` and `gga_ctx` is `None`.
+/// * [`GridError::InvalidParameter`] if `functional` does not support the spin count of
+///   `density` (`LdaCaPz` with `n_spin == 2`), or if `functional.is_gga()` and `gga_ctx` is
+///   `None`.
 /// * [`GridError::GridMismatch`] if `density`, `pcc_density`, the halo plan or the step vectors of
 ///   the fit disagree, or if the ranks passed different spin counts.
 /// * [`GridError::CommMismatch`] if `comm` disagrees with the fields.
