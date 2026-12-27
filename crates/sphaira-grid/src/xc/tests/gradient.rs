@@ -514,23 +514,30 @@ fn grad_fit_27_strain_weights_match_strained_fit() {
                         );
                     }
                 }
-                if gamma != eta {
-                    // A transposed index must not match the one-sided strain on a skewed cell.
-                    let transposed = &fit.strain_weights()[eta][gamma];
-                    let mut transposed_error = 0.0f64;
-                    for a in 0..3 {
-                        for m in 0..27 {
-                            let fd = (plus[a][m] - minus[a][m]) / (2.0 * eps);
-                            transposed_error = transposed_error.max((transposed[a][m] - fd).abs());
-                        }
-                    }
-                    assert!(
-                        transposed_error > 1e-3 * scale,
-                        "h={h:?} transposed [{eta}][{gamma}] vs [{gamma}][{eta}]: \
-                         {transposed_error:.3e}"
-                    );
+            }
+        }
+        // Fixed stencil values of f = x_0: under the shear x_0 -> x_0 + eps x_1 the gradient
+        // derivative is [0, -1, 0]. A transposed component or strain index would give another
+        // vector; this must hold on the skewed cells too.
+        let mut f = [0.0f64; 27];
+        let mut m = 0;
+        for j in -1..=1 {
+            for k in -1..=1 {
+                for l in -1..=1 {
+                    f[m] = j as f64 * h[0][0] + k as f64 * h[1][0] + l as f64 * h[2][0];
+                    m += 1;
                 }
             }
+        }
+        let want = [0.0, -1.0, 0.0];
+        for (a, &w) in want.iter().enumerate() {
+            let got: f64 = (0..27)
+                .map(|m| fit.strain_weights()[0][1][a][m] * f[m])
+                .sum();
+            assert!(
+                (got - w).abs() < 1e-12,
+                "h={h:?} D^{{01}}_f a={a}: {got:.3e}, want {w:.3e}"
+            );
         }
         // A shear is not a rotation of the weights, even on the orthogonal grid: a covariant
         // gradient would give w^{01}_1 = -w_0, which the 27-point fit does not satisfy.
