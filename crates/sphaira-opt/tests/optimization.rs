@@ -400,3 +400,133 @@ fn schlegel_model_builds_through_initial_hessian_trait() {
     assert_eq!(h.len(), 81);
     assert!(h.iter().all(|v| v.is_finite()));
 }
+
+#[test]
+fn maximum_displacement_is_capped_at_half_bohr() {
+    let g = vec![10.0, 5.0, 0.0];
+
+    let config = OptimizerConfig::new(OptimizationMethod::Opt, 1);
+    let mut opt =
+        CartesianOptimizer::new_cartesian(config, vec![false; 3], IdentityHessian).unwrap();
+    let StepOutcome::Next(next) = opt.step(&[0.0; 3], &g, 0.0).unwrap() else {
+        panic!("Opt converged");
+    };
+    // Opt scales by the per-atom gradient norm sqrt(10^2 + 5^2) = 5 sqrt(5).
+    let norm = (10.0_f64.powi(2) + 5.0_f64.powi(2)).sqrt();
+    assert!(
+        (next[0] + 0.5 * 10.0 / norm).abs() < 1e-14,
+        "SD capped x {}",
+        next[0]
+    );
+    assert!(
+        (next[1] + 0.5 * 5.0 / norm).abs() < 1e-14,
+        "SD capped y {}",
+        next[1]
+    );
+
+    let config = OptimizerConfig::new(OptimizationMethod::Bfgs, 1);
+    let mut opt =
+        CartesianOptimizer::new_cartesian(config, vec![false; 3], IdentityHessian).unwrap();
+    let StepOutcome::Next(next) = opt.step(&[0.0; 3], &g, 0.0).unwrap() else {
+        panic!("BFGS converged");
+    };
+    assert!((next[0] + 0.5).abs() < 1e-14, "QN capped x {}", next[0]);
+    assert!((next[1] + 0.25).abs() < 1e-14, "QN capped y {}", next[1]);
+}
+
+#[test]
+fn steepest_descent_prefactor_rules() {
+    let config = OptimizerConfig::new(OptimizationMethod::Opt, 1);
+    let mut opt =
+        CartesianOptimizer::new_cartesian(config, vec![false; 3], IdentityHessian).unwrap();
+    let g = vec![0.01, 0.0, 0.0];
+    let initial = 1.0 / (1.5 * 0.529177249);
+    let mut x = vec![0.0; 3];
+    let energies = [1.0, 1.0, 1.1, 1.0, 0.9];
+    for (i, &energy) in energies.iter().enumerate() {
+        let StepOutcome::Next(next) = opt.step(&x, &g, energy).unwrap() else {
+            panic!("Opt converged at step {}", i + 1);
+        };
+        x = next;
+        match i {
+            0 => assert!((opt.state().steepest_descent_prefactor() - initial).abs() < 1e-14),
+            2 => {
+                // n = 3 > n = 2: halve s.
+                assert!((opt.state().steepest_descent_prefactor() - initial / 2.0).abs() < 1e-14);
+            }
+            4 => {
+                // n = 5 mod 4 = 1 and two consecutive decreases: multiply by 2.5.
+                assert!(
+                    (opt.state().steepest_descent_prefactor() - initial / 2.0 * 2.5).abs() < 1e-14
+                );
+            }
+            _ => {}
+        }
+    }
+}
+
+#[test]
+fn steepest_descent_switches_to_quasi_newton_at_start_diis() {
+    let mut config = OptimizerConfig::new(OptimizationMethod::Bfgs, 1);
+    config.start_diis = 3;
+    let mut opt =
+        CartesianOptimizer::new_cartesian(config, vec![false; 3], IdentityHessian).unwrap();
+    let mut x = vec![0.0; 3];
+    for step in 1..=4 {
+        let g = vec![0.01 * (step as f64 + 1.0), 0.0, 0.0];
+        let StepOutcome::Next(next) = opt.step(&x, &g, 1.0).unwrap() else {
+            panic!("converged at step {step}");
+        };
+        x = next;
+        match step {
+            1 | 2 => assert_eq!(opt.state().stage_step(), step),
+            3 | 4 => assert_eq!(opt.state().stage_step(), step - 2),
+            _ => unreachable!(),
+        }
+    }
+}
+
+#[test]
+fn every_diis_switches_between_stages() {
+    let mut config = OptimizerConfig::new(OptimizationMethod::Bfgs, 1);
+    config.every_diis = 2;
+    let mut opt =
+        CartesianOptimizer::new_cartesian(config, vec![false; 3], IdentityHessian).unwrap();
+    let mut x = vec![0.0; 3];
+    for step in 1..=3 {
+        let g = vec![0.01 * (step as f64 + 1.0), 0.0, 0.0];
+        let StepOutcome::Next(next) = opt.step(&x, &g, 1.0).unwrap() else {
+            panic!("converged at step {step}");
+        };
+        x = next;
+        match step {
+            1 | 2 => assert_eq!(opt.state().stage_step(), step),
+            3 => assert_eq!(opt.state().stage_step(), 1),
+            _ => unreachable!(),
+        }
+    }
+    assert!((opt.state().steepest_descent_prefactor() - 1.0 / (1.5 * 0.529177249)).abs() < 1e-14);
+}
+
+#[test]
+fn ef_prefactor_decays_when_energy_rises() {
+    let config = OptimizerConfig::new(OptimizationMethod::Ef, 1);
+    let mut opt =
+        CartesianOptimizer::new_cartesian(config, vec![false; 3], IdentityHessian).unwrap();
+    let mut x = vec![0.0; 3];
+    let energies = [1.0, 1.1, 0.9, 1.2];
+    for (i, &energy) in energies.iter().enumerate() {
+        let g = vec![0.01 * (i as f64 + 1.0), 0.0, 0.0];
+        let StepOutcome::Next(next) = opt.step(&x, &g, energy).unwrap() else {
+            panic!("EF converged at step {}", i + 1);
+        };
+        x = next;
+        match i {
+            0 => assert!((opt.state().ef_prefactor() - 2.0).abs() < 1e-14),
+            1 => assert!((opt.state().ef_prefactor() - 1.9).abs() < 1e-14),
+            2 => assert!((opt.state().ef_prefactor() - 1.9).abs() < 1e-14),
+            3 => assert!((opt.state().ef_prefactor() - 1.805).abs() < 1e-14),
+            _ => unreachable!(),
+        }
+    }
+}
