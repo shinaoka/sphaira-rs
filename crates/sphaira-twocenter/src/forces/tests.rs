@@ -18,6 +18,8 @@ use crate::overlap_kinetic::{
     overlap_block_with_gradient_on_kgrid,
 };
 
+mod stress;
+
 fn fixture() -> &'static (Vec<SpeciesData>, TwoCenterTables) {
     static FIXTURE: OnceLock<(Vec<SpeciesData>, TwoCenterTables)> = OnceLock::new();
     FIXTURE.get_or_init(|| {
