@@ -21,8 +21,8 @@ target accuracy is the `Uele` term of the collinear-spin HMn fixture (sphaira-rs
   `Ucore`, `UH0`, with the forces and the strain derivative (stress) of these terms.
 - `sphaira-grid`: grid specification, partition, fields, atom spheres, communication plans and constant fields.
 - `sphaira-scf`: Bloch sums, eigenproblem (real `Cluster` and complex `Band`), occupations, density matrix,
-  `Simple`, `RMM-DIIS`, `Kerker` and `RMM-DIISK` mixing, total energy, the `Scf` driver and the total forces.
-- `sphaira-cli`: reads an input file and runs one single-point `Cluster` or `Band` SCF and reports spin moments for spin-polarized runs and the forces.
+  `Simple`, `RMM-DIIS`, `Kerker` and `RMM-DIISK` mixing, total energy, the `Scf` driver, the total forces and the stress.
+- `sphaira-cli`: reads an input file and runs one single-point `Cluster` or `Band` SCF and reports spin moments for spin-polarized runs, the forces and the stress.
 
 ```
 cargo run --release -p sphaira-cli -- input.dat --data data/DFT_DATA19
@@ -106,7 +106,50 @@ cargo test --release -p sphaira-scf --test forces -- --ignored --nocapture --tes
 The comparison with the reference forces (`fixture_*_forces` in `sphaira-cli`, gate `1e-7` Ha/bohr) needs the private
 fixtures; see [Known deviations](#known-deviations).
 
+### Stress
+
+With `scf.stress.tensor on` (default `off`) the CLI prints the symmetrized stress `Σ/Ω` in Hartree/bohr³ and the
+pressure in GPa; `--stress terms` adds every term as `Σ` in Hartree, not symmetrized. Supported: the same as for the
+forces (`Cluster` and `Band`, non-spin-polarized and collinear spin, LDA and GGA-PBE, `scf.ProExpn.VNA` on and off).
+
+- `Σ_γη = dA/dε_γη` with the free energy `A = Utot - T*S`, where the lattice, the atoms and the grid origin are strained
+  together and the grid divisions and the k mesh are fixed. Diagonal components are positive when the cell wants to
+  shrink; the pressure is `P = -tr Σ / (3Ω)`.
+- In the library, `Scf::forces_and_stress` returns `Forces` and `Stress` of the same final state. `Stress` has the
+  pressure and the gradient with respect to the lattice vectors (`Stress::lattice_gradient`) as methods.
+- The warnings of the forces (SCF not converged, eigenvalues of the overlap matrix replaced) apply to the stress too.
+- `--gga-stress covariant` selects the textbook form of the GGA term, which the reference uses. The default (`exact`) is
+  the derivative of the discretized energy; the two differ in the off-diagonal components (by up to `8e-5` Ha in a
+  skewed diamond cell).
+
+Measured against central differences of `A` after a full SCF (public data, `f64` orbital values and projector
+overlaps, `scf.criterion 1e-13`), the largest of the six components in Ha per cell, for each strain step. "Without" is
+the same comparison without the atomic-density XC correction in both the stress and the energy:
+
+| System | `1e-2` | `1e-3` | `1e-4` | `1e-5` | `1e-5`, without |
+| --- | --- | --- | --- | --- | --- |
+| Diamond, skewed, displaced, 3x2x2 k points, LDA | `5.2e-4` | `1.4e-4` | `1.0e-5` | `8.4e-6` | `1.1e-5` |
+| The same, GGA-PBE | `3.5e-4` | `1.8e-4` | `1.0e-5` | `8.4e-6` | `1.1e-5` |
+| O2, spin-polarized, GGA-PBE | `3.0e-4` | `4.0e-5` | `1.0e-7` | `5.2e-9` | `3.7e-9` |
+| H2O (`Cluster`), GGA-PBE | `1.5e-4` | `3.2e-4` | `4.7e-5` | `9.8e-6` | `5.3e-9` |
+| H2O, `scf.ProExpn.VNA off` | `1.3e-3` | `3.6e-4` | `4.7e-5` | `9.8e-6` | `5.0e-9` |
+
+Every component is within `1e-5` Ha at one of these steps, and so is `3ΩP` against `-dA/dV` under uniform scaling
+(best step: diamond `3.0e-6` and `2.9e-6`, O2 `2.4e-9`, H2O `3.0e-6` for both). Small steps are limited by jumps of the energy, not by
+the stress: the Perdew-Zunger correlation energy is discontinuous at `r_s = 1`, and the partial-core density of carbon
+does not vanish (`8.8e-10`) at the radius where it is truncated. The tests are heavy (1 to 4 minutes each with four
+threads):
+
+```
+cargo test --release -p sphaira-scf --test stress -- --ignored --nocapture --test-threads=1
+```
+
+The comparison with the reference (`fixture_*_stress` in `sphaira-cli`, gate `1e-6` Ha per term) needs the private
+fixtures; see [Known deviations](#known-deviations).
+
 ### Known deviations
+
+#### Forces
 
 The reference-force gate is `1e-7` Ha/bohr. Ten of the eleven reference systems pass it; Ndia2 (band) is the single
 known deviation, tracked as
@@ -131,6 +174,44 @@ gives the maximum absolute difference `|F_sphaira - F_reference|` per system, th
 `fixture_ndia2_forces` therefore does not pass: that is an accepted known deviation, not a passing test, and the gate
 is unchanged. Sphaira's analytic Ndia2 forces agree with its own finite-difference check to `4.9e-8` Ha/bohr, so
 internal consistency holds and the open question is on the reference side.
+
+The term-by-term output of the reference shows that the nonlocal term is responsible.
+
+#### Stress
+
+The gate is `1e-6` Ha on every component of every symmetrized term that the reference prints, and on the total (plus
+the rounding of the printed `Σ/Ω`, `5e-9 Ω`). The table gives the largest differences over both orbital precisions, with
+the textbook GGA form. "Other terms" are the Pulay, kinetic, grid, Hartree, GGA, atomic-density XC and pair terms.
+
+| System | Nonlocal (Ha) | Neutral atom (Ha) | Other terms (Ha) | Total (Ha) | Rounding of the total (Ha) | Gate |
+| --- | --- | --- | --- | --- | --- | --- |
+| Methane_VNA_off | `5.9e-9` | not printed | `1.1e-7` | `2.4e-5` | `3.4e-5` | pass |
+| HMn | `4.0e-9` | `3.3e-8` | `1.6e-7` | `3.0e-5` | `3.2e-5` | pass |
+| Ndia2 | `7.2e-4` | `1.1e-5` | `7.7e-5` (kinetic), `4.6e-5` (Pulay), rest `5.4e-7` | `7.3e-4` | `3.8e-7` | fail (known deviation) |
+| Diamond_Skew_LSDA | `9.1e-4` | `1.7e-5` | `5.6e-7` | `9.1e-4` | `3.6e-7` | fail (known deviation) |
+| Diamond_Skew_PBE | `1.2e-3` | `1.7e-5` | `5.4e-7` | `1.2e-3` | `3.6e-7` | fail (known deviation) |
+| Graphite4 | `1.5e-4` | `1.0e-5` | `6.1e-7` | `1.4e-4` | `3.5e-6` | fail (known deviation) |
+| GaAs | `4.0e-6` | `2.1e-6` | `1.03e-6` (XC quadrature), rest `7.7e-7` | `6.0e-6` | `1.5e-6` | fail (known deviation) |
+
+The two molecules have large boxes, so their totals are tested only to about `3e-5` Ha; the separate terms are the
+sharper test there.
+
+The deviations are tracked in
+[ab-initio-common-rust-substrate#15](https://github.com/shinaoka/ab-initio-common-rust-substrate/issues/15). On all five
+inputs the total stress of sphaira-rs agrees with central differences of its free energy, and the reference's does not.
+Largest of the six components in Ha (`fixture_*_fd_check`, `f64` orbitals and projector overlaps, `scf.criterion 1e-13`):
+
+| Input | sphaira - FD, step `1e-4` | sphaira - FD, step `1e-5` | reference - FD, step `1e-5` |
+| --- | --- | --- | --- |
+| Ndia2 | `5.1e-5` | `5.7e-8` | `7.3e-4` |
+| Diamond_Skew_LSDA | `4.0e-5` | `7.2e-7` | `9.1e-4` |
+| Diamond_Skew_PBE | `1.0e-5` | `7.0e-7` | `1.2e-3` |
+| Graphite4 | `6.3e-7` | `5.1e-7` | `1.4e-4` |
+| GaAs | `3.0e-6` | `3.0e-7` | `5.5e-6` |
+
+This tests the total, not each term. The code and the gate are unchanged.
+`fixture_*_stress` gates all terms except those that deviate, and the total without them; it passes for the seven systems.
+`fixture_*_stress_known_gap` gates everything and fails for the last five.
 
 First goal: a self-consistent field (SCF) calculation (Cluster and Band, non-spin-polarized and collinear spin,
 LDA and GGA-PBE) whose total energy agrees with the reference implementation on small systems.

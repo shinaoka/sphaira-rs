@@ -29,6 +29,9 @@ pub struct FinalState {
     pub delta_v_h: RealField,
     /// Exchange-correlation potential `v_xc,σ` of that density.
     pub v_xc: RealField,
+    /// Exchange-correlation energy of that density on the grid (Ha), without the atomic-density
+    /// correction.
+    pub xc_grid_energy: f64,
 }
 
 /// Forces in Hartree/bohr, one `[f64; 3]` per atom in `Structure` order, identical on every rank.
@@ -89,7 +92,7 @@ impl Forces {
 }
 
 /// `Σ_terms`, atom by atom.
-fn sum_terms<const N: usize>(terms: [&[[f64; 3]]; N], n_atoms: usize) -> Vec<[f64; 3]> {
+pub(crate) fn sum_terms<const N: usize>(terms: [&[[f64; 3]]; N], n_atoms: usize) -> Vec<[f64; 3]> {
     let mut sum = vec![[0.0; 3]; n_atoms];
     for term in terms {
         for (total, f) in sum.iter_mut().zip(term) {

@@ -26,6 +26,7 @@ scf.XcType LDA
 scf.Ngrid 12 12 12
 scf.maxIter 2
 scf.EigenvalueSolver cluster
+scf.stress.tensor on
 ";
 
 /// Fails once `marker` appears in the output.
@@ -52,8 +53,8 @@ impl Write for FailingWriter {
 fn output_error_on_one_rank_does_not_stop_the_collectives() {
     let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/DFT_DATA19");
     let input = Input::parse(DECK).unwrap();
-    // Before the SCF, during it, and between the SCF and the forces.
-    for marker in ["Grid:", "SCF=", "Total energy"] {
+    // Before the SCF, during it, between the SCF and the forces, and after the forces.
+    for marker in ["Grid:", "SCF=", "Total energy", "Total force"] {
         let results = SimComm::run(2, |comm| {
             let mut out = FailingWriter {
                 text: String::new(),
@@ -67,6 +68,7 @@ fn output_error_on_one_rank_does_not_stop_the_collectives() {
         });
         let good = results[0].as_ref().unwrap();
         assert_eq!(good.forces.as_ref().unwrap().total.len(), 2, "{marker}");
+        assert!(good.stress.is_some(), "{marker}");
         match &results[1] {
             Err(CliError::Io(error)) => assert_eq!(error.to_string(), "disk full", "{marker}"),
             other => panic!("{marker}: expected the I/O error, got {other:?}"),

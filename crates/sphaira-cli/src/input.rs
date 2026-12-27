@@ -12,10 +12,8 @@ use std::collections::HashMap;
 use sphaira_grid::{PccOpenCore, XcFunctional};
 use sphaira_scf::{MixingMethod, MixingParams, SolverPath};
 use sphaira_structure::KGridMethod;
+use sphaira_structure::units::BOHR_IN_ANGSTROM;
 use thiserror::Error;
-
-/// `1 bohr` in Å (`geometry-md.md`, unit table).
-pub const BOHR_IN_ANGSTROM: f64 = 0.529_177_249;
 
 /// Errors of the input reader.
 #[derive(Debug, Error, PartialEq)]
@@ -115,6 +113,8 @@ pub struct Input {
     pub charge: f64,
     /// `scf.ProExpn.VNA`.
     pub vna_projector: bool,
+    /// `scf.stress.tensor` (default `false`).
+    pub stress_tensor: bool,
     /// `scf.Mixing.*`.
     pub mixing: MixingParams,
 }
@@ -151,6 +151,7 @@ const SCALARS: &[&str] = &[
     "scf.mixing.control.temp",
     "scf.criterion",
     "scf.proexpn.vna",
+    "scf.stress.tensor",
     "scf.system.charge",
     "md.type",
 ];
@@ -630,6 +631,7 @@ impl Input {
             criterion: raw.parsed("scf.criterion", 1e-6)?,
             charge: raw.parsed("scf.system.charge", 0.0)?,
             vna_projector: raw.switch("scf.proexpn.vna", true)?,
+            stress_tensor: raw.switch("scf.stress.tensor", false)?,
             mixing,
         })
     }

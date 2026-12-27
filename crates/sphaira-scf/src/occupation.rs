@@ -1,11 +1,9 @@
 //! Fermi–Dirac occupations and the chemical potential (`density-mixing.md` §1).
 
+use sphaira_structure::units::{BOLTZMANN_IN_EV_PER_K, HARTREE_IN_EV};
+
 use crate::error::ScfError;
 
-/// Boltzmann constant in eV/K used by the reference.
-const BOLTZMANN_EV_PER_K: f64 = 8.617_251_324e-5;
-/// Electron volts per Hartree used by the reference.
-const EV_PER_HARTREE: f64 = 27.211_384_5;
 /// Stopping tolerance on `|N(μ) - N_e|`.
 const TOLERANCE: f64 = 1e-12;
 /// Largest number of bisection steps.
@@ -17,7 +15,7 @@ const LAST_STATE_THRESHOLD: f64 = 1e-12;
 
 /// `k_B T` in Hartree for a temperature in Kelvin.
 pub fn thermal_energy(temperature_kelvin: f64) -> f64 {
-    BOLTZMANN_EV_PER_K * temperature_kelvin / EV_PER_HARTREE
+    BOLTZMANN_IN_EV_PER_K * temperature_kelvin / HARTREE_IN_EV
 }
 
 /// `f(ε) = 1 / (1 + e^x)`, `x = (ε - μ) / k_B T` clipped to `[-60, 60]`.

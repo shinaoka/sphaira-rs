@@ -10,11 +10,15 @@
 //! and compare every term.
 
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
-use sphaira_cli::{ForceOutput, Input, RunOptions, RunResult, run_scf};
-use sphaira_comm::SelfComm;
-use sphaira_grid::{OrbitalPrecision, ZetaClampRule};
-use sphaira_scf::ScfResult;
+use sphaira_cli::{ForceOutput, Input, RunOptions, RunResult, System, run_scf};
+use sphaira_comm::{SelfComm, SpeciesId};
+use sphaira_grid::{GgaStressForm, OrbitalPrecision, ZetaClampRule};
+use sphaira_scf::{Scf, ScfParams, ScfResult, Stress};
+use sphaira_structure::Structure;
+use sphaira_twocenter::VnaOverlapPrecision;
 
 /// Gate on every compared energy (Ha).
 const GATE: f64 = 1e-7;
@@ -69,6 +73,7 @@ fn run_with_forces(
             precision,
             zeta_clamp: ZetaClampRule::Reference,
             forces,
+            ..RunOptions::default()
         },
         &SelfComm,
         &mut std::io::sink(),
@@ -615,4 +620,402 @@ fn fixture_mol_mno_forces() {
 #[ignore = "requires private fixtures"]
 fn fixture_hmn_forces() {
     check_forces("HMn");
+}
+
+// --- Stress (`sphaira-rs#101`, reference outputs of `sphaira-rs#102`) ---
+
+/// Gate on every component of every stress term (Ha).
+const STRESS_GATE: f64 = 1e-6;
+
+type Matrix = [[f64; 3]; 3];
+
+/// The 3x3 matrix after the only line `title` (without the surrounding blanks and the colon), or
+/// `None` if the reference did not print it.
+fn printed_matrix(stdout: &str, title: &str) -> Option<Matrix> {
+    let is_title = |l: &str| l.trim().trim_end_matches(':').trim_end() == title;
+    let titles = stdout.lines().filter(|l| is_title(l)).count();
+    assert!(titles <= 1, "`{title}` is printed {titles} times");
+    let mut rows = stdout.lines().skip_while(|l| !is_title(l)).skip(1);
+    if title == "Stress tensor (Hartree/bohr^3)" {
+        // An underline and an empty line.
+        rows.nth(1);
+    }
+    (titles == 1).then(|| {
+        std::array::from_fn(|_| {
+            let row: Vec<f64> = rows
+                .next()
+                .unwrap()
+                .split_whitespace()
+                .map(|w| w.parse().unwrap())
+                .collect();
+            row.try_into().unwrap()
+        })
+    })
+}
+
+/// Symmetric part of the sum of `terms`.
+fn symmetric_sum(terms: &[&Matrix]) -> Matrix {
+    std::array::from_fn(|g| {
+        std::array::from_fn(|e| terms.iter().map(|t| 0.5 * (t[g][e] + t[e][g])).sum())
+    })
+}
+
+/// `(label, titles in the reference output, our terms)`.
+///
+/// The reference prints some terms transposed, so the symmetric parts are compared. It adds the
+/// volume terms of the grid energies only to the total, and `Ucore` and `UH0` separately depend on
+/// the truncation of the pair sum (`energy-force.md`, "Screened interatomic terms").
+fn stress_groups(s: &Stress) -> [(&'static str, Vec<&'static str>, Matrix); 10] {
+    let group = |label, titles: &[&'static str], terms: &[&Matrix]| {
+        (label, titles.to_vec(), symmetric_sum(terms))
+    };
+    [
+        group("Pulay", &["Overlap components of stress"], &[&s.pulay]),
+        group("Kinetic", &["Kinetic components of stress"], &[&s.kinetic]),
+        group("Nonlocal", &["Components of stress HNL"], &[&s.nonlocal]),
+        group(
+            "NeutralAtom",
+            &["Stress: projector expansion of VNA"],
+            &[&s.neutral_atom],
+        ),
+        group("BasisGrid", &["Stress #3"], &[&s.basis_grid]),
+        group(
+            "AtomicDensities",
+            &["Components of stress #1"],
+            &[&s.atomic_density, &s.partial_core, &s.atomic_xc_grid],
+        ),
+        group(
+            "HartreeKernel",
+            &["Components of stress (H1_G)"],
+            &[&s.hartree_kernel],
+        ),
+        group("GgaGradient", &["Stress #3 (GGA term)"], &[&s.gga_gradient]),
+        group(
+            "AtomicXcQuadrature",
+            &["Components of stress (Lebedev)"],
+            &[&s.atomic_xc_quadrature],
+        ),
+        group(
+            "Ucore+UH0",
+            &[
+                "Components of stress (Core-core)",
+                "Components of stress (H0)",
+            ],
+            &[&s.pair],
+        ),
+    ]
+}
+
+/// Every stress term and the total against the reference, for both orbital precisions, with the
+/// textbook form of the GGA term. The largest difference of every term is printed.
+///
+/// `known` names the terms that deviate although the total stress passes the finite-difference
+/// check on the same input (`fixture_*_fd_check`; ab-initio-common-rust-substrate#15). They are
+/// printed, not gated, and are taken out of both totals. The `_known_gap` tests gate everything.
+fn check_stress(name: &str, known: &[&str]) {
+    let Some(root) = fixtures() else { return };
+    let directory = root.join(format!("#102/stress/{name}"));
+    let input = Input::parse(&read(&directory.join(format!("{name}.dat")))).unwrap();
+    assert!(input.stress_tensor);
+    let stdout = read(&directory.join(format!("{name}.stdout")));
+    let data = root.join("DFT_DATA19");
+    let volume = System::load(&input, &data).unwrap().structure.volume();
+    let printed_total = printed_matrix(&stdout, "Stress tensor (Hartree/bohr^3)").unwrap();
+
+    let mut wrong = Vec::new();
+    for precision in [OrbitalPrecision::F32, OrbitalPrecision::F64] {
+        let options = RunOptions {
+            precision,
+            zeta_clamp: ZetaClampRule::Reference,
+            forces: ForceOutput::Off,
+            gga_stress: GgaStressForm::Covariant,
+            ..RunOptions::default()
+        };
+        let result = run_scf(&input, &data, options, &SelfComm, &mut std::io::sink()).unwrap();
+        assert!(result.scf.converged, "{name} did not converge");
+        assert_eq!(result.scf.overlap_modified, 0, "{name}: S was regularized");
+        let stress = result.stress.unwrap();
+        let mut compare = |label: &str, ours: &Matrix, reference: &Matrix, gate: f64| {
+            let differences: Matrix =
+                std::array::from_fn(|g| std::array::from_fn(|e| ours[g][e] - reference[g][e]));
+            // Not `f64::max` alone, which drops a NaN.
+            let finite = differences.as_flattened().iter().all(|d| d.is_finite());
+            let largest = differences
+                .as_flattened()
+                .iter()
+                .fold(0.0, |m: f64, d| m.max(d.abs()));
+            let is_known = known.contains(&label);
+            let note = if is_known { " (known deviation)" } else { "" };
+            println!("{name} {precision:?}: {label:<19} {largest:.2e} Ha{note}");
+            if !is_known && !(finite && largest < gate) {
+                wrong.push(format!("{precision:?} {label}: {differences:?}"));
+            }
+        };
+
+        let mut known_ours = Vec::new();
+        let mut known_reference = Vec::new();
+        for (label, titles, ours) in stress_groups(&stress) {
+            let printed: Vec<Matrix> = titles
+                .iter()
+                .filter_map(|title| printed_matrix(&stdout, title))
+                .collect();
+            if printed.is_empty() {
+                // The GGA term of an LDA run, and `V_NA` on the grid: only in the total.
+                assert!(
+                    (label == "GgaGradient" && ours == [[0.0; 3]; 3])
+                        || (label == "NeutralAtom" && !input.vna_projector),
+                    "{name}: {label} is not in the reference output"
+                );
+                continue;
+            }
+            assert_eq!(printed.len(), titles.len(), "{name}: {label}");
+            let reference = symmetric_sum(&printed.iter().collect::<Vec<_>>());
+            compare(label, &ours, &reference, STRESS_GATE);
+            if known.contains(&label) {
+                known_ours.push(ours);
+                known_reference.push(reference);
+            }
+        }
+        // `Σ/Ω` is printed with 8 decimals.
+        let rounding = 0.5e-8 * volume;
+        let known_ours = symmetric_sum(&known_ours.iter().collect::<Vec<_>>());
+        let known_reference = symmetric_sum(&known_reference.iter().collect::<Vec<_>>());
+        let ours =
+            std::array::from_fn(|g| std::array::from_fn(|e| stress.total[g][e] - known_ours[g][e]));
+        let reference = std::array::from_fn(|g| {
+            std::array::from_fn(|e| volume * printed_total[g][e] - known_reference[g][e])
+        });
+        println!("{name}: the reference total is rounded to {rounding:.1e} Ha");
+        compare("Total", &ours, &reference, STRESS_GATE + rounding);
+    }
+    assert!(wrong.is_empty(), "{name}: {wrong:#?}");
+}
+
+#[test]
+#[ignore = "requires private fixtures"]
+fn fixture_ndia2_stress() {
+    check_stress("Ndia2", &["Nonlocal", "NeutralAtom", "Kinetic", "Pulay"]);
+}
+
+#[test]
+#[ignore = "known gap: the reference deviates from its energy gradient; needs private fixtures"]
+fn fixture_ndia2_stress_known_gap() {
+    check_stress("Ndia2", &[]);
+}
+
+#[test]
+#[ignore = "requires private fixtures"]
+fn fixture_graphite4_stress() {
+    check_stress("Graphite4", &["Nonlocal", "NeutralAtom"]);
+}
+
+#[test]
+#[ignore = "known gap: the reference deviates from its energy gradient; needs private fixtures"]
+fn fixture_graphite4_stress_known_gap() {
+    check_stress("Graphite4", &[]);
+}
+
+#[test]
+#[ignore = "requires private fixtures"]
+fn fixture_gaas_stress() {
+    check_stress("GaAs", &["Nonlocal", "NeutralAtom", "AtomicXcQuadrature"]);
+}
+
+#[test]
+#[ignore = "known gap: the reference deviates from its energy gradient; needs private fixtures"]
+fn fixture_gaas_stress_known_gap() {
+    check_stress("GaAs", &[]);
+}
+
+#[test]
+#[ignore = "requires private fixtures"]
+fn fixture_methane_vna_off_stress() {
+    check_stress("Methane_VNA_off", &[]);
+}
+
+#[test]
+#[ignore = "requires private fixtures"]
+fn fixture_hmn_stress() {
+    check_stress("HMn", &[]);
+}
+
+#[test]
+#[ignore = "requires private fixtures"]
+fn fixture_diamond_skew_lsda_stress() {
+    check_stress("Diamond_Skew_LSDA", &["Nonlocal", "NeutralAtom"]);
+}
+
+#[test]
+#[ignore = "known gap: the reference deviates from its energy gradient; needs private fixtures"]
+fn fixture_diamond_skew_lsda_stress_known_gap() {
+    check_stress("Diamond_Skew_LSDA", &[]);
+}
+
+#[test]
+#[ignore = "requires private fixtures"]
+fn fixture_diamond_skew_pbe_stress() {
+    check_stress("Diamond_Skew_PBE", &["Nonlocal", "NeutralAtom"]);
+}
+
+#[test]
+#[ignore = "known gap: the reference deviates from its energy gradient; needs private fixtures"]
+fn fixture_diamond_skew_pbe_stress_known_gap() {
+    check_stress("Diamond_Skew_PBE", &[]);
+}
+
+/// Total stress on the input of `name` against central differences of the free energy, with the
+/// tolerance of the reference comparison: this is what allows a term to be named as `known` in
+/// [`check_stress`]. The difference between the reference and the same quotients is printed.
+///
+/// `f64` orbitals and projector overlaps and a stricter criterion than the input; the divisions and
+/// the k mesh are fixed, and the grid origin is strained with the cell. As in `stress.rs` of
+/// `sphaira-scf`, every component must pass at one of the steps, because the energy has small jumps.
+fn check_stress_finite_difference(name: &str) {
+    const STEPS: [f64; 2] = [1e-4, 1e-5];
+    const COMPONENTS: [[usize; 2]; 6] = [[0, 0], [1, 1], [2, 2], [0, 1], [0, 2], [1, 2]];
+    const THREADS: usize = 4;
+
+    let Some(root) = fixtures() else { return };
+    let directory = root.join(format!("#102/stress/{name}"));
+    let input = Input::parse(&read(&directory.join(format!("{name}.dat")))).unwrap();
+    let stdout = read(&directory.join(format!("{name}.stdout")));
+    let System { species, structure } = System::load(&input, &root.join("DFT_DATA19")).unwrap();
+    let printed = printed_matrix(&stdout, "Stress tensor (Hartree/bohr^3)").unwrap();
+    let reference = printed.map(|row| row.map(|x| x * structure.volume()));
+
+    let mut params = ScfParams {
+        xc: input.xc,
+        spin_polarized: input.spin_polarized,
+        pcc_open_core: input.pcc_open_core.clone(),
+        solver: input.solver,
+        kgrid: input.kgrid,
+        kgrid_method: input.kgrid_method,
+        energy_cutoff_ry: input.energy_cutoff_ry,
+        ngrid: input.ngrid,
+        grid_origin: input.grid_origin,
+        temperature: input.temperature,
+        charge: input.charge,
+        max_iterations: 1000,
+        criterion: 1e-13,
+        vna_projector: input.vna_projector,
+        vna_overlap_precision: VnaOverlapPrecision::F64,
+        orbital_precision: OrbitalPrecision::F64,
+        zeta_clamp: ZetaClampRule::Reference,
+        mixing: input.mixing,
+    };
+    let check = |result: &ScfResult| {
+        assert!(result.converged, "{name} did not converge");
+        assert_eq!(result.overlap_modified, 0, "{name}: S was regularized");
+    };
+    let mut scf = Scf::new(&structure, &species, params.clone(), &SelfComm).unwrap();
+    let result = scf.run(&SelfComm, |_| {}).unwrap();
+    check(&result);
+    let stress = scf
+        .forces_and_stress(&result, GgaStressForm::Exact, &SelfComm)
+        .unwrap()
+        .1
+        .total;
+    params.ngrid = Some(scf.grid_divisions());
+    let origin = scf.grid_origin();
+
+    let energy = |[gamma, eta]: [usize; 2], h: f64| -> f64 {
+        let apply = |v: [f64; 3]| {
+            let mut strained = v;
+            strained[gamma] += 0.5 * h * v[eta];
+            strained[eta] += 0.5 * h * v[gamma];
+            strained
+        };
+        let strained = Structure::new(
+            structure.lattice().map(apply),
+            input.atoms.iter().map(|a| apply(a.position)).collect(),
+            input
+                .atoms
+                .iter()
+                .map(|a| SpeciesId::new(a.species))
+                .collect(),
+            input.atoms.iter().map(|a| a.electrons).collect(),
+        )
+        .unwrap();
+        let mut params = params.clone();
+        params.grid_origin = Some(apply(origin));
+        let mut scf = Scf::new(&strained, &species, params, &SelfComm).unwrap();
+        let result = scf.run(&SelfComm, |_| {}).unwrap();
+        check(&result);
+        result.history.last().unwrap().energy.free_energy()
+    };
+    let points: Vec<([usize; 2], f64)> = STEPS
+        .iter()
+        .flat_map(|&h| COMPONENTS.iter().flat_map(move |&c| [(c, h), (c, -h)]))
+        .collect();
+    let next = AtomicUsize::new(0);
+    let energies = Mutex::new(vec![f64::NAN; points.len()]);
+    std::thread::scope(|scope| {
+        for _ in 0..THREADS {
+            scope.spawn(|| {
+                loop {
+                    let index = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(&(component, h)) = points.get(index) else {
+                        break;
+                    };
+                    let value = energy(component, h);
+                    energies.lock().unwrap()[index] = value;
+                }
+            });
+        }
+    });
+    let energies = energies.into_inner().unwrap();
+
+    let mut best = [f64::INFINITY; 6];
+    for (&h, of_step) in STEPS.iter().zip(energies.chunks(2 * COMPONENTS.len())) {
+        let mut largest = [0.0_f64; 2];
+        for (i, (&[g, e], pair)) in COMPONENTS.iter().zip(of_step.chunks(2)).enumerate() {
+            let quotient = (pair[0] - pair[1]) / (2.0 * h);
+            let differences = [stress[g][e] - quotient, reference[g][e] - quotient];
+            assert!(differences.iter().all(|d| d.is_finite()), "{name} {g}{e}");
+            println!(
+                "{name}: h={h:e} {g}{e} sphaira-fd={:+.3e} reference-fd={:+.3e} Ha",
+                differences[0], differences[1]
+            );
+            best[i] = best[i].min(differences[0].abs());
+            for (l, d) in largest.iter_mut().zip(differences) {
+                *l = l.max(d.abs());
+            }
+        }
+        println!(
+            "{name}: h={h:e} largest: sphaira {:.2e}, reference {:.2e} Ha",
+            largest[0], largest[1]
+        );
+    }
+    println!("{name}: best step of every component {best:?}");
+    assert!(best.iter().all(|&d| d < STRESS_GATE), "{name}: {best:?}");
+}
+
+#[test]
+#[ignore = "heavy; requires private fixtures"]
+fn fixture_ndia2_fd_check() {
+    check_stress_finite_difference("Ndia2");
+}
+
+#[test]
+#[ignore = "heavy; requires private fixtures"]
+fn fixture_diamond_skew_lsda_fd_check() {
+    check_stress_finite_difference("Diamond_Skew_LSDA");
+}
+
+#[test]
+#[ignore = "heavy; requires private fixtures"]
+fn fixture_diamond_skew_pbe_fd_check() {
+    check_stress_finite_difference("Diamond_Skew_PBE");
+}
+
+#[test]
+#[ignore = "heavy; requires private fixtures"]
+fn fixture_graphite4_fd_check() {
+    check_stress_finite_difference("Graphite4");
+}
+
+#[test]
+#[ignore = "heavy; requires private fixtures"]
+fn fixture_gaas_fd_check() {
+    check_stress_finite_difference("GaAs");
 }
