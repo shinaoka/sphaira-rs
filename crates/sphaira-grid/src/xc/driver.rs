@@ -560,7 +560,7 @@ pub fn compute_u_xc<C: Comm>(
     .with_correction(correction))
 }
 
-fn validate_matching_fields<C: Comm>(
+pub(crate) fn validate_matching_fields<C: Comm>(
     comm: &C,
     lhs: &RealField,
     rhs: &RealField,

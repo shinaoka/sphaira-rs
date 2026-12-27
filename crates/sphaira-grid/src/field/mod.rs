@@ -951,6 +951,22 @@ impl RecipField {
         C: Comm,
         F: FnMut([isize; 3], [f64; 3]) -> f64,
     {
+        let [total] = self.weighted_inner_products(comm, other, |k, g| [metric(k, g)])?;
+        Ok(total)
+    }
+
+    /// [`Self::weighted_inner_product`] for `N` metrics in one pass over the modes and one
+    /// reduction.
+    pub(crate) fn weighted_inner_products<const N: usize, C, F>(
+        &self,
+        comm: &C,
+        other: &Self,
+        mut metric: F,
+    ) -> Result<[f64; N], GridError>
+    where
+        C: Comm,
+        F: FnMut([isize; 3], [f64; 3]) -> [f64; N],
+    {
         self.check_compatible(other)?;
         check_comm(comm, self.rank, self.partition.n_ranks())?;
         let local = weighted_inner_product_local(
@@ -964,9 +980,9 @@ impl RecipField {
             &other.data,
             &mut metric,
         );
-        let mut total = [0.0f64];
-        comm.allreduce_ordered(&[local], &mut total);
-        Ok(total[0])
+        let mut total = [0.0f64; N];
+        comm.allreduce_ordered(&local, &mut total);
+        Ok(total)
     }
 
     /// Converts from the normalized forward DFT (`1 / N_g`, `grid-poisson-xc.md` §3.1) to the
@@ -1206,7 +1222,7 @@ impl MixingRecipField {
 
 #[allow(clippy::too_many_arguments)]
 // INVARIANT: internal helper sharing validated `RecipField` metadata to avoid duplicating inner-product loops.
-fn weighted_inner_product_local<F>(
+fn weighted_inner_product_local<const N: usize, F>(
     spec: &GridSpec,
     partition: &GridPartition,
     rank: usize,
@@ -1216,20 +1232,20 @@ fn weighted_inner_product_local<F>(
     lhs: &[Complex<f64>],
     rhs: &[Complex<f64>],
     metric: &mut F,
-) -> f64
+) -> [f64; N]
 where
-    F: FnMut([isize; 3], [f64; 3]) -> f64,
+    F: FnMut([isize; 3], [f64; 3]) -> [f64; N],
 {
     let [r0, r1, r2] = partition.local_ranges(rank);
     let local_len = partition.local_len(rank);
     if local_len == 0 {
-        return 0.0;
+        return [0.0; N];
     }
     let real_divs = spec.divisions();
     let [n0, n1, n2] = real_divs;
     let [b0, b1, b2] = *spec.reciprocal_lattice();
 
-    let mut sum = 0.0f64;
+    let mut sum = [0.0f64; N];
     let mut local_idx = 0usize;
     for kappa0 in r0 {
         let k0 = g_convention.map_index(kappa0, n0);
@@ -1273,7 +1289,14 @@ where
                         cg01[1] + cf2 * b2[1],
                         cg01[2] + cf2 * b2[2],
                     ];
-                    metric([k0, k1, k2], g_vec) + metric([conj_k0, conj_k1, conj_k2], cg_vec)
+                    let mut w = metric([k0, k1, k2], g_vec);
+                    for (x, c) in w
+                        .iter_mut()
+                        .zip(metric([conj_k0, conj_k1, conj_k2], cg_vec))
+                    {
+                        *x += c;
+                    }
+                    w
                 } else {
                     metric([k0, k1, k2], g_vec)
                 };
@@ -1282,7 +1305,10 @@ where
                     let a = lhs[off];
                     let b = rhs[off];
                     // Re(conj(a) * b) = a.re * b.re + a.im * b.im.
-                    sum += w * (a.re * b.re + a.im * b.im);
+                    let product = a.re * b.re + a.im * b.im;
+                    for (x, w) in sum.iter_mut().zip(w) {
+                        *x += w * product;
+                    }
                 }
                 local_idx += 1;
             }

@@ -33,7 +33,7 @@ use num_complex::Complex;
 use pencil_fft::{LocalC2cNdPlan, LocalR2cPlan};
 use sphaira_comm::{Comm, Spin};
 
-use crate::error::GridError;
+use crate::error::{GridError, agree};
 use crate::field::{GIndexConvention, RealField, RecipField, SpectrumKind, check_comm};
 use crate::partition::GridPartition;
 use crate::spec::{GridSpec, vec_norm};
@@ -226,6 +226,22 @@ pub trait PoissonSolver<C: Comm> {
         delta_n: &RealField,
         potential_out: &mut RealField,
     ) -> Result<f64, GridError>;
+
+    /// Explicit strain derivative of the Hartree energy of `delta_n` (`n_spin = 1`) at fixed grid
+    /// values, without the volume term: transforms `delta_n` with [`Self::forward_fft`] and
+    /// evaluates [`hartree_stress_recip`]. Collective.
+    ///
+    /// # Errors
+    ///
+    /// Same as [`Self::forward_fft`] and [`hartree_stress_recip`].
+    fn hartree_stress(
+        &mut self,
+        comm: &C,
+        delta_n: &RealField,
+    ) -> Result<[[f64; 3]; 3], GridError> {
+        let recip = self.forward_fft(comm, delta_n)?;
+        hartree_stress_recip(comm, &recip, self.config().cutoff)
+    }
 }
 
 /// Whether `index` is the DC (constant) Fourier mode on a grid of `divisions`: every component is
@@ -269,6 +285,62 @@ pub fn hartree_energy_recip<C: Comm>(
         coulomb_kernel(g, is_dc_mode(k, divisions), cutoff_radius)
     })?;
     Ok(0.5 * delta_n_recip.spec().volume() * weighted)
+}
+
+/// Reciprocal-space term of the Hartree stress (`energy-force.md`, "Contributions of each term",
+/// row `E_δee`), in Hartree:
+///
+/// `Σ_γη = 4π Ω Σ_{G≠0} |δñ(G)|² G_γ G_η / G⁴`
+///
+/// This is the strain derivative of the kernel `4π / G²` at fixed `δñ(G)`. Every mode gets the
+/// same `G` as in the energy ([`hartree_energy_recip`]), including the Nyquist index and, for odd
+/// divisions, both members of a conjugate pair with different `‖G‖` (`grid-poisson-xc.md` §3.1).
+/// The volume term is [`volume_stress`](crate::volume_stress) of the Hartree energy `UH1`; the
+/// movement of the density is in the grid force kernels. The result is symmetric.
+///
+/// # Errors
+///
+/// * [`GridError::InvalidSpinCount`] if `delta_n_recip.n_spin() != 1`.
+/// * [`GridError::InvalidParameter`] if `cutoff` is not [`CoulombCutoff::None`]: the book does not
+///   specify the stress of the truncated kernel.
+/// * [`GridError::CommMismatch`] if `comm` does not match `delta_n_recip`.
+/// * [`GridError::PeerRankFailed`] if one of the above happened on another rank only.
+pub fn hartree_stress_recip<C: Comm>(
+    comm: &C,
+    delta_n_recip: &RecipField,
+    cutoff: CoulombCutoff,
+) -> Result<[[f64; 3]; 3], GridError> {
+    let valid = if delta_n_recip.n_spin() != 1 {
+        Err(GridError::InvalidSpinCount {
+            n_spin: delta_n_recip.n_spin(),
+        })
+    } else if cutoff != CoulombCutoff::None {
+        Err(GridError::InvalidParameter {
+            detail: "the Hartree stress is only available for the periodic Coulomb kernel; \
+                     set `scf.coulomb.cutoff off`"
+                .to_string(),
+        })
+    } else {
+        check_comm(
+            comm,
+            delta_n_recip.rank(),
+            delta_n_recip.partition().n_ranks(),
+        )
+    };
+    agree(comm, valid)?;
+    let divisions = delta_n_recip.spec().divisions();
+    let sums: [f64; 6] =
+        delta_n_recip.weighted_inner_products(comm, delta_n_recip, |k, [x, y, z]| {
+            if is_dc_mode(k, divisions) {
+                return [0.0; 6];
+            }
+            let g2 = x * x + y * y + z * z;
+            let inv_g4 = 1.0 / (g2 * g2);
+            [x * x, y * y, z * z, x * y, x * z, y * z].map(|gg| gg * inv_g4)
+        })?;
+    let scale = 4.0 * PI * delta_n_recip.spec().volume();
+    let [xx, yy, zz, xy, xz, yz] = sums.map(|s| scale * s);
+    Ok([[xx, xy, xz], [xy, yy, yz], [xz, yz, zz]])
 }
 
 /// Reverses spatial dimensions `[N_1, N_2, N_3]` (row-major) into column-major order

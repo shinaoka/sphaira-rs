@@ -55,7 +55,12 @@ pub struct GradFit27 {
     step_vectors: [[f64; 3]; 3],
     /// `weights[axis][m]` is the weight of stencil neighbor `m` for Cartesian derivative `∂_{axis}`.
     weights: [[f64; 27]; 3],
+    /// `strain_weights[γ][η][axis][m] = ∂ weights[axis][m] / ∂ε_γη`.
+    strain_weights: Box<StrainWeights>,
 }
+
+/// Strain derivatives of the `3 × 27` weights, indexed `[γ][η][axis][m]`.
+type StrainWeights = [[[[f64; 27]; 3]; 3]; 3];
 
 impl GradFit27 {
     /// Builds the 27-point gradient fit operator from the grid step vectors `h_1, h_2, h_3` of
@@ -101,6 +106,7 @@ impl GradFit27 {
         // A[m, c] = x_m^p y_m^q z_m^s where m = (j+1)*9 + (k+1)*3 + (l+1) and c = p*9 + q*3 + s.
         // In column-major storage of A^T, entry (row = c, col = m) lives at col * 27 + row = m * 27 + c.
         let mut at_col_major = vec![0.0f64; 27 * 27];
+        let mut scaled_disps = [[0.0f64; 3]; 27];
         let mut m = 0usize;
         for j in -1..=1 {
             let fj = j as f64;
@@ -111,6 +117,7 @@ impl GradFit27 {
                     let dx = (fj * h[0][0] + fk * h[1][0] + fl * h[2][0]) * inv_scale;
                     let dy = (fj * h[0][1] + fk * h[1][1] + fl * h[2][1]) * inv_scale;
                     let dz = (fj * h[0][2] + fk * h[1][2] + fl * h[2][2]) * inv_scale;
+                    scaled_disps[m] = [dx, dy, dz];
                     let px = [1.0, dx, dx * dx];
                     let py = [1.0, dy, dy * dy];
                     let pz = [1.0, dz, dz * dz];
@@ -167,13 +174,15 @@ impl GradFit27 {
         for axis in 0..3 {
             weights[axis].copy_from_slice(&sol_slice[axis * 27..(axis + 1) * 27]);
         }
+        let strain_weights = solve_strain_weights(&a_t, &scaled_disps, &weights, &mut engine)?;
         Ok(Self {
             step_vectors: h,
             weights,
+            strain_weights,
         })
     }
 
-    pub(super) fn step_vectors(&self) -> &[[f64; 3]; 3] {
+    pub(crate) fn step_vectors(&self) -> &[[f64; 3]; 3] {
         &self.step_vectors
     }
 
@@ -181,6 +190,17 @@ impl GradFit27 {
     /// order.
     pub fn weights(&self) -> &[[f64; 27]; 3] {
         &self.weights
+    }
+
+    /// Strain derivatives `w^{γη}_a(d) = ∂w_a(d)/∂ε_γη` of [`Self::weights`], indexed
+    /// `[γ][η][a][m]` with `m` in the same stencil order (`grid-poisson-xc.md` §4.5, "Strain
+    /// derivative of the fit").
+    ///
+    /// The strain moves the grid, `h_i → (1 + ε) h_i`, at fixed grid values; each of the nine
+    /// components of `ε` is independent. For `γ = η` this is `-δ_{aγ} w_γ`. For a shear it is
+    /// **not** `-δ_{aγ} w_η`, because the 27 monomials do not span a shear-invariant space.
+    pub fn strain_weights(&self) -> &[[[[f64; 27]; 3]; 3]; 3] {
+        &self.strain_weights
     }
 
     /// Evaluates the Cartesian gradient `[∂_x f, ∂_y f, ∂_z f]` from a 27-point stencil
@@ -344,4 +364,63 @@ impl GradFit27 {
         }
         Ok(())
     }
+}
+
+/// Solves for the strain derivatives of the fit weights (`grid-poisson-xc.md` §4.5, "Strain
+/// derivative of the fit").
+///
+/// Differentiating `Σ_d M_{dm} w_a(d) = δ_{ma}` gives
+/// `Σ_d M_{dm} w^{γη}_a(d) = -Σ_d w_a(d) d_η ∂m/∂d_γ(d)`, the system of the weights with 27 new
+/// right-hand sides. `d_η ∂m/∂d_γ` has the degree of `m`, so the scaled displacements can be used
+/// on both sides with the unscaled `w_a`. `m_t` is the scaled `M^T`.
+fn solve_strain_weights(
+    m_t: &TypedTensor<f64>,
+    scaled_disps: &[[f64; 3]; 27],
+    weights: &[[f64; 27]; 3],
+    engine: &mut CpuEngine,
+) -> Result<Box<StrainWeights>, GridError> {
+    // Column (γ, η, a) = 27 * (9 γ + 3 η + a), row m = 9 p + 3 q + s.
+    let mut rhs = vec![0.0f64; 27 * 27];
+    for (n, d) in scaled_disps.iter().enumerate() {
+        let value = d.map(|x| [1.0, x, x * x]);
+        let slope = d.map(|x| [0.0, 1.0, 2.0 * x]);
+        for gamma in 0..3 {
+            let factor = |axis: usize| {
+                if axis == gamma {
+                    slope[axis]
+                } else {
+                    value[axis]
+                }
+            };
+            let (fx, fy, fz) = (factor(0), factor(1), factor(2));
+            for m in 0..27 {
+                let dm = fx[m / 9] * fy[m / 3 % 3] * fz[m % 3];
+                for eta in 0..3 {
+                    for (a, w) in weights.iter().enumerate() {
+                        rhs[27 * (9 * gamma + 3 * eta + a) + m] -= w[n] * d[eta] * dm;
+                    }
+                }
+            }
+        }
+    }
+    let failed = |detail: String| GridError::InvalidParameter {
+        detail: format!("strain derivative of the GradFit27 weights: {detail}"),
+    };
+    let rhs = TypedTensor::<f64>::from_vec_col_major(vec![27, 27], rhs)
+        .map_err(|e| failed(e.to_string()))?;
+    let solution = m_t.solve(&rhs, engine).map_err(|e| failed(e.to_string()))?;
+    let solution = solution.host_data().map_err(|e| failed(e.to_string()))?;
+    if solution.len() != 27 * 27 || !solution.iter().all(|v| v.is_finite()) {
+        return Err(failed("non-finite solution (degenerate cell)".to_string()));
+    }
+    let mut out = Box::new([[[[0.0f64; 27]; 3]; 3]; 3]);
+    for (column, dst) in solution
+        .as_chunks::<27>()
+        .0
+        .iter()
+        .zip(out.as_flattened_mut().as_flattened_mut())
+    {
+        *dst = *column;
+    }
+    Ok(out)
 }
