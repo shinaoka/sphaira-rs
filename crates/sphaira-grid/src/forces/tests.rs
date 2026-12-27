@@ -29,6 +29,7 @@ use sphaira_twocenter::{
     compute_pair_energy, compute_pair_energy_forces, compute_screening_factors,
 };
 
+mod atomic_xc_stress;
 pub(super) mod late_failure;
 
 fn dft_data_dir() -> std::path::PathBuf {

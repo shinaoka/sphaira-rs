@@ -1,4 +1,4 @@
-//! Cartesian derivative helpers shared by the two-center force kernels.
+//! Cartesian derivative helpers shared by the two-center force and stress kernels.
 //!
 //! The radial derivative of the two-center integrals uses `j_L'(x)`
 //! (`two-center-overlap-kinetic.md`, "Derivatives with respect to the interatomic vector";
@@ -35,4 +35,18 @@ pub(crate) fn spherical_bessel_j_derivative(l: usize, x: f64) -> f64 {
     let jl = spherical_bessel_j(l, x);
     let jlp1 = spherical_bessel_j(l + 1, x);
     (l as f64) * jl / x - jlp1
+}
+
+/// Adds the strain derivative `(∂U/∂τ_γ) τ_η` of a function of one interatomic vector `τ` to
+/// `stress[γ][η]` (`energy-force.md`, "Stress": "Definition").
+pub(crate) fn strain_derivative_add_into(
+    stress: &mut [[f64; 3]; 3],
+    du_dtau: [f64; 3],
+    tau: [f64; 3],
+) {
+    for (row, &g) in stress.iter_mut().zip(&du_dtau) {
+        for (x, &t) in row.iter_mut().zip(&tau) {
+            *x += g * t;
+        }
+    }
 }

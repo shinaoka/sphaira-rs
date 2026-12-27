@@ -22,6 +22,11 @@
 //!    `-ΔV Σ_p v^CA(n̂) ∇n̂_K` and the atom-centred quadrature pair forces
 //!    `+∫ n̂_I (dε^CA/dn) ∇n̂_J` on `J` (opposite on `I`), where `n̂ = n^a + n^pcc`.
 //!
+//! The functions of item 5 have variants that return the stress in the same pass
+//! ([`compute_atomic_xc_grid_term_forces_and_stress`] and
+//! [`compute_atomic_xc_quadrature_term_forces_and_stress`]; `energy-force.md`, "Stress", row
+//! "Atomic-density correction").
+//!
 //! Grid potentials are brought to the atom spheres with the existing [`SpherePlan::gather_into`]
 //! plan. Gradients of `n^a`, `n^{pcc}`, and `V_NA` are derivatives of the same radial
 //! interpolants that build the fields; orbital gradients are evaluated on the fly from the
@@ -46,10 +51,24 @@ use crate::field::{RealField, check_comm};
 use crate::plans::SpherePlan;
 use crate::spec::vec_norm;
 use crate::spheres::{AtomSpheres, eval_species_orbitals_at, eval_species_orbitals_gradient_batch};
-use crate::xc::{AtomicXcQuadrature, LDA_CA_DENSITY_THRESHOLD, LebedevRule, eval_lda_ca_pz};
+use crate::xc::{
+    AtomicXcQuadrature, LDA_CA_DENSITY_THRESHOLD, LebedevRule, compute_atomic_xc_grid_term,
+    eval_lda_ca_pz,
+};
 
 #[cfg(test)]
 pub(crate) mod tests;
+
+/// Forces and stress of one energy term, evaluated in the same pass (`energy-force.md`, "Stress",
+/// "Relation to the force kernels").
+#[derive(Clone, Debug, PartialEq)]
+pub struct ForcesAndStress {
+    /// `F_K = -∂U/∂R_K` (Hartree/bohr) of each atom in `Structure` order.
+    pub forces: Vec<[f64; 3]>,
+    /// `stress[γ][η] = Σ_γη = ∂U/∂ε_γη` in Hartree: not divided by the cell volume, and not
+    /// symmetrized (the book symmetrizes the total).
+    pub stress: [[f64; 3]; 3],
+}
 
 /// Radial gradient `(df/dr) * (disp / |disp|)` of a radial function evaluated at `disp`.
 #[inline]
@@ -153,6 +172,23 @@ fn allreduce_forces<C: Comm>(comm: &C, local: Vec<[f64; 3]>) -> Vec<[f64; 3]> {
     let mut global = vec![0.0f64; 3 * n_atoms];
     comm.allreduce_ordered(&flat, &mut global);
     global.as_chunks::<3>().0.to_vec()
+}
+
+/// Adds `a_γ b_η` to `stress[γ][η]`.
+#[inline]
+fn add_outer(stress: &mut [[f64; 3]; 3], a: [f64; 3], b: [f64; 3]) {
+    for (row, &a_g) in stress.iter_mut().zip(&a) {
+        for (dst, &b_h) in row.iter_mut().zip(&b) {
+            *dst += a_g * b_h;
+        }
+    }
+}
+
+/// Deterministic ordered all-reduce of a stress tensor.
+fn allreduce_stress<C: Comm>(comm: &C, local: &[[f64; 3]; 3]) -> [[f64; 3]; 3] {
+    let mut global = [[0.0f64; 3]; 3];
+    comm.allreduce_ordered(local.as_flattened(), global.as_flattened_mut());
+    global
 }
 
 /// Validates the communicator, sphere plan, and sphere geometry shared by all force kernels.
@@ -729,6 +765,77 @@ pub fn compute_atomic_xc_grid_term_forces<C: Comm>(
     atomic_density: &RealField,
     pcc_density: &RealField,
 ) -> Result<Vec<[f64; 3]>, GridError> {
+    let local = atomic_xc_grid_term_local(
+        comm,
+        structure,
+        tables,
+        spheres,
+        plan,
+        atomic_density,
+        pcc_density,
+    )?;
+    Ok(allreduce_forces(comm, local.forces))
+}
+
+/// Forces and stress of the grid term `-E_xc^{grid,0}` of the atomic-density XC correction, in one
+/// pass over the atom spheres (`energy-force.md`, "Stress", row "Atomic-density correction", grid
+/// part; `grid-poisson-xc.md` §4.7):
+///
+/// ```text
+/// Σ_γη = -δ_γη ΔV Σ_p n̂ ε^CA(n̂) - ΔV Σ_p v^CA(n̂) ∂n̂/∂ε_γη,
+/// ∂n̂/∂ε_γη = Σ_K ∂_γ n̂_K(r_p - R_K) (r_p - R_K)_η.
+/// ```
+///
+/// The grid points and the grid origin are strained together with the cell and the atoms, at fixed
+/// division numbers. `r_p - R_K` is the vector to the periodic image that the sphere point belongs
+/// to. The gradient is that of the VPS-table interpolant (`grid-poisson-xc.md` §4.7 rule 1).
+///
+/// The result is replicated on every rank. The forces are bitwise those of
+/// [`compute_atomic_xc_grid_term_forces`].
+///
+/// # Errors
+///
+/// Those of [`compute_atomic_xc_grid_term_forces`].
+pub fn compute_atomic_xc_grid_term_forces_and_stress<C: Comm>(
+    comm: &C,
+    structure: &Structure,
+    tables: &[SpeciesGridTables],
+    spheres: &AtomSpheres,
+    plan: &SpherePlan,
+    atomic_density: &RealField,
+    pcc_density: &RealField,
+) -> Result<ForcesAndStress, GridError> {
+    let local = atomic_xc_grid_term_local(
+        comm,
+        structure,
+        tables,
+        spheres,
+        plan,
+        atomic_density,
+        pcc_density,
+    )?;
+    let forces = allreduce_forces(comm, local.forces);
+    let mut stress = allreduce_stress(comm, &local.stress);
+    // Volume term: the energy itself. The ranks agreed above on everything this call validates, so
+    // no rank returns before its reduction.
+    let grid_energy = compute_atomic_xc_grid_term(comm, atomic_density, pcc_density)?;
+    for (axis, row) in stress.iter_mut().enumerate() {
+        row[axis] -= grid_energy;
+    }
+    Ok(ForcesAndStress { forces, stress })
+}
+
+/// This rank's share of the forces of [`compute_atomic_xc_grid_term_forces`] and of the
+/// moving-density part of the stress (no volume term). Collective: validates, then gathers `n̂`.
+fn atomic_xc_grid_term_local<C: Comm>(
+    comm: &C,
+    structure: &Structure,
+    tables: &[SpeciesGridTables],
+    spheres: &AtomSpheres,
+    plan: &SpherePlan,
+    atomic_density: &RealField,
+    pcc_density: &RealField,
+) -> Result<ForcesAndStress, GridError> {
     let valid = (|| {
         validate_force_plan(comm, spheres, plan)?;
         validate_constant_inputs(structure, tables, spheres, plan)?;
@@ -785,6 +892,7 @@ pub fn compute_atomic_xc_grid_term_forces<C: Comm>(
 
     let dv = spheres.spec().voxel_volume();
     let mut forces = vec![[0.0; 3]; structure.n_atoms()];
+    let mut stress = [[0.0f64; 3]; 3];
     for (li, &atom) in spheres.local_atoms().iter().enumerate() {
         let table = &tables[structure.species(atom).index()];
         let range = spheres.atom_range(li);
@@ -807,10 +915,11 @@ pub fn compute_atomic_xc_grid_term_forces<C: Comm>(
             force[0] += w * grad[0];
             force[1] += w * grad[1];
             force[2] += w * grad[2];
+            add_outer(&mut stress, [w * grad[0], w * grad[1], w * grad[2]], disp);
         }
         forces[atom.index()] = force;
     }
-    Ok(allreduce_forces(comm, forces))
+    Ok(ForcesAndStress { forces, stress })
 }
 
 /// Force on every atom from the atom-centred quadrature term of the atomic-density XC correction
@@ -849,6 +958,71 @@ pub fn compute_atomic_xc_quadrature_term_forces<C: Comm>(
     tables: &[SpeciesGridTables],
     quadrature: AtomicXcQuadrature,
 ) -> Result<Vec<[f64; 3]>, GridError> {
+    let local = atomic_xc_quadrature_term_local(
+        comm,
+        structure,
+        graph,
+        atom_partition,
+        tables,
+        quadrature,
+    )?;
+    Ok(allreduce_forces(comm, local.forces))
+}
+
+/// Forces and stress of the atom-centred quadrature term `E_xc^(0)` of the atomic-density XC
+/// correction, in one pass over the quadrature points (`energy-force.md`, "Stress", row
+/// "Atomic-density correction", atom-centered part; `grid-poisson-xc.md` §4.7):
+///
+/// ```text
+/// Σ_γη = Σ_I Σ_{(J,L)≠(I,0)} (∂E_I/∂τ_γ) τ_η,   τ = R_J + L - R_I,
+/// ∂E_I/∂τ_γ = -∫ n̂_I(x) (dε^CA/dn) ∂_γ n̂_J(x - τ) d³x.
+/// ```
+///
+/// The quadrature sphere around `I` is not strained; only the vectors `τ` to the neighbours
+/// change. There is therefore no volume term. The neighbours include the periodic images of `I`,
+/// which exert no force but do contribute to the stress. The gradient is that of the PAO-grid
+/// partial-core interpolant (`grid-poisson-xc.md` §4.7 rule 2).
+///
+/// The result is replicated on every rank. The forces are bitwise those of
+/// [`compute_atomic_xc_quadrature_term_forces`]. The stress is symmetric only up to the error of
+/// the angular quadrature, because a finite Lebedev rule is not rotationally invariant.
+///
+/// # Errors
+///
+/// Those of [`compute_atomic_xc_quadrature_term_forces`].
+pub fn compute_atomic_xc_quadrature_term_forces_and_stress<C: Comm>(
+    comm: &C,
+    structure: &Structure,
+    graph: &PairGraph,
+    atom_partition: &AtomPartition,
+    tables: &[SpeciesGridTables],
+    quadrature: AtomicXcQuadrature,
+) -> Result<ForcesAndStress, GridError> {
+    let local = atomic_xc_quadrature_term_local(
+        comm,
+        structure,
+        graph,
+        atom_partition,
+        tables,
+        quadrature,
+    )?;
+    Ok(ForcesAndStress {
+        forces: allreduce_forces(comm, local.forces),
+        stress: allreduce_stress(comm, &local.stress),
+    })
+}
+
+/// This rank's share of the forces and stress of
+/// [`compute_atomic_xc_quadrature_term_forces_and_stress`]. Collective: the ranks agree on the
+/// validation.
+fn atomic_xc_quadrature_term_local<C: Comm>(
+    comm: &C,
+    structure: &Structure,
+    graph: &PairGraph,
+    atom_partition: &AtomPartition,
+    tables: &[SpeciesGridTables],
+    quadrature: AtomicXcQuadrature,
+) -> Result<ForcesAndStress, GridError> {
     let prepared = (|| {
         if quadrature.n_radial == 0 {
             return Err(GridError::InvalidParameter {
@@ -897,8 +1071,11 @@ pub fn compute_atomic_xc_quadrature_term_forces<C: Comm>(
 
     let zero_cell = Cell::new([0, 0, 0]);
     let mut forces = vec![[0.0; 3]; structure.n_atoms()];
+    let mut stress = [[0.0f64; 3]; 3];
     let mut neighbors: Vec<([f64; 3], usize, f64, usize)> = Vec::new();
     let mut grad_buf: Vec<[f64; 3]> = Vec::new();
+    // `-∂E_I/∂τ` of each neighbour image of the current atom `I`.
+    let mut pair_forces: Vec<[f64; 3]> = Vec::new();
 
     for &atom_i in atom_partition.local_atoms(comm.rank()) {
         let sp_i = structure.species(atom_i).index();
@@ -927,6 +1104,8 @@ pub fn compute_atomic_xc_quadrature_term_forces<C: Comm>(
             continue;
         }
         grad_buf.resize(neighbors.len(), [0.0; 3]);
+        pair_forces.clear();
+        pair_forces.resize(neighbors.len(), [0.0; 3]);
 
         let half_rc = 0.5 * rc_i;
         for (&t_q, &w_q) in gl_rule.nodes().iter().zip(gl_rule.weights()) {
@@ -965,12 +1144,17 @@ pub fn compute_atomic_xc_quadrature_term_forces<C: Comm>(
                 // contraction-kernel-ok: scalar pair-force accumulation over quadrature points
                 // and neighbour images; no dense tensor contraction is involved.
                 for (idx, &(_, _, _, atom_j)) in neighbors.iter().enumerate() {
+                    let g = grad_buf[idx];
+                    let pair_force = &mut pair_forces[idx];
+                    pair_force[0] += w * g[0];
+                    pair_force[1] += w * g[1];
+                    pair_force[2] += w * g[2];
                     // A periodic image of the central atom moves with it, so its relative
-                    // displacement is constant and its pair force cancels.
+                    // displacement is constant and its pair force cancels. Under strain the
+                    // displacement does change, so the image counts for the stress above.
                     if atom_j == atom_i.index() {
                         continue;
                     }
-                    let g = grad_buf[idx];
                     forces[atom_j][0] += w * g[0];
                     forces[atom_j][1] += w * g[1];
                     forces[atom_j][2] += w * g[2];
@@ -980,6 +1164,9 @@ pub fn compute_atomic_xc_quadrature_term_forces<C: Comm>(
                 }
             }
         }
+        for (&(tau, ..), f) in neighbors.iter().zip(&pair_forces) {
+            add_outer(&mut stress, [-f[0], -f[1], -f[2]], tau);
+        }
     }
-    Ok(allreduce_forces(comm, forces))
+    Ok(ForcesAndStress { forces, stress })
 }

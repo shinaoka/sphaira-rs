@@ -18,7 +18,7 @@ target accuracy is the `Uele` term of the collinear-spin HMn fixture (sphaira-rs
 - `sphaira-atomdata`: PAO and VPS readers, radial tables, spherical Bessel transforms, real spherical harmonics.
 - `sphaira-structure`, `sphaira-blocks`: structure, pair graph, k-point mesh, partitions, distributed block matrices.
 - `sphaira-twocenter`: `S`, `T`, `V_NL`, `V_NA` (projector expansion), `H0` and the screened pair energies
-  `Ucore`, `UH0`.
+  `Ucore`, `UH0`, with the forces and the strain derivative (stress) of these terms.
 - `sphaira-grid`: grid specification, partition, fields, atom spheres, communication plans and constant fields.
 - `sphaira-scf`: Bloch sums, eigenproblem (real `Cluster` and complex `Band`), occupations, density matrix,
   `Simple`, `RMM-DIIS`, `Kerker` and `RMM-DIISK` mixing, total energy, the `Scf` driver and the total forces.
