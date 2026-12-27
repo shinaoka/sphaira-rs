@@ -71,11 +71,19 @@ The criterion of sphaira-rs#8 is these three total energies, in single-precision
 `1e-7` Ha gate. The band energy `Uele` of HMn remains a follow-up issue
 ([substrate#10](https://github.com/shinaoka/ab-initio-common-rust-substrate/issues/10)).
 
-The correlation of `LSDA-PW` and `GGA-PBE` clamps `ζ` at `±0.99` by default: `ζ > 0.99` becomes `0.99` and
-`ζ < -0.99` becomes `-0.99`, so exchanging up and down leaves the energy unchanged and swaps the spin channels of the
-potentials. The book §4.3 asymmetric rule (`ζ > 0.99` becomes `0.99`, and only `ζ < -1` becomes `-0.99`) is selected
-explicitly with `--zeta-clamp reference` (`ZetaClampRule::Reference` in the library) for comparison with the reference;
-the fixture tests select it. `LSDA-CA` is unchanged.
+The correlation of `LSDA-PW` and `GGA-PBE` uses a symmetric bound on `ζ` by default: `ζ > bound` becomes `bound` and
+`ζ < -bound` becomes `-bound`, so exchanging up and down leaves the energy unchanged and swaps the spin channels of
+the potentials. The bound is a parameter of the rule, defaulting to `0.999999` (`DEFAULT_ZETA_BOUND`,
+`ZetaClampRule::default()`, printed as `Zeta clamp: symmetric 0.999999`). Where the bound acts, the `ζ`-derivative
+term of the correlation potential is dropped, so the potential is the derivative of the energy actually evaluated.
+The formulas are finite at `ζ = ±1`, and a bound close to 1 keeps fully polarized regions close to the unclamped
+energy: relative to a bound of 1, the H atom `Utot` changes by less than `2e-6` Ha with the default, whereas the old
+`0.99` bound shifted it by about `-0.6 mHa` for `LSDA-PW` and `-0.1 mHa` for `GGA-PBE` (issue #114). Select another
+bound with `--zeta-clamp symmetric:<bound>` on the CLI or `ZetaClampRule::symmetric(bound)` in the library, for
+example `--zeta-clamp symmetric:0.99` for the former bound. The book §4.3 asymmetric rule (`ζ > 0.99` becomes `0.99`,
+and only `ζ < -1` becomes `-0.99`) is selected explicitly with `--zeta-clamp reference`
+(`ZetaClampRule::Reference` in the library) for comparison with the reference; the fixture tests select it.
+`LSDA-CA` is unchanged.
 
 ### Forces
 

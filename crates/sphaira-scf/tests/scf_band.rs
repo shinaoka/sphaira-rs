@@ -54,7 +54,7 @@ fn band_params(method: MixingMethod, kgrid: [usize; 3], kgrid_method: KGridMetho
         vna_projector: true,
         vna_overlap_precision: VnaOverlapPrecision::F32,
         orbital_precision: OrbitalPrecision::F64,
-        zeta_clamp: ZetaClampRule::Symmetric,
+        zeta_clamp: ZetaClampRule::default(),
         mixing: MixingParams {
             method,
             init_weight: 0.3,

@@ -173,7 +173,7 @@ fn gga_same_partition_different_fit_step_vector_returns_grid_mismatch() {
             &density,
             &pcc,
             Some((&halo, fit)),
-            ZetaClampRule::Symmetric,
+            ZetaClampRule::default(),
         )
     };
     assert!(evaluate(&matching_fit).is_ok());
@@ -255,7 +255,7 @@ fn gga_pbe_two_pass_potential_matches_discrete_variational_derivative_on_skewed_
         &dens,
         &pcc,
         Some((&halo, &fit)),
-        ZetaClampRule::Symmetric,
+        ZetaClampRule::default(),
     )
     .unwrap();
     let analytic_dir_deriv =
@@ -273,7 +273,7 @@ fn gga_pbe_two_pass_potential_matches_discrete_variational_derivative_on_skewed_
         &dens_p,
         &pcc,
         Some((&halo, &fit)),
-        ZetaClampRule::Symmetric,
+        ZetaClampRule::default(),
     )
     .unwrap()
     .grid_energy
@@ -284,7 +284,7 @@ fn gga_pbe_two_pass_potential_matches_discrete_variational_derivative_on_skewed_
         &dens_m,
         &pcc,
         Some((&halo, &fit)),
-        ZetaClampRule::Symmetric,
+        ZetaClampRule::default(),
     )
     .unwrap()
     .grid_energy
@@ -348,7 +348,7 @@ fn distributed_xc_grid_matches_across_ranks_including_empty_ranks_and_is_bitwise
             &d1,
             &pcc1,
             None,
-            ZetaClampRule::Symmetric,
+            ZetaClampRule::default(),
         )
         .is_err()
     );
@@ -359,7 +359,7 @@ fn distributed_xc_grid_matches_across_ranks_including_empty_ranks_and_is_bitwise
             &d1,
             &pcc1,
             None,
-            ZetaClampRule::Symmetric,
+            ZetaClampRule::default(),
         )
         .is_err()
     );
@@ -370,7 +370,7 @@ fn distributed_xc_grid_matches_across_ranks_including_empty_ranks_and_is_bitwise
         &d1,
         &pcc1,
         Some((&halo1, &fit)),
-        ZetaClampRule::Symmetric,
+        ZetaClampRule::default(),
     )
     .unwrap();
     let ref_ca = compute_xc_grid(
@@ -379,7 +379,7 @@ fn distributed_xc_grid_matches_across_ranks_including_empty_ranks_and_is_bitwise
         &d1,
         &pcc1,
         None,
-        ZetaClampRule::Symmetric,
+        ZetaClampRule::default(),
     )
     .unwrap();
 
@@ -421,7 +421,7 @@ fn distributed_xc_grid_matches_across_ranks_including_empty_ranks_and_is_bitwise
                     &d,
                     &pcc,
                     Some((&halo, &fit_c)),
-                    ZetaClampRule::Symmetric,
+                    ZetaClampRule::default(),
                 )
                 .unwrap();
                 let ca = compute_xc_grid(
@@ -430,7 +430,7 @@ fn distributed_xc_grid_matches_across_ranks_including_empty_ranks_and_is_bitwise
                     &d,
                     &pcc,
                     None,
-                    ZetaClampRule::Symmetric,
+                    ZetaClampRule::default(),
                 )
                 .unwrap();
                 let vu = pbe.v_xc.gather_full(comm, Spin::new(0)).unwrap();

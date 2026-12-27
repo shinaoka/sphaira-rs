@@ -85,8 +85,9 @@ pub struct ScfParams {
     /// Precision of the orbital values on the grid; `F32` is the reference's storage.
     pub orbital_precision: OrbitalPrecision,
     /// `ζ` clamp rule for `LSDA-PW` and `GGA-PBE` correlation (`grid-poisson-xc.md` §4.3).
-    /// Defaults to [`ZetaClampRule::Symmetric`]; select [`ZetaClampRule::Reference`] for
-    /// comparisons with the reference fixtures. Ignored by `LDA` and `LSDA-CA`.
+    /// Defaults to the symmetric rule with bound [`sphaira_grid::DEFAULT_ZETA_BOUND`]; select
+    /// [`ZetaClampRule::Reference`] for comparisons with the reference fixtures. Ignored by
+    /// `LDA` and `LSDA-CA`.
     pub zeta_clamp: ZetaClampRule,
     /// `scf.Mixing.*`.
     pub mixing: MixingParams,
