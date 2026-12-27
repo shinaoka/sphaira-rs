@@ -291,3 +291,107 @@ fn prints_forces_and_their_terms_with_a_fixed_grid_origin() {
     }
     assert!(!run("off").contains("Forces"));
 }
+
+/// The three rows of the tensor `title`.
+fn tensor(stdout: &str, title: &str) -> [[f64; 3]; 3] {
+    let rows: Vec<[f64; 3]> = stdout
+        .lines()
+        .skip_while(|line| line.trim() != title)
+        .skip(1)
+        .take(3)
+        .map(|line| {
+            let row: Vec<f64> = line
+                .split_whitespace()
+                .map(|w| w.parse().unwrap())
+                .collect();
+            row.try_into().unwrap()
+        })
+        .collect();
+    rows.try_into()
+        .unwrap_or_else(|_| panic!("no tensor `{title}` in:\n{stdout}"))
+}
+
+#[test]
+fn prints_the_stress_only_with_the_keyword_and_its_terms_on_request() {
+    let run = |name: &str, extra: &str, options: &[&str]| {
+        let deck = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+        std::fs::write(&deck, DECK.replace("MAXITER", "20") + extra).unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_sphaira-cli"))
+            .arg(&deck)
+            .arg("--data")
+            .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/DFT_DATA19"))
+            .args(options)
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let title = "Stress tensor Sigma/Omega (Hartree/bohr^3)";
+    let on = "scf.stress.tensor on\n";
+    let off = run("h2_stress_off.dat", "", &["--stress", "terms"]);
+    assert!(!off.contains("Stress"), "{off}");
+    let total = run("h2_stress.dat", on, &["--forces", "off"]);
+    assert!(!total.contains("Stress term"), "{total}");
+    assert!(!total.contains("Forces"), "{total}");
+
+    let stdout = run("h2_stress_terms.dat", on, &["--stress", "terms"]);
+    assert!(!stdout.contains("WARNING"), "{stdout}");
+    assert!(stdout.contains("Total force"), "{stdout}");
+    let per_volume = tensor(&stdout, title);
+    assert_eq!(per_volume, tensor(&total, title));
+    let titles: Vec<&str> = stdout
+        .lines()
+        .map(str::trim)
+        .filter(|line| line.starts_with("Stress term "))
+        .collect();
+    assert_eq!(titles.len(), 14, "{stdout}");
+    let mut sum = [[0.0; 3]; 3];
+    for title in titles {
+        let term = tensor(&stdout, title);
+        for (x, v) in sum.as_flattened_mut().iter_mut().zip(term.as_flattened()) {
+            *x += v;
+        }
+    }
+    let volume = 12.0f64.powi(3);
+    for g in 0..3 {
+        for e in 0..3 {
+            let expected = 0.5 * (sum[g][e] + sum[e][g]) / volume;
+            assert!((per_volume[g][e] - expected).abs() < 1e-13, "{stdout}");
+        }
+    }
+    let pressure = stdout
+        .lines()
+        .find_map(|line| {
+            line.trim()
+                .strip_prefix("Pressure (GPa)")?
+                .trim()
+                .parse::<f64>()
+                .ok()
+        })
+        .unwrap();
+    // 1 GPa = 3.398827e-5 Ha/bohr^3 (`geometry-md.md` §2).
+    let expected = -(per_volume[0][0] + per_volume[1][1] + per_volume[2][2]) / 3.0 / 3.398827e-5;
+    assert!((pressure - expected).abs() < 1e-8, "{pressure} {expected}");
+}
+
+#[test]
+fn warns_that_the_stress_of_an_unconverged_scf_is_not_reliable() {
+    let deck = Path::new(env!("CARGO_TARGET_TMPDIR")).join("h2_stress_unconverged.dat");
+    std::fs::write(
+        &deck,
+        DECK.replace("MAXITER", "1") + "scf.stress.tensor on\n",
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_sphaira-cli"))
+        .arg(&deck)
+        .arg("--data")
+        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/DFT_DATA19"))
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(output.status.code(), Some(2), "{stdout}");
+    for what in ["the forces are", "the stress is"] {
+        let warning = format!("WARNING: the SCF did not converge; {what} not reliable");
+        assert!(stdout.contains(&warning), "{stdout}");
+    }
+}

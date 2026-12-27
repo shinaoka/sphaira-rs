@@ -5,8 +5,9 @@ use std::path::Path;
 
 use sphaira_atomdata::{AtomDataError, SpeciesData};
 use sphaira_comm::{Comm, SpeciesId};
-use sphaira_grid::{GridError, GridSpec, OrbitalPrecision, ZetaClampRule};
-use sphaira_scf::{Forces, IterationRecord, Scf, ScfError, ScfParams, ScfResult};
+use sphaira_grid::{GgaStressForm, GridError, GridSpec, OrbitalPrecision, ZetaClampRule};
+use sphaira_scf::{Forces, IterationRecord, Scf, ScfError, ScfParams, ScfResult, Stress};
+use sphaira_structure::units::GPA_IN_HARTREE_PER_BOHR3;
 use sphaira_structure::{Structure, StructureError};
 use sphaira_twocenter::VnaOverlapPrecision;
 use thiserror::Error;
@@ -155,6 +156,16 @@ pub enum ForceOutput {
     Terms,
 }
 
+/// What [`run_scf`] writes about the stress, which is computed only with `scf.stress.tensor on`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum StressOutput {
+    /// The total stress and the pressure.
+    #[default]
+    Total,
+    /// The total stress, the pressure and every term.
+    Terms,
+}
+
 /// Options of [`run_scf`] that are not part of the input file.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct RunOptions {
@@ -164,6 +175,10 @@ pub struct RunOptions {
     pub zeta_clamp: ZetaClampRule,
     /// Force output.
     pub forces: ForceOutput,
+    /// Stress output.
+    pub stress: StressOutput,
+    /// Form of the GGA gradient term of the stress.
+    pub gga_stress: GgaStressForm,
 }
 
 /// Result of [`run_scf`].
@@ -173,6 +188,30 @@ pub struct RunResult {
     pub scf: ScfResult,
     /// Forces; `None` with [`ForceOutput::Off`].
     pub forces: Option<Forces>,
+    /// Stress; `None` with `scf.stress.tensor off`.
+    pub stress: Option<Stress>,
+}
+
+/// Warns when `what` (the forces or the stress) is not the derivative of the free energy.
+fn write_derivative_warnings(
+    out: &mut impl Write,
+    result: &ScfResult,
+    what: &str,
+) -> std::io::Result<()> {
+    if !result.converged {
+        writeln!(
+            out,
+            "WARNING: the SCF did not converge; {what} not reliable"
+        )?;
+    }
+    if result.overlap_modified > 0 {
+        writeln!(
+            out,
+            "WARNING: {} negative eigenvalue(s) of the overlap matrix were replaced; the Pulay term does not hold and {what} not a derivative of the energy",
+            result.overlap_modified
+        )?;
+    }
+    Ok(())
 }
 
 fn write_forces(
@@ -186,19 +225,7 @@ fn write_forces(
         out,
         "\nForces (Hartree/bohr): -dA/dR with A = Utot - T*S; the net force is not removed"
     )?;
-    if !result.converged {
-        writeln!(
-            out,
-            "WARNING: the SCF did not converge; the forces are not reliable"
-        )?;
-    }
-    if result.overlap_modified > 0 {
-        writeln!(
-            out,
-            "WARNING: {} negative eigenvalue(s) of the overlap matrix were replaced; the Pulay term does not hold and the forces are not derivatives of the energy",
-            result.overlap_modified
-        )?;
-    }
+    write_derivative_warnings(out, result, "the forces are")?;
     let mut table = |title: &str, values: &[[f64; 3]]| -> std::io::Result<()> {
         writeln!(out, "  {title}")?;
         for (i, [x, y, z]) in values.iter().enumerate() {
@@ -219,6 +246,50 @@ fn write_forces(
     }
     let [x, y, z] = forces.net();
     writeln!(out, "  Net force     {x:18.12} {y:18.12} {z:18.12}")
+}
+
+fn write_tensor(out: &mut impl Write, title: &str, tensor: &[[f64; 3]; 3]) -> std::io::Result<()> {
+    writeln!(out, "  {title}")?;
+    for [x, y, z] in tensor {
+        writeln!(out, "  {x:20.14} {y:20.14} {z:20.14}")?;
+    }
+    Ok(())
+}
+
+fn write_stress(
+    out: &mut impl Write,
+    structure: &Structure,
+    result: &ScfResult,
+    stress: &Stress,
+    terms: bool,
+) -> std::io::Result<()> {
+    writeln!(
+        out,
+        "\nStress: Sigma = dA/d(strain) with A = Utot - T*S; positive when the cell wants to shrink"
+    )?;
+    write_derivative_warnings(out, result, "the stress is")?;
+    write_tensor(
+        out,
+        "Stress tensor Sigma/Omega (Hartree/bohr^3)",
+        &stress.per_volume(structure),
+    )?;
+    let pressure = stress.pressure(structure);
+    writeln!(
+        out,
+        "  Pressure (GPa) {:18.10}",
+        pressure / GPA_IN_HARTREE_PER_BOHR3
+    )?;
+    if terms {
+        writeln!(
+            out,
+            "  Terms: Sigma (Hartree), not symmetrized; cell volume {:.12} bohr^3",
+            structure.volume()
+        )?;
+        for (label, tensor) in stress.terms() {
+            write_tensor(out, &format!("Stress term {label}"), tensor)?;
+        }
+    }
+    Ok(())
 }
 
 /// A writer that never fails: it keeps the first error of `inner` and drops all later output.
@@ -247,7 +318,7 @@ impl<W: Write> Write for DeferredErrors<'_, W> {
 }
 
 /// Runs the SCF of `input` with the data files under `data`, writing per-iteration lines, the
-/// energy decomposition and the forces to `out`. Collective; every rank writes to its own `out`.
+/// energy decomposition, the forces and the stress to `out`. Collective; every rank writes to its own `out`.
 ///
 /// # Errors
 ///
@@ -297,6 +368,8 @@ fn run_and_report<C: Comm, W: Write>(
         precision,
         zeta_clamp,
         forces: force_output,
+        stress: stress_output,
+        gga_stress,
     } = options;
     let system = agree_result(comm, System::load(input, data))?;
     let mut scf = Scf::new(
@@ -400,17 +473,26 @@ fn run_and_report<C: Comm, W: Write>(
             }
         }
     }
-    let forces = match force_output {
-        ForceOutput::Off => None,
-        ForceOutput::Total | ForceOutput::Terms => {
-            let forces = scf.forces(&result, comm)?;
-            let terms = force_output == ForceOutput::Terms;
-            write_forces(out, input, &result, &forces, terms)?;
-            Some(forces)
-        }
+    let (forces, stress) = if input.stress_tensor {
+        let (forces, stress) = scf.forces_and_stress(&result, gga_stress, comm)?;
+        (Some(forces), Some(stress))
+    } else if force_output == ForceOutput::Off {
+        (None, None)
+    } else {
+        (Some(scf.forces(&result, comm)?), None)
     };
+    let forces = forces.filter(|_| force_output != ForceOutput::Off);
+    if let Some(forces) = &forces {
+        let terms = force_output == ForceOutput::Terms;
+        write_forces(out, input, &result, forces, terms)?;
+    }
+    if let Some(stress) = &stress {
+        let terms = stress_output == StressOutput::Terms;
+        write_stress(out, &system.structure, &result, stress, terms)?;
+    }
     Ok(RunResult {
         scf: result,
         forces,
+        stress,
     })
 }

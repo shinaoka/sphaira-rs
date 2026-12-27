@@ -1,22 +1,30 @@
 //! `sphaira-cli <input.dat> [--data <DFT_DATA19>] [--orbital-precision f64|f32]
-//! [--zeta-clamp symmetric|reference] [--forces total|terms|off]`.
+//! [--zeta-clamp symmetric|reference] [--forces total|terms|off] [--stress total|terms]
+//! [--gga-stress exact|covariant]`.
 //!
 //! The data directory holds `PAO/` and `VPS/`; without `--data` it is `DATA.PATH` of the input,
 //! else `../DFT_DATA19`. `f32` rounds grid orbital values to single precision, as the reference
 //! stores them (`grid-poisson-xc.md` §5.2). `--zeta-clamp` selects the `LSDA-PW`/`GGA-PBE`
 //! correlation `ζ` clamp (`grid-poisson-xc.md` §4.3): `symmetric` (default) or `reference` (the
 //! book's asymmetric rule, for comparison with the reference). `--forces` prints the total
-//! force on every atom (`total`, default), also every term (`terms`), or nothing (`off`). Exit code
-//! 2 means the SCF did not converge.
+//! force on every atom (`total`, default), also every term (`terms`), or nothing (`off`).
+//!
+//! The stress is computed with `scf.stress.tensor on` in the input; the two stress options only
+//! change how. `--stress` prints the total and the pressure (`total`, default), also every term
+//! (`terms`). `--gga-stress` selects the exact derivative of the energy (`exact`, default) or the
+//! textbook form of the GGA term (`covariant`, for comparison with the reference; `energy-force.md`,
+//! "Contributions of each term").
+//!
+//! Exit code 2 means the SCF did not converge.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use sphaira_cli::{CliError, ForceOutput, Input, RunOptions, run_scf};
+use sphaira_cli::{CliError, ForceOutput, Input, RunOptions, StressOutput, run_scf};
 use sphaira_comm::SelfComm;
-use sphaira_grid::{OrbitalPrecision, ZetaClampRule};
+use sphaira_grid::{GgaStressForm, OrbitalPrecision, ZetaClampRule};
 
-const USAGE: &str = "usage: sphaira-cli <input.dat> [--data <DFT_DATA19>] [--orbital-precision f64|f32] [--zeta-clamp symmetric|reference] [--forces total|terms|off]";
+const USAGE: &str = "usage: sphaira-cli <input.dat> [--data <DFT_DATA19>] [--orbital-precision f64|f32] [--zeta-clamp symmetric|reference] [--forces total|terms|off] [--stress total|terms] [--gga-stress exact|covariant]";
 
 struct Args {
     input: PathBuf,
@@ -51,6 +59,20 @@ fn args() -> Option<Args> {
                     "total" => ForceOutput::Total,
                     "terms" => ForceOutput::Terms,
                     "off" => ForceOutput::Off,
+                    _ => return None,
+                }
+            }
+            Some("--stress") => {
+                options.stress = match words.next()?.to_str()? {
+                    "total" => StressOutput::Total,
+                    "terms" => StressOutput::Terms,
+                    _ => return None,
+                }
+            }
+            Some("--gga-stress") => {
+                options.gga_stress = match words.next()?.to_str()? {
+                    "exact" => GgaStressForm::Exact,
+                    "covariant" => GgaStressForm::Covariant,
                     _ => return None,
                 }
             }

@@ -19,8 +19,9 @@ fn stress() -> Stress {
         hartree_kernel: term(9),
         gga_gradient: term(10),
         atomic_xc_grid: term(11),
-        atomic_xc_quadrature: term(12),
-        pair: term(13),
+        atomic_xc_volume: term(12),
+        atomic_xc_quadrature: term(13),
+        pair: term(14),
         total: [[f64::NAN; 3]; 3],
     }
     .with_total()
@@ -41,7 +42,7 @@ fn total_is_the_symmetrized_sum_of_all_terms() {
     let stress = stress();
     for g in 0..3 {
         for e in 0..3 {
-            let sum: f64 = (1..=13)
+            let sum: f64 = (1..=14)
                 .map(|n| ((7 * n + 3 * g + e) as f64).sin() + ((7 * n + 3 * e + g) as f64).sin())
                 .sum();
             assert!((stress.total[g][e] - 0.5 * sum).abs() < 1e-14);

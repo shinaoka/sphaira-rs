@@ -163,7 +163,7 @@ pub struct Scf<'a> {
     pub(crate) plan: SpherePlan,
     grid_partition: Arc<GridPartition>,
     pub(crate) fields: ConstantFields,
-    correction: AtomicXcCorrection,
+    pub(crate) correction: AtomicXcCorrection,
     pub(crate) halo: HaloPlan,
     pub(crate) fit: GradFit27,
     pub(crate) poisson: LocalPoissonSolver,

@@ -57,8 +57,10 @@ pub struct Stress {
     pub hartree_kernel: [[f64; 3]; 3],
     /// Change of the discrete density gradient at fixed grid values (GGA only).
     pub gga_gradient: [[f64; 3]; 3],
-    /// Grid term of the atomic-density XC correction, with its volume term.
+    /// Movement of the atomic densities in the grid term of the atomic-density XC correction.
     pub atomic_xc_grid: [[f64; 3]; 3],
+    /// Volume term `-δ_γη ΔV Σ_p n̂ ε^CA(n̂)` of that grid term.
+    pub atomic_xc_volume: [[f64; 3]; 3],
     /// Atom-centered quadrature term of the atomic-density XC correction.
     pub atomic_xc_quadrature: [[f64; 3]; 3],
     /// Screened pair energies `Ucore + UH0`.
@@ -69,7 +71,7 @@ pub struct Stress {
 
 impl Stress {
     /// `(label, tensor)` of every term, without the total. Not symmetrized.
-    pub fn terms(&self) -> [(&'static str, &[[f64; 3]; 3]); 13] {
+    pub fn terms(&self) -> [(&'static str, &[[f64; 3]; 3]); 14] {
         [
             ("Pulay", &self.pulay),
             ("Kinetic", &self.kinetic),
@@ -82,6 +84,7 @@ impl Stress {
             ("HartreeKernel", &self.hartree_kernel),
             ("GgaGradient", &self.gga_gradient),
             ("AtomicXcGrid", &self.atomic_xc_grid),
+            ("AtomicXcVolume", &self.atomic_xc_volume),
             ("AtomicXcQuadrature", &self.atomic_xc_quadrature),
             ("Ucore+UH0", &self.pair),
         ]
@@ -293,6 +296,13 @@ impl Scf<'_> {
             gga_form,
         )?;
 
+        // The kernel returns the movement and the volume term together.
+        let atomic_xc_volume = volume_stress(-self.correction.grid_energy);
+        let mut atomic_xc_grid = xc_grid.stress;
+        for (axis, row) in atomic_xc_grid.iter_mut().enumerate() {
+            row[axis] -= atomic_xc_volume[axis][axis];
+        }
+
         let stress = Stress {
             pulay: pulay.stress,
             kinetic: kinetic.stress,
@@ -304,7 +314,8 @@ impl Scf<'_> {
             grid_volume: volume_stress(grid_energy),
             hartree_kernel,
             gga_gradient,
-            atomic_xc_grid: xc_grid.stress,
+            atomic_xc_grid,
+            atomic_xc_volume,
             atomic_xc_quadrature: xc_quadrature.stress,
             pair: pair.stress,
             total: [[0.0; 3]; 3],
