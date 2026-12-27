@@ -209,6 +209,9 @@ Largest of the six components in Ha (`fixture_*_fd_check`, `f64` orbitals and pr
 | Graphite4 | `6.3e-7` | `5.1e-7` | `1.4e-4` |
 | GaAs | `3.0e-6` | `3.0e-7` | `5.5e-6` |
 
+The evidence is weakest for GaAs, where it rests on the step `1e-5` alone: at `1e-4` the reference is as close to the
+central differences (`2.8e-6`) as sphaira-rs. For the other four the reference deviates by nearly the same amount at both steps.
+
 This tests the total, not each term. The code and the gate are unchanged.
 `fixture_*_stress` gates all terms except those that deviate, and the total without them; it passes for the seven systems.
 `fixture_*_stress_known_gap` gates everything and fails for the last five.
