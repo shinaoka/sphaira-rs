@@ -20,12 +20,13 @@ use sphaira_grid::{
 use sphaira_structure::Structure;
 
 const TOLERANCE: f64 = 1e-12;
-const QUANTITIES: [&str; 5] = [
+const QUANTITIES: [&str; 6] = [
     "potential",
     "energy",
     "forward FFT",
     "inverse FFT",
     "reciprocal energy",
+    "Hartree stress",
 ];
 
 fn spec(divisions: [usize; 3]) -> Arc<GridSpec> {
@@ -90,7 +91,7 @@ fn check(
     process_grid: [usize; 2],
     config: PoissonConfig,
     spectrum: SpectrumKind,
-    worst: &mut [f64; 5],
+    worst: &mut [f64; 6],
 ) -> Result<(), GridError> {
     let spec = spec(divisions);
     let rank = comm.rank();
@@ -149,6 +150,36 @@ fn check(
             .all(|(a, b)| a.to_bits() == b.to_bits()),
         "repeatability"
     );
+
+    // Hartree stress: periodic kernel only, otherwise an error on every rank.
+    let want = local.hartree_stress(&SelfComm, &full1);
+    let got = dist.hartree_stress(comm, &mine1);
+    if config.cutoff == CoulombCutoff::None {
+        let (want, got) = (want?, got?);
+        let scale = want
+            .as_flattened()
+            .iter()
+            .fold(0.0f64, |m, v| m.max(v.abs()));
+        record(
+            &mut worst[5],
+            relative(got.as_flattened(), want.as_flattened(), scale, abs_real),
+        );
+        let again = dist.hartree_stress(comm, &mine1)?;
+        assert!(
+            got.as_flattened()
+                .iter()
+                .zip(again.as_flattened())
+                .all(|(a, b)| a.to_bits() == b.to_bits()),
+            "repeatability"
+        );
+    } else {
+        for result in [want, got] {
+            assert!(
+                matches!(result, Err(GridError::InvalidParameter { .. })),
+                "{result:?}"
+            );
+        }
+    }
 
     for n_spin in [1, 2] {
         // Forward transform into the reciprocal pencil.
@@ -247,6 +278,7 @@ fn check_one_rank_error(comm: &MpiComm) -> Result<(), GridError> {
     for result in [
         solver.solve(comm, &field).map(|_| ()),
         solver.forward_fft(comm, &field).map(|_| ()),
+        solver.hartree_stress(comm, &field).map(|_| ()),
     ] {
         match result {
             Err(GridError::InvalidParameter { .. }) if comm.rank() == 0 => {}
@@ -347,7 +379,7 @@ fn main() -> Result<(), GridError> {
         .map(|p0| [p0, p / p0])
         .collect();
 
-    let mut worst = [0.0f64; 5];
+    let mut worst = [0.0f64; 6];
     let mut cases = 0usize;
     for &divisions in &grids {
         for &process_grid in &process_grids {

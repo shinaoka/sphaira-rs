@@ -467,3 +467,59 @@ fn distributed_xc_grid_matches_across_ranks_including_empty_ranks_and_is_bitwise
         }
     }
 }
+
+#[test]
+fn grad_fit_27_strain_weights_match_strained_fit() {
+    for h in [
+        [[0.20, 0.0, 0.0], [0.07, 0.19, 0.0], [0.03, 0.05, 0.21]],
+        [[0.9, 0.05, -0.02], [0.17, 1.1, 0.06], [-0.1, 0.13, 0.7]],
+        [[0.04, 0.0, 0.0], [0.0, 0.05, 0.0], [0.0, 0.0, 0.03]],
+    ] {
+        let fit = GradFit27::from_step_vectors(h).unwrap();
+        let scale = max_finite_residual(fit.weights().as_flattened().iter().map(|w| w.abs()));
+        for gamma in 0..3 {
+            for eta in 0..3 {
+                let got = &fit.strain_weights()[gamma][eta];
+                // One component of a general strain: x_γ → x_γ + ε x_η.
+                let strained = |eps: f64| {
+                    let mut steps = h;
+                    for v in &mut steps {
+                        v[gamma] += eps * v[eta];
+                    }
+                    *GradFit27::from_step_vectors(steps).unwrap().weights()
+                };
+                let eps = 1e-5;
+                let (plus, minus) = (strained(eps), strained(-eps));
+                for a in 0..3 {
+                    let fd_error = max_finite_residual(
+                        (0..27)
+                            .map(|m| (got[a][m] - (plus[a][m] - minus[a][m]) / (2.0 * eps)).abs()),
+                    );
+                    assert!(
+                        fd_error < 1e-8 * scale,
+                        "h={h:?} [{gamma}][{eta}] a={a}: {fd_error:.3e}, scale {scale:.3e}"
+                    );
+                    if gamma == eta {
+                        let error = max_finite_residual((0..27).map(|m| {
+                            let want = if a == gamma {
+                                -fit.weights()[a][m]
+                            } else {
+                                0.0
+                            };
+                            (got[a][m] - want).abs()
+                        }));
+                        assert!(
+                            error < 1e-12 * scale,
+                            "h={h:?} diagonal {gamma}, a={a}: {error:.3e}, scale {scale:.3e}"
+                        );
+                    }
+                }
+            }
+        }
+        // A shear is not a rotation of the weights, even on the orthogonal grid.
+        let textbook_error = max_finite_residual(
+            (0..27).map(|m| (fit.strain_weights()[0][1][0][m] + fit.weights()[1][m]).abs()),
+        );
+        assert!(textbook_error > 0.1 * scale, "{textbook_error:.3e}");
+    }
+}
