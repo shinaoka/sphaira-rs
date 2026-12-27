@@ -30,7 +30,7 @@
 use std::sync::Arc;
 
 use sphaira_blocks::BlockMatrix;
-use sphaira_comm::{Cell, Comm, Spin};
+use sphaira_comm::{AtomId, Cell, Comm, Spin};
 use sphaira_structure::{AtomPartition, OrbitalLayout, PairGraph, Structure};
 
 use crate::derivative::strain_derivative_add_into;
@@ -48,6 +48,16 @@ use crate::overlap_kinetic::{
 #[cfg(test)]
 mod tests;
 
+/// Forces and stress of one energy term, from one pass over its pairs. Identical on every rank.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ForcesAndStress {
+    /// `F_K = -∂U/∂R_K` (Hartree/bohr) on every atom in `Structure` order.
+    pub forces: Vec<[f64; 3]>,
+    /// `Σ_γη = ∂U/∂ε_γη` (Hartree) as `stress[γ][η]`, with `γ` the direction of the derivative;
+    /// not symmetrized and not divided by the cell volume (`energy-force.md`, "Stress").
+    pub stress: [[f64; 3]; 3],
+}
+
 /// Rank-local sums of one energy term over the owned rows.
 struct DerivativeSums {
     /// Force on every atom.
@@ -64,20 +74,36 @@ impl DerivativeSums {
         }
     }
 
-    /// Adds `scale · (∂U/∂τ_γ) τ_η` to the stress, if requested.
-    fn add_stress(&mut self, scale: f64, du_dtau: [f64; 3], tau: [f64; 3]) {
+    /// Adds `(∂U/∂τ_γ) τ_η` to the stress, if requested.
+    fn add_stress(&mut self, du_dtau: [f64; 3], tau: [f64; 3]) {
         if let Some(stress) = &mut self.stress {
-            strain_derivative_add_into(stress, du_dtau.map(|g| scale * g), tau);
+            strain_derivative_add_into(stress, du_dtau, tau);
         }
+    }
+
+    /// Adds the derivative of an energy that depends on `τ = R_col + L - R_row`: the forces
+    /// `±∂U/∂τ` on the two atoms and the stress. For `row == col` (a periodic image) `τ = L` does
+    /// not depend on the atomic positions, so there is only the stress.
+    fn add_pair(&mut self, row: AtomId, col: AtomId, du_dtau: [f64; 3], tau: [f64; 3]) {
+        if row != col {
+            for (d, &g) in du_dtau.iter().enumerate() {
+                self.forces[row.index()][d] += g;
+                self.forces[col.index()][d] -= g;
+            }
+        }
+        self.add_stress(du_dtau, tau);
     }
 
     /// Deterministic ordered all-reduce of the forces and, if requested, the stress (zero
     /// otherwise), in one collective.
-    fn reduce<C: Comm>(self, comm: &C) -> (Vec<[f64; 3]>, [[f64; 3]; 3]) {
+    fn reduce<C: Comm>(self, comm: &C) -> ForcesAndStress {
         let n_atoms = self.forces.len();
         let mut stress = [[0.0f64; 3]; 3];
         if n_atoms == 0 {
-            return (Vec::new(), stress);
+            return ForcesAndStress {
+                forces: Vec::new(),
+                stress,
+            };
         }
         let mut flat = self.forces.into_flattened();
         if let Some(local) = &self.stress {
@@ -89,7 +115,10 @@ impl DerivativeSums {
         if self.stress.is_some() {
             stress.as_flattened_mut().copy_from_slice(rest);
         }
-        (forces.as_chunks::<3>().0.to_vec(), stress)
+        ForcesAndStress {
+            forces: forces.as_chunks::<3>().0.to_vec(),
+            stress,
+        }
     }
 }
 
@@ -225,7 +254,7 @@ fn two_center_derivatives<C: Comm>(
     weights: &BlockMatrix<f64>,
     term: TwoCenterTerm,
     with_stress: bool,
-) -> Result<(Vec<[f64; 3]>, [[f64; 3]; 3]), TwoCenterError> {
+) -> Result<ForcesAndStress, TwoCenterError> {
     let weights_name = match term {
         TwoCenterTerm::Overlap => "epsilon",
         TwoCenterTerm::Kinetic => "rho",
@@ -258,8 +287,7 @@ fn two_center_derivatives<C: Comm>(
         let cell = graph.pair_cell(pair);
         // τ_{IIL} = L is independent of the atomic positions: a periodic image gives no force, but
         // it is strained. The on-site block has τ = 0 and contributes to neither.
-        let same_atom = row_atom == col_atom;
-        if same_atom && (!with_stress || cell == zero_cell) {
+        if row_atom == col_atom && (!with_stress || cell == zero_cell) {
             continue;
         }
         let n_i = layout.atom_n_orbitals(row_atom);
@@ -293,13 +321,8 @@ fn two_center_derivatives<C: Comm>(
                     );
                 }
                 let c = contract_block_gradient(weights, local_idx, len, &ds_buf[..len], n_spin);
-                if !same_atom {
-                    for d in 0..3 {
-                        local.forces[row_atom.index()][d] -= c[d];
-                        local.forces[col_atom.index()][d] += c[d];
-                    }
-                }
-                local.add_stress(-1.0, c, tau);
+                // The Pulay term is the derivative of -g_s Σ ε S.
+                local.add_pair(row_atom, col_atom, c.map(|x| -x), tau);
             }
             TwoCenterTerm::Kinetic => {
                 {
@@ -321,13 +344,7 @@ fn two_center_derivatives<C: Comm>(
                     );
                 }
                 let c = contract_block_gradient(weights, local_idx, len, &dt_buf[..len], n_spin);
-                if !same_atom {
-                    for d in 0..3 {
-                        local.forces[row_atom.index()][d] += c[d];
-                        local.forces[col_atom.index()][d] -= c[d];
-                    }
-                }
-                local.add_stress(1.0, c, tau);
+                local.add_pair(row_atom, col_atom, c, tau);
             }
         }
     }
@@ -383,7 +400,7 @@ pub fn compute_pulay_forces<C: Comm>(
         TwoCenterTerm::Overlap,
         false,
     )
-    .map(|(forces, _)| forces)
+    .map(|d| d.forces)
 }
 
 /// Forces of [`compute_pulay_forces`] and the strain derivative of the same term (Hartree, not
@@ -393,7 +410,7 @@ pub fn compute_pulay_forces<C: Comm>(
 /// Σ_γη = -g_s Σ_σ Σ_pairs ε^σ_{Iα,Jβ}(L) ∂S_{Iα,Jβ}(L)/∂τ_γ τ_η
 /// ```
 ///
-/// Returns `(forces, stress)`; the forces are bitwise those of [`compute_pulay_forces`].
+/// The forces are bitwise those of [`compute_pulay_forces`].
 ///
 /// # Errors
 ///
@@ -411,7 +428,7 @@ pub fn compute_pulay_forces_and_stress<C: Comm>(
     k_grid: &QuadratureGrid,
     gaunt: &RealGauntTable,
     epsilon: &BlockMatrix<f64>,
-) -> Result<(Vec<[f64; 3]>, [[f64; 3]; 3]), TwoCenterError> {
+) -> Result<ForcesAndStress, TwoCenterError> {
     two_center_derivatives(
         comm,
         structure,
@@ -474,7 +491,7 @@ pub fn compute_kinetic_forces<C: Comm>(
         TwoCenterTerm::Kinetic,
         false,
     )
-    .map(|(forces, _)| forces)
+    .map(|d| d.forces)
 }
 
 /// Forces of [`compute_kinetic_forces`] and the strain derivative of the same term (Hartree, not
@@ -484,7 +501,7 @@ pub fn compute_kinetic_forces<C: Comm>(
 /// Σ_γη = g_s Σ_σ Σ_pairs ρ^σ_{Iα,Jβ}(L) ∂T_{Iα,Jβ}(L)/∂τ_γ τ_η
 /// ```
 ///
-/// Returns `(forces, stress)`; the forces are bitwise those of [`compute_kinetic_forces`].
+/// The forces are bitwise those of [`compute_kinetic_forces`].
 ///
 /// # Errors
 ///
@@ -502,7 +519,7 @@ pub fn compute_kinetic_forces_and_stress<C: Comm>(
     k_grid: &QuadratureGrid,
     gaunt: &RealGauntTable,
     rho: &BlockMatrix<f64>,
-) -> Result<(Vec<[f64; 3]>, [[f64; 3]; 3]), TwoCenterError> {
+) -> Result<ForcesAndStress, TwoCenterError> {
     two_center_derivatives(
         comm,
         structure,
@@ -683,7 +700,7 @@ pub fn compute_vnl_forces<C: Comm>(
         rho,
         false,
     )
-    .map(|(forces, _)| forces)
+    .map(|d| d.forces)
 }
 
 /// Forces of [`compute_vnl_forces`] and the strain derivative of the same term (Hartree, not
@@ -696,7 +713,7 @@ pub fn compute_vnl_forces<C: Comm>(
 /// The factors are the two projector overlaps `⟨φ_I|β_K⟩` and `⟨φ_J|β_K⟩`, with the vectors `τ_IK`
 /// and `τ_JK`, and the pair damping function with `τ_IJ`.
 ///
-/// Returns `(forces, stress)`; the forces are bitwise those of [`compute_vnl_forces`].
+/// The forces are bitwise those of [`compute_vnl_forces`].
 ///
 /// # Errors
 ///
@@ -715,7 +732,7 @@ pub fn compute_vnl_forces_and_stress<C: Comm>(
     k_grid: &QuadratureGrid,
     gaunt: &RealGauntTable,
     rho: &BlockMatrix<f64>,
-) -> Result<(Vec<[f64; 3]>, [[f64; 3]; 3]), TwoCenterError> {
+) -> Result<ForcesAndStress, TwoCenterError> {
     vnl_derivatives(
         comm,
         structure,
@@ -747,7 +764,7 @@ fn vnl_derivatives<C: Comm>(
     gaunt: &RealGauntTable,
     rho: &BlockMatrix<f64>,
     with_stress: bool,
-) -> Result<(Vec<[f64; 3]>, [[f64; 3]; 3]), TwoCenterError> {
+) -> Result<ForcesAndStress, TwoCenterError> {
     let valid = validate_force_inputs(
         comm,
         structure,
@@ -899,20 +916,14 @@ fn vnl_derivatives<C: Comm>(
                 local.forces[k_atom.index()][d] -= damp * (c_ik[d] + c_jk[d]);
             }
             // Each factor ⟨φ|β_K⟩ is strained along its own vector, not along τ_IJ.
-            local.add_stress(damp, c_ik, tau_ik);
-            local.add_stress(damp, c_jk, tau_jk);
+            local.add_stress(c_ik.map(|c| damp * c), tau_ik);
+            local.add_stress(c_jk.map(|c| damp * c), tau_jk);
         }
 
         if damp_d != 0.0 && tr_rho_h != 0.0 {
-            if row_atom != col_atom {
-                for d in 0..3 {
-                    let df = u_ij[d] * damp_d * tr_rho_h;
-                    local.forces[row_atom.index()][d] += df;
-                    local.forces[col_atom.index()][d] -= df;
-                }
-            }
-            // The damping of a periodic-image pair gives no force, but it is strained.
-            local.add_stress(damp_d * tr_rho_h, u_ij, tau_ij);
+            // Also for a periodic-image pair: its damping gives no force, but it is strained.
+            let du_dtau = u_ij.map(|u| u * damp_d * tr_rho_h);
+            local.add_pair(row_atom, col_atom, du_dtau, tau_ij);
         }
     }
 
@@ -969,7 +980,7 @@ pub fn compute_vna_forces<C: Comm>(
         rho,
         false,
     )
-    .map(|(forces, _)| forces)
+    .map(|d| d.forces)
 }
 
 /// Forces of [`compute_vna_forces`] and the strain derivative of the same term (Hartree, not
@@ -983,7 +994,7 @@ pub fn compute_vna_forces<C: Comm>(
 /// `τ_JK`, and the truncation function with `τ_IJ`; a same-atom block has one term per neighbor `K`
 /// with `τ_IK`.
 ///
-/// Returns `(forces, stress)`; the forces are bitwise those of [`compute_vna_forces`].
+/// The forces are bitwise those of [`compute_vna_forces`].
 ///
 /// # Errors
 ///
@@ -1002,7 +1013,7 @@ pub fn compute_vna_forces_and_stress<C: Comm>(
     k_grid_gl: &QuadratureGrid,
     gaunt: &RealGauntTable,
     rho: &BlockMatrix<f64>,
-) -> Result<(Vec<[f64; 3]>, [[f64; 3]; 3]), TwoCenterError> {
+) -> Result<ForcesAndStress, TwoCenterError> {
     vna_derivatives(
         comm,
         structure,
@@ -1034,7 +1045,7 @@ fn vna_derivatives<C: Comm>(
     gaunt: &RealGauntTable,
     rho: &BlockMatrix<f64>,
     with_stress: bool,
-) -> Result<(Vec<[f64; 3]>, [[f64; 3]; 3]), TwoCenterError> {
+) -> Result<ForcesAndStress, TwoCenterError> {
     let valid = validate_force_inputs(
         comm,
         structure,
@@ -1095,8 +1106,7 @@ fn vna_derivatives<C: Comm>(
                 let cell_ik = graph.pair_cell(pair_ik);
                 // τ_{I, I+L} = L is independent of the atomic positions (no force), but it is
                 // strained; the one-center term has τ = 0 and contributes to neither.
-                let same_atom = k_atom == row_atom;
-                if same_atom && (!with_stress || cell_ik == zero_cell) {
+                if k_atom == row_atom && (!with_stress || cell_ik == zero_cell) {
                     continue;
                 }
                 let vna_k = &species_vna[structure.species(k_atom).index()];
@@ -1118,13 +1128,7 @@ fn vna_derivatives<C: Comm>(
                     );
                 }
                 let c = contract_block_gradient(rho, local_idx, len, &same_grad_buf[..len], n_spin);
-                if !same_atom {
-                    for d in 0..3 {
-                        local.forces[row_atom.index()][d] += c[d];
-                        local.forces[k_atom.index()][d] -= c[d];
-                    }
-                }
-                local.add_stress(1.0, c, tau_ik);
+                local.add_pair(row_atom, k_atom, c, tau_ik);
             }
             continue;
         }
@@ -1235,20 +1239,14 @@ fn vna_derivatives<C: Comm>(
                 local.forces[k_atom.index()][d] -= damp * (c_ik[d] + c_jk[d]);
             }
             // Each factor ⟨φ|β_K⟩ is strained along its own vector, not along τ_IJ.
-            local.add_stress(damp, c_ik, tau_ik);
-            local.add_stress(damp, c_jk, tau_jk);
+            local.add_stress(c_ik.map(|c| damp * c), tau_ik);
+            local.add_stress(c_jk.map(|c| damp * c), tau_jk);
         }
 
         if damp_d != 0.0 && tr_rho_h != 0.0 {
-            if row_atom != col_atom {
-                for d in 0..3 {
-                    let df = u_ij[d] * damp_d * tr_rho_h;
-                    local.forces[row_atom.index()][d] += df;
-                    local.forces[col_atom.index()][d] -= df;
-                }
-            }
-            // The damping of a periodic-image pair gives no force, but it is strained.
-            local.add_stress(damp_d * tr_rho_h, u_ij, tau_ij);
+            // Also for a periodic-image pair: its damping gives no force, but it is strained.
+            let du_dtau = u_ij.map(|u| u * damp_d * tr_rho_h);
+            local.add_pair(row_atom, col_atom, du_dtau, tau_ij);
         }
     }
 

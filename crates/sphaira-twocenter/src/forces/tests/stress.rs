@@ -230,7 +230,7 @@ impl Case {
         comm: &C,
         partition: &Arc<AtomPartition>,
         (rho, epsilon): &Weights,
-    ) -> Result<(Vec<[f64; 3]>, Tensor), TwoCenterError> {
+    ) -> Result<ForcesAndStress, TwoCenterError> {
         let ChFixture {
             tables: t, frozen, ..
         } = ch_fixture();
@@ -356,7 +356,7 @@ impl Case {
     fn max_fd_residual(&self, term: Term, h: f64) -> f64 {
         let partition = self.partition(1);
         let weights = self.weights(&partition, 0);
-        let (_, stress) = self
+        let ForcesAndStress { stress, .. } = self
             .forces_and_stress(term, &SelfComm, &partition, &weights)
             .unwrap();
         let residual = &|(g, e): (usize, usize)| {
@@ -439,7 +439,7 @@ fn image_pairs_alone_give_the_stress() {
     let partition = case.partition(1);
     let weights = case.weights(&partition, 0);
     for term in TERMS {
-        let (forces, _) = case
+        let ForcesAndStress { forces, .. } = case
             .forces_and_stress(term, &SelfComm, &partition, &weights)
             .unwrap();
         assert!(max_abs_residual(&forces[0]) < 1e-14, "{term:?}: {forces:?}");
@@ -455,7 +455,7 @@ fn unsymmetrized_stress_index_order_matches_finite_difference() {
     let partition = case.partition(1);
     let weights = case.weights(&partition, 0);
     for term in [Term::Pulay, Term::Kinetic, Term::Vnl, Term::Vna] {
-        let (_, stress) = case
+        let ForcesAndStress { stress, .. } = case
             .forces_and_stress(term, &SelfComm, &partition, &weights)
             .unwrap();
         let mut residuals = Vec::new();
@@ -488,7 +488,10 @@ fn forces_are_bitwise_unchanged_by_the_stress() {
         let weights = case.weights(&partition, 0);
         for term in TERMS {
             let forces = case.forces(term, &SelfComm, &partition, &weights);
-            let (with_stress, _) = case
+            let ForcesAndStress {
+                forces: with_stress,
+                ..
+            } = case
                 .forces_and_stress(term, &SelfComm, &partition, &weights)
                 .unwrap();
             let bits = |f: &[[f64; 3]]| f.as_flattened().iter().map(|x| x.to_bits()).collect();
@@ -514,7 +517,7 @@ fn stress_is_rank_independent_and_bitwise_repeatable() {
             TERMS.map(|term| {
                 case.forces_and_stress(term, comm, &partition, &weights)
                     .unwrap()
-                    .1
+                    .stress
             })
         })
     };

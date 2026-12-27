@@ -9,6 +9,7 @@ use sphaira_structure::{AtomPartition, FrozenSettings, PairGraph, Structure};
 
 use crate::derivative::strain_derivative_add_into;
 use crate::error::{TwoCenterError, agree_result};
+use crate::forces::ForcesAndStress;
 use crate::neutral_atom::AtomicElectrostatics;
 use crate::overlap_kinetic::QuadratureGrid;
 
@@ -445,7 +446,7 @@ pub fn compute_pair_energy_forces<C: Comm>(
         comm,
         false,
     )
-    .map(|(forces, _)| forces)
+    .map(|d| d.forces)
 }
 
 /// Forces of [`compute_pair_energy_forces`] and the strain derivative of `Ucore + UH0` (Hartree, not
@@ -458,7 +459,7 @@ pub fn compute_pair_energy_forces<C: Comm>(
 /// ```
 ///
 /// `s_IJ` is a constant. Pairs of an atom with its own periodic image give no force, but they do
-/// contribute here. Returns `(forces, stress)`; the forces are bitwise those of
+/// contribute here. The forces are bitwise those of
 /// [`compute_pair_energy_forces`].
 ///
 /// # Errors
@@ -471,7 +472,7 @@ pub fn compute_pair_energy_forces_and_stress<C: Comm>(
     electrostatics: &[AtomicElectrostatics],
     frozen: &FrozenSettings,
     comm: &C,
-) -> Result<(Vec<[f64; 3]>, [[f64; 3]; 3]), TwoCenterError> {
+) -> Result<ForcesAndStress, TwoCenterError> {
     pair_energy_derivatives(
         structure,
         graph,
@@ -491,7 +492,7 @@ fn pair_energy_derivatives<C: Comm>(
     frozen: &FrozenSettings,
     comm: &C,
     with_stress: bool,
-) -> Result<(Vec<[f64; 3]>, [[f64; 3]; 3]), TwoCenterError> {
+) -> Result<ForcesAndStress, TwoCenterError> {
     let zero_cell = Cell::new([0, 0, 0]);
     let mut local_stress = [[0.0f64; 3]; 3];
     let local = (|| -> Result<Vec<[f64; 3]>, TwoCenterError> {
@@ -597,5 +598,5 @@ fn pair_energy_derivatives<C: Comm>(
     if with_stress {
         comm.allreduce_ordered(local_stress.as_flattened(), stress.as_flattened_mut());
     }
-    Ok((forces, stress))
+    Ok(ForcesAndStress { forces, stress })
 }

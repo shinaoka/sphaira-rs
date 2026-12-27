@@ -22,9 +22,9 @@ pub mod pair_energy;
 
 pub use error::TwoCenterError;
 pub use forces::{
-    compute_kinetic_forces, compute_kinetic_forces_and_stress, compute_pulay_forces,
-    compute_pulay_forces_and_stress, compute_vna_forces, compute_vna_forces_and_stress,
-    compute_vnl_forces, compute_vnl_forces_and_stress,
+    ForcesAndStress, compute_kinetic_forces, compute_kinetic_forces_and_stress,
+    compute_pulay_forces, compute_pulay_forces_and_stress, compute_vna_forces,
+    compute_vna_forces_and_stress, compute_vnl_forces, compute_vnl_forces_and_stress,
 };
 pub use gaunt::{RealGauntEntry, RealGauntTable, damping_factor, damping_factor_derivative};
 pub use h0::{H0Matrices, TwoCenterTables, compute_h0};
