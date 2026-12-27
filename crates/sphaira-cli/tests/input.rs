@@ -1,9 +1,10 @@
 //! The input reader on fixed texts.
 
-use sphaira_cli::{BOHR_IN_ANGSTROM, Input, InputError};
+use sphaira_cli::{Input, InputError};
 use sphaira_grid::{PccOpenCore, XcFunctional};
 use sphaira_scf::{MixingMethod, SolverPath};
 use sphaira_structure::KGridMethod;
+use sphaira_structure::units::BOHR_IN_ANGSTROM;
 
 const DECK: &str = "
 System.Name H2
@@ -52,6 +53,9 @@ fn reads_keywords_units_and_defaults() {
     assert_eq!(input.energy_cutoff_ry, 220.0);
     assert_eq!(input.max_iterations, 40);
     assert!(input.vna_projector);
+    assert!(!input.stress_tensor);
+    let with_stress = Input::parse(&format!("{DECK}scf.stress.tensor on\n")).unwrap();
+    assert!(with_stress.stress_tensor);
 }
 
 #[test]
@@ -158,6 +162,7 @@ fn keywords_outside_the_scope_are_errors() {
         "scf.Kerker.factor -1.0",
         "scf.Kerker.factor 0.0",
         "scf.Generation.Kpoint MP",
+        "scf.stress.tensor yes",
     ] {
         assert!(matches!(with(bad), Err(InputError::Value { .. })), "{bad}");
     }

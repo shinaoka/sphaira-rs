@@ -134,11 +134,11 @@ pub struct ScfResult {
     /// Output density matrix of the last iteration (per spin).
     pub density: BlockMatrix<f64>,
     /// Energy-weighted density matrix, density and potentials of [`Self::density`], used by
-    /// [`Scf::forces`]; `None` if no iteration ran.
+    /// [`Scf::forces`] and [`Scf::forces_and_stress`]; `None` if no iteration ran.
     pub final_state: Option<FinalState>,
     /// Number of eigenvalues of `S` that the regularization modified, over all k points
-    /// (`generalized-eigen.md`, "Reporting"). The forces are not derivatives of the free energy
-    /// unless it is `0`.
+    /// (`generalized-eigen.md`, "Reporting"). The forces and the stress are not derivatives of
+    /// the free energy unless it is `0`.
     pub overlap_modified: usize,
 }
 
@@ -164,9 +164,9 @@ pub struct Scf<'a> {
     grid_partition: Arc<GridPartition>,
     pub(crate) fields: ConstantFields,
     correction: AtomicXcCorrection,
-    halo: HaloPlan,
-    fit: GradFit27,
-    poisson: LocalPoissonSolver,
+    pub(crate) halo: HaloPlan,
+    pub(crate) fit: GradFit27,
+    pub(crate) poisson: LocalPoissonSolver,
 }
 
 /// Compatibility alias for [`Scf`].
@@ -371,12 +371,8 @@ impl<'a> Scf<'a> {
         self.solver_path
     }
 
-    fn potentials<C: Comm>(
-        &mut self,
-        density: &RealField,
-        comm: &C,
-    ) -> Result<Potentials, ScfError> {
-        // δn = n - n^a, where n = 2 n_0 (n_spin = 1) or n = n_↑ + n_↓ (n_spin = 2).
+    /// `δn = n - n^a`, where `n = 2 n_0` (`n_spin = 1`) or `n = n_↑ + n_↓` (`n_spin = 2`).
+    pub(crate) fn difference_density(&self, density: &RealField) -> Result<RealField, ScfError> {
         let mut delta_n = self.fields.atomic_density.clone();
         delta_n.scale_mut(-1.0);
         if density.n_spin() == 1 {
@@ -389,6 +385,15 @@ impl<'a> Scf<'a> {
                 *d += u + v;
             }
         }
+        Ok(delta_n)
+    }
+
+    fn potentials<C: Comm>(
+        &mut self,
+        density: &RealField,
+        comm: &C,
+    ) -> Result<Potentials, ScfError> {
+        let delta_n = self.difference_density(density)?;
         let delta_v_h = self.poisson.solve(comm, &delta_n)?.potential;
         let xc = compute_xc_grid(
             comm,
@@ -636,6 +641,7 @@ impl<'a> Scf<'a> {
                 electron_density: out,
                 delta_v_h: out_potentials.delta_v_h,
                 v_xc: out_potentials.xc.v_xc,
+                xc_grid_energy: out_potentials.xc.grid_energy.total,
             });
             report(&record);
             history.push(record);
