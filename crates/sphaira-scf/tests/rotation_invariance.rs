@@ -300,8 +300,10 @@ fn skewed_diamond_rotation_invariance_table() {
     }
 }
 
+/// Known gap: atom-centered atomic-density XC quadrature orientation is not rotation invariant;
+/// see <https://github.com/shinaoka/ab-initio-common-rust-substrate/issues/17>.
 #[test]
-#[ignore = "heavy; known gap: atom-centered XC quadrature orientation"]
+#[ignore = "heavy; known gap: atom-centered XC quadrature orientation (book#17)"]
 fn skewed_diamond_lsda_full_rotation_invariance_known_gap() {
     let base = skewed_diamond(XcFunctional::LsdaPw92, [12, 12, 12]);
     let rots = rotations();
@@ -328,8 +330,12 @@ fn skewed_diamond_lsda_full_rotation_invariance_known_gap() {
     }
 }
 
+/// Acceptance test for book#18: the 27-point GGA gradient fit on a skewed grid is not rotation
+/// invariant; see <https://github.com/shinaoka/ab-initio-common-rust-substrate/issues/18>.
+/// The atom-centered XC terms of book#17 are excluded, as in the LSDA control; this test must pass
+/// once book#18 is fixed.
 #[test]
-#[ignore = "heavy; known gap: 27-point GGA gradient fit on a skewed grid"]
+#[ignore = "heavy; known gap: 27-point GGA gradient fit (book#18) and atom-centered XC quadrature (book#17)"]
 fn skewed_diamond_pbe_rotation_invariance_known_gap() {
     let rots = rotations();
     for grid in GRIDS {
@@ -347,20 +353,36 @@ fn skewed_diamond_pbe_rotation_invariance_known_gap() {
                 r,
                 false,
             );
-            assert!(
-                df < GATE,
-                "PBE full grid {} rot {label}: force changes by {df:.3e}",
-                grid[0]
-            );
-            assert!(
-                ds < GATE,
-                "PBE full grid {} rot {label}: stress changes by {ds:.3e}",
-                grid[0]
-            );
-            let de = max_energy_term_change(out, reference);
+            assert!(df.is_finite() && ds.is_finite());
+            let de = max_non_quadrature_energy_term_change(out, reference);
             assert!(
                 de < GATE,
                 "PBE full grid {} rot {label}: energy term changes by {de:.3e}",
+                grid[0]
+            );
+            assert!(
+                (out.xc_grid_energy - reference.xc_grid_energy).abs() < GATE,
+                "PBE full grid {} rot {label}: grid XC energy changes by {:.3e}",
+                grid[0],
+                out.xc_grid_energy - reference.xc_grid_energy
+            );
+            let non_quadrature = (out.energy.total() - out.atomic_xc_correction())
+                - (reference.energy.total() - reference.atomic_xc_correction());
+            assert!(
+                non_quadrature.abs() < GATE,
+                "PBE full grid {} rot {label}: Utot without the atomic XC correction changes by {non_quadrature:.3e}",
+                grid[0]
+            );
+            let df_terms = max_non_atomic_xc_force_term_change(r, reference, out);
+            assert!(
+                df_terms < GATE,
+                "PBE full grid {} rot {label}: force term changes by {df_terms:.3e}",
+                grid[0]
+            );
+            let ds_terms = max_non_quadrature_stress_term_change(r, reference, out);
+            assert!(
+                ds_terms < GATE,
+                "PBE full grid {} rot {label}: stress term changes by {ds_terms:.3e}",
                 grid[0]
             );
         }
@@ -368,8 +390,11 @@ fn skewed_diamond_pbe_rotation_invariance_known_gap() {
 }
 
 /// Isolates the first step that breaks orientation invariance: the 27-point gradient fit on a
-/// skewed grid has orientation-dependent weights, and its gradient error is second order in the
-/// grid spacing. The field is a fixed anisotropic Gaussian at a fixed point.
+/// skewed grid has orientation-dependent weights (the 27 monomials are not closed under rotation),
+/// and its gradient error is second order in the grid spacing. The anisotropic Gaussian field turns
+/// with the grid as in the SCF rotation: the rotated-grid fit is evaluated on the unrotated stencil
+/// values (the co-rotated field's values), its gradient is rotated back with `transpose(r)`, and
+/// compared with the unrotated fit's gradient `g0`.
 #[test]
 fn gradient_fit_orientation_error_scales_with_grid_spacing() {
     let lattice = [[3.46, 3.33, 0.11], [3.29, 0.09, 3.42], [0.08, 3.38, 3.31]];
@@ -411,9 +436,10 @@ fn gradient_fit_orientation_error_scales_with_grid_spacing() {
         for (_, r) in &rots {
             let hr = h0.map(|v| apply_rotation(r, v));
             let fitr = GradFit27::from_step_vectors(hr).unwrap();
-            let gr = fitr.eval_stencil(&stencil(&hr));
+            let gr = fitr.eval_stencil(&stencil(&h0));
+            let gr_back = apply_rotation(&transpose(r), gr);
             for i in 0..3 {
-                diff = diff.max((gr[i] - g0[i]).abs());
+                diff = diff.max((gr_back[i] - g0[i]).abs());
             }
         }
         println!("gradient fit n={n}: max rotation difference {diff:.3e}");

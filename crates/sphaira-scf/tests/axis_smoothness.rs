@@ -12,13 +12,15 @@ use sphaira_scf::{Forces, Stress};
 mod common;
 
 use common::{
-    Case, Output, diamond_axis_z, h2_axis_z, h2o_axis_z, run_forces_and_stress, tilted_axis,
+    Case, Output, diamond_axis_z, h2_axis_z, h2o_axis_z, h2o_axis_z_small, run_forces_and_stress,
+    tilted_axis,
 };
 
 const ANGLES: [f64; 5] = [0.0, 1e-10, 1e-8, 1e-6, 1e-4];
 
-/// Largest allowed change from the angle-0 value, per radian of tilt. The observed ratios are
-/// about `2` for H2O and below `0.1` for diamond.
+/// Largest allowed change from the angle-0 value, per radian of tilt. Measured ratios are at most
+/// `0.05` (H2O) and `0.19` (diamond) for total force/stress, and `3.5` (H2O) and `1.2` (diamond)
+/// per term.
 const FORCE_SLOPE: f64 = 10.0;
 const STRESS_SLOPE: f64 = 10.0;
 const TERM_SLOPE: f64 = 100.0;
@@ -118,6 +120,12 @@ fn check_smooth(name: &str, base: &Case, angles: &[f64]) {
 #[test]
 fn small_axis_pair_force_and_stress_are_smooth() {
     check_smooth("H2_axis_z small", &h2_axis_z(), &ANGLES);
+}
+
+/// Small off-axis default case: H2O with one O-H bond along `+z` and the second in the `xz` plane.
+#[test]
+fn small_off_axis_h2o_force_and_stress_are_smooth() {
+    check_smooth("H2O_axis_z small", &h2o_axis_z_small(), &ANGLES);
 }
 
 #[test]

@@ -99,6 +99,15 @@ pub fn h2o_axis_z() -> Case {
     case
 }
 
+/// Small off-axis H2O case: one O-H bond along `+z`, the second in the `xz` plane, coarse grid.
+pub fn h2o_axis_z_small() -> Case {
+    let mut case = h2o_axis_z();
+    case.lattice = cube(12.0);
+    case.params.ngrid = Some([16, 16, 16]);
+    case.params.grid_origin = Some([-6.0, -6.0, -6.0]);
+    case
+}
+
 pub fn h2o() -> Case {
     Case {
         species: vec![
@@ -149,11 +158,14 @@ pub fn diamond() -> Case {
 pub fn diamond_axis_z() -> Case {
     let mut case = diamond();
     let b = sub(case.positions[1], case.positions[0]);
+    let length = (b[0] * b[0] + b[1] * b[1] + b[2] * b[2]).sqrt();
     let r = rotation_between(unit(b), [0.0, 0.0, 1.0]);
     case.lattice = case.lattice.map(|v| apply_rotation(&r, v));
     for p in &mut case.positions {
         *p = apply_rotation(&r, *p);
     }
+    // Remove the rounding of the rotation: the bond lies exactly along `+z`.
+    case.positions[1] = [0.0, 0.0, length];
     case
 }
 
