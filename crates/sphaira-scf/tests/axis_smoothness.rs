@@ -20,8 +20,9 @@ const ANGLES: [f64; 5] = [0.0, 1e-10, 1e-8, 1e-6, 1e-4];
 
 /// Largest allowed change from the angle-0 value, per radian of tilt. Measured ratios are at most
 /// `0.05` (full H2O) and `0.19` (diamond) for total force/stress, and `3.5` (full H2O) and `1.2`
-/// (diamond) per term. The small H2O case gives 0.13 for force and 0.33 for stress, and 1.9 at the
-/// 1e-8 jump.
+/// (diamond) per term. The small H2O case (`cube(12.5)`) gives at most `0.25` for total force and
+/// `0.13` for total stress, and up to `1.8` per force term and `3.5` per stress term; there is no
+/// jump at `1e-8`.
 const FORCE_SLOPE: f64 = 10.0;
 const STRESS_SLOPE: f64 = 10.0;
 const TERM_SLOPE: f64 = 100.0;
