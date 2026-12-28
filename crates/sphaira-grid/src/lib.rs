@@ -71,12 +71,12 @@ pub use spheres::{
     AtomSpheres, OrbitalPrecision, eval_species_orbitals_at, eval_species_orbitals_batch,
     eval_species_orbitals_gradient_at, eval_species_orbitals_gradient_batch,
 };
-pub use stress::{GgaStressForm, compute_gga_gradient_stress, volume_stress};
+pub use stress::{compute_gga_gradient_stress, volume_stress};
 pub use xc::{
     AtomicXcCorrection, AtomicXcQuadrature, DEFAULT_LEBEDEV_POINTS, DEFAULT_RADIAL_GL_POINTS,
-    DEFAULT_ZETA_BOUND, GgaPoint, GradFit27, LDA_CA_DENSITY_THRESHOLD, LdaPoint, LebedevRule,
-    PW_PBE_DENSITY_THRESHOLD, SUPPORTED_LEBEDEV_ORDERS, XcEnergy, XcFunctional, XcGridOutput,
-    ZetaClampRule, compute_atomic_xc_correction, compute_atomic_xc_grid_term,
+    DEFAULT_ZETA_BOUND, GgaGradient, GgaGradientRule, GgaPoint, LDA_CA_DENSITY_THRESHOLD, LdaPoint,
+    LebedevRule, PW_PBE_DENSITY_THRESHOLD, SUPPORTED_LEBEDEV_ORDERS, XcEnergy, XcFunctional,
+    XcGridOutput, ZetaClampRule, compute_atomic_xc_correction, compute_atomic_xc_grid_term,
     compute_atomic_xc_quadrature_term, compute_u_h1, compute_u_xc, compute_xc_grid, eval_gga_pbe,
     eval_gga_pbe_unpolarized, eval_lda_ca_pz, eval_lsda_ca_pz, eval_lsda_pw92,
 };

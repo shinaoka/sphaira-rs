@@ -236,6 +236,27 @@ fn accepts_zeta_clamp_reference_option() {
 }
 
 #[test]
+fn accepts_gga_gradient_fit27_option() {
+    let deck = Path::new(env!("CARGO_TARGET_TMPDIR")).join("h2_gga_gradient.dat");
+    std::fs::write(&deck, DECK.replace("MAXITER", "20")).unwrap();
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/DFT_DATA19");
+    let output = Command::new(env!("CARGO_BIN_EXE_sphaira-cli"))
+        .arg(&deck)
+        .arg("--data")
+        .arg(&data)
+        .arg("--gga-gradient")
+        .arg("fit27")
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(output.status.success(), "{stdout}");
+    assert!(stdout.contains("GGA gradient: fit27\n"), "{stdout}");
+    let total = value(&stdout, "Utot");
+    // On the orthogonal H2 grid the Voronoi and 27-point rules agree.
+    assert!((total - UTOT).abs() < 1e-8, "Utot {total:.12}");
+}
+
+#[test]
 fn accepts_zeta_clamp_symmetric_bound_option() {
     let deck = Path::new(env!("CARGO_TARGET_TMPDIR")).join("h2_zeta_bound.dat");
     std::fs::write(&deck, DECK.replace("MAXITER", "20")).unwrap();

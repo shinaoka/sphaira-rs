@@ -5,7 +5,7 @@ use std::path::Path;
 
 use sphaira_atomdata::{AtomDataError, SpeciesData};
 use sphaira_comm::{Comm, SpeciesId};
-use sphaira_grid::{GgaStressForm, GridError, GridSpec, OrbitalPrecision, ZetaClampRule};
+use sphaira_grid::{GgaGradientRule, GridError, GridSpec, OrbitalPrecision, ZetaClampRule};
 use sphaira_scf::{Forces, IterationRecord, Scf, ScfError, ScfParams, ScfResult, Stress};
 use sphaira_structure::units::GPA_IN_HARTREE_PER_BOHR3;
 use sphaira_structure::{Structure, StructureError};
@@ -92,7 +92,12 @@ impl System {
     }
 }
 
-fn params(input: &Input, precision: OrbitalPrecision, zeta_clamp: ZetaClampRule) -> ScfParams {
+fn params(
+    input: &Input,
+    precision: OrbitalPrecision,
+    zeta_clamp: ZetaClampRule,
+    gga_gradient: GgaGradientRule,
+) -> ScfParams {
     ScfParams {
         xc: input.xc,
         spin_polarized: input.spin_polarized,
@@ -111,6 +116,8 @@ fn params(input: &Input, precision: OrbitalPrecision, zeta_clamp: ZetaClampRule)
         vna_overlap_precision: VnaOverlapPrecision::F32,
         orbital_precision: precision,
         zeta_clamp,
+        gga_gradient,
+        gga_voronoi_coefficients: None,
         mixing: input.mixing,
     }
 }
@@ -177,8 +184,8 @@ pub struct RunOptions {
     pub forces: ForceOutput,
     /// Stress output.
     pub stress: StressOutput,
-    /// Form of the GGA gradient term of the stress.
-    pub gga_stress: GgaStressForm,
+    /// GGA density-gradient rule (`grid-poisson-xc.md` §4.5).
+    pub gga_gradient: GgaGradientRule,
 }
 
 /// Result of [`run_scf`].
@@ -369,13 +376,13 @@ fn run_and_report<C: Comm, W: Write>(
         zeta_clamp,
         forces: force_output,
         stress: stress_output,
-        gga_stress,
+        gga_gradient,
     } = options;
     let system = agree_result(comm, System::load(input, data))?;
     let mut scf = Scf::new(
         &system.structure,
         &system.species,
-        params(input, precision, zeta_clamp),
+        params(input, precision, zeta_clamp, gga_gradient),
         comm,
     )?;
     let [n1, n2, n3] = scf.grid_divisions();
@@ -387,6 +394,7 @@ fn run_and_report<C: Comm, W: Write>(
     let [x, y, z] = scf.grid_origin();
     writeln!(out, "Grid origin (bohr): {x} {y} {z}")?;
     writeln!(out, "Zeta clamp: {zeta_clamp}")?;
+    writeln!(out, "GGA gradient: {gga_gradient}")?;
     let mut written = Ok(());
     let spin_polarized = input.spin_polarized;
     let result = scf.run(comm, |record| {
@@ -474,7 +482,7 @@ fn run_and_report<C: Comm, W: Write>(
         }
     }
     let (forces, stress) = if input.stress_tensor {
-        let (forces, stress) = scf.forces_and_stress(&result, gga_stress, comm)?;
+        let (forces, stress) = scf.forces_and_stress(&result, comm)?;
         (Some(forces), Some(stress))
     } else if force_output == ForceOutput::Off {
         (None, None)

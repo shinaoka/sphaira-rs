@@ -16,10 +16,10 @@ use sphaira_atomdata::{BasisSpec, GlobalTables, PaoFile, SpeciesData, VpsFile};
 use sphaira_blocks::BlockMatrix;
 use sphaira_comm::{AtomId, Cell, SelfComm, SpeciesId, Spin};
 use sphaira_grid::{
-    AtomSpheres, AtomicXcQuadrature, ConstantFields, GradFit27, GridPartition, GridSpec, HaloPlan,
-    LocalPoissonSolver, OrbitalPrecision, PccOpenCore, PoissonConfig, PoissonSolver, RealField,
-    SpeciesGridTables, SpherePlan, XcFunctional, ZetaClampRule, build_electron_density,
-    compute_atomic_xc_correction, compute_u_h1, compute_xc_grid,
+    AtomSpheres, AtomicXcQuadrature, ConstantFields, GgaGradient, GgaGradientRule, GridPartition,
+    GridSpec, HaloPlan, LocalPoissonSolver, OrbitalPrecision, PccOpenCore, PoissonConfig,
+    PoissonSolver, RealField, SpeciesGridTables, SpherePlan, XcFunctional, ZetaClampRule,
+    build_electron_density, compute_atomic_xc_correction, compute_u_h1, compute_xc_grid,
 };
 use sphaira_structure::{AtomPartition, FrozenSettings, OrbitalLayout, PairGraph, Structure};
 use sphaira_twocenter::{
@@ -194,7 +194,7 @@ fn grid_energies(
     .unwrap();
 
     let halo = HaloPlan::build(&SelfComm, Arc::clone(&gpart)).unwrap();
-    let fit = GradFit27::from_grid_spec(&spec).unwrap();
+    let fit = GgaGradient::from_grid_spec(&spec, GgaGradientRule::Voronoi).unwrap();
     // Fixture comparisons select the book §4.3 asymmetric rule.
     let xc = compute_xc_grid(
         &SelfComm,
@@ -542,6 +542,7 @@ fn compute_total_energy(
     cutoff_ry: f64,
     functional: XcFunctional,
     precision: OrbitalPrecision,
+    gga_gradient: GgaGradientRule,
 ) -> EnergyComponents {
     let global = GlobalTables::new(input.species);
     let tc_tables = TwoCenterTables::build(input.species, &global).unwrap();
@@ -626,7 +627,7 @@ fn compute_total_energy(
     .unwrap();
 
     let halo = HaloPlan::build(&SelfComm, Arc::clone(&gpart)).unwrap();
-    let fit = GradFit27::from_grid_spec(&spec).unwrap();
+    let fit = GgaGradient::from_grid_spec(&spec, gga_gradient).unwrap();
     // Fixture comparisons select the book §4.3 asymmetric rule.
     let xc = compute_xc_grid(
         &SelfComm,
@@ -669,6 +670,7 @@ fn assert_fixture_u_tot(
     species_ids: &[usize],
     cutoff_ry: f64,
     functional: XcFunctional,
+    gga_gradient: GgaGradientRule,
     pinned_ref_u_tot: f64,
 ) {
     let Some(root) = fixtures_root() else {
@@ -714,7 +716,13 @@ fn assert_fixture_u_tot(
         atom_part,
         dm: &dm,
     };
-    let computed = compute_total_energy(&input, cutoff_ry, functional, OrbitalPrecision::F32);
+    let computed = compute_total_energy(
+        &input,
+        cutoff_ry,
+        functional,
+        OrbitalPrecision::F32,
+        gga_gradient,
+    );
     let reference = EnergyComponents::from_out(&dir.join(format!("{name}.out")));
     assert_eq!(
         reference.u_tot, pinned_ref_u_tot,
@@ -732,6 +740,7 @@ fn fixture_h2_u_tot() {
         &[0, 0],
         100.0,
         XcFunctional::GgaPbe,
+        GgaGradientRule::Voronoi,
         -1.115_639_676_461,
     );
 }
@@ -746,6 +755,7 @@ fn fixture_methane_u_tot() {
         &[0, 1, 1, 1, 1],
         120.0,
         XcFunctional::GgaPbe,
+        GgaGradientRule::Voronoi,
         -8.033_540_953_067,
     );
 }
@@ -763,6 +773,7 @@ fn fixture_ndia2_u_tot() {
         &[0, 0],
         100.0,
         XcFunctional::LdaCaPz,
+        GgaGradientRule::Voronoi,
         -11.571_668_609_584,
     );
 }
@@ -792,6 +803,7 @@ fn fixture_h2o_u_tot() {
         &[0, 1, 1],
         150.0,
         XcFunctional::LdaCaPz,
+        GgaGradientRule::Voronoi,
         -17.334_876_933_494,
     );
 }
@@ -810,6 +822,7 @@ fn fixture_benzene_u_tot() {
         &[0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1],
         200.0,
         XcFunctional::LdaCaPz,
+        GgaGradientRule::Voronoi,
         -37.747_156_404_157,
     );
 }
@@ -828,6 +841,7 @@ fn fixture_gaas_u_tot() {
         &[0, 1],
         150.0,
         XcFunctional::GgaPbe,
+        GgaGradientRule::Fit27,
         -182.929_103_483_038,
     );
 }
@@ -847,6 +861,7 @@ fn fixture_cr2_fixed_dm_u_tot() {
         &[0, 0],
         180.0,
         XcFunctional::LsdaCaPz,
+        GgaGradientRule::Voronoi,
         -174.561_130_639_915,
     );
 }
@@ -865,6 +880,7 @@ fn fixture_mol_mno_fixed_dm_u_tot() {
         &[0, 1],
         150.0,
         XcFunctional::GgaPbe,
+        GgaGradientRule::Voronoi,
         -121.101_364_665_546,
     );
 }
@@ -883,6 +899,7 @@ fn fixture_hmn_fixed_dm_u_tot() {
         &[0, 1],
         230.0,
         XcFunctional::GgaPbe,
+        GgaGradientRule::Voronoi,
         -105.382_856_447_558,
     );
 }
@@ -952,7 +969,13 @@ fn fixed_input_h2_u_tot() {
         atom_part,
         dm: &dm,
     };
-    let computed = compute_total_energy(&input, 100.0, XcFunctional::GgaPbe, OrbitalPrecision::F32);
+    let computed = compute_total_energy(
+        &input,
+        100.0,
+        XcFunctional::GgaPbe,
+        OrbitalPrecision::F32,
+        GgaGradientRule::Voronoi,
+    );
     let reference = EnergyComponents {
         u_kin: 0.867_294_836_322,
         u_h0: -1.126_625_449_090,

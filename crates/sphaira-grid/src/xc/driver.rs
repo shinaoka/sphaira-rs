@@ -1,6 +1,6 @@
 //! Distributed grid XC driver and grid energy evaluators `UH1` and `Uxc`
 //! (`grid-poisson-xc.md` §4.1–§4.5, §4.7; `energy-force.md`, "Terms evaluated on the grid" and
-//! "Atomic-density correction to exchange-correlation", book commit `34c1c3c`).
+//! "Atomic-density correction to exchange-correlation", book commit `d84ae9d`).
 //!
 //! - Physics kernels in [`crate::xc::functionals`] and [`crate::xc::gradient`] never communicate.
 //! - [`compute_xc_grid`] is a thin driver that communicates only through [`HaloPlan`] (for GGA
@@ -19,7 +19,7 @@ use crate::xc::functionals::{
     PW_PBE_DENSITY_THRESHOLD, XcFunctional, ZetaClampRule, eval_gga_pbe, eval_lda_ca_pz,
     eval_lsda_ca_pz, eval_lsda_pw92,
 };
-use crate::xc::gradient::GradFit27;
+use crate::xc::gradient::GgaGradient;
 
 /// Per-spin and total exchange-correlation energy (Hartree) (`energy-force.md`, "Terms evaluated
 /// on the grid" and "Atomic-density correction to exchange-correlation").
@@ -73,8 +73,8 @@ pub struct XcGridOutput {
 ///   valence density `n_↑ = n_↓ = n / 2`; for `n_spin == 2`, channels store `[n_↑, n_↓]`.
 /// - `pcc_density` (same `n_spin` as `density`): for `n_spin == 1`, stores `0.5 * n^pcc`; for
 ///   `n_spin == 2`, stores `[n^pcc_↑, n^pcc_↓]` (honoring `scf.pcc.opencore`).
-/// - For [`XcFunctional::GgaPbe`], `gga_ctx` must be `Some((halo_plan, grad_fit))`; the 27-point
-///   fit is applied twice through `halo_plan` (once for `∇ñ_σ`, once for
+/// - For [`XcFunctional::GgaPbe`], `gga_ctx` must be `Some((halo_plan, gradient))`; the selected
+///   gradient rule is applied twice through `halo_plan` (once for `∇ñ_σ`, once for
 ///   `∇ · (∂e_xc / ∂∇ñ_σ)`). For LDA/LSDA functionals, `gga_ctx` is ignored.
 /// - `zeta_clamp`: `ζ` clamp rule for `LSDA-PW` and `GGA-PBE` correlation
 ///   (`grid-poisson-xc.md` §4.3). Ignored for `LDA` and `LSDA-CA`. Use
@@ -86,7 +86,7 @@ pub struct XcGridOutput {
 ///   (`grid-poisson-xc.md` §4.1 `[Convention]`), or if `functional.is_gga()` and `gga_ctx` is
 ///   `None`.
 /// * [`GridError::GridMismatch`] if `density`, `pcc_density`, or `halo_plan` disagree in grid
-///   layout, partition, rank, or spin count, or if the GGA fit's step vectors differ from
+///   layout, partition, rank, or spin count, or if the GGA gradient's step vectors differ from
 ///   the density grid's step vectors.
 /// * [`GridError::CommMismatch`] if `comm` disagrees with the fields' partition or rank.
 ///
@@ -95,7 +95,7 @@ pub struct XcGridOutput {
 /// ```
 /// use std::sync::Arc;
 /// use sphaira_comm::{SelfComm, SpeciesId, Spin};
-/// use sphaira_grid::{compute_xc_grid, GradFit27, GridPartition, GridSpec, HaloPlan, RealField, XcFunctional, ZetaClampRule};
+/// use sphaira_grid::{compute_xc_grid, GgaGradient, GgaGradientRule, GridPartition, GridSpec, HaloPlan, RealField, XcFunctional, ZetaClampRule};
 /// use sphaira_structure::Structure;
 ///
 /// let cell = [[4.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 4.0]];
@@ -103,7 +103,7 @@ pub struct XcGridOutput {
 /// let spec = Arc::new(GridSpec::from_divisions(&structure, [4; 3], None)?);
 /// let partition = Arc::new(GridPartition::new(spec.divisions(), 1)?);
 /// let halo = HaloPlan::build(&SelfComm, partition.clone())?;
-/// let fit = GradFit27::from_grid_spec(&spec)?;
+/// let fit = GgaGradient::from_grid_spec(&spec, GgaGradientRule::Voronoi)?;
 /// let pcc = RealField::zeros(spec, partition, 0, 1)?;
 /// let mut density = pcc.clone();
 /// density.spin_slice_mut(Spin::new(0)).fill(0.1);
@@ -123,7 +123,7 @@ pub fn compute_xc_grid<C: Comm>(
     functional: XcFunctional,
     density: &RealField,
     pcc_density: &RealField,
-    gga_ctx: Option<(&HaloPlan, &GradFit27)>,
+    gga_ctx: Option<(&HaloPlan, &GgaGradient)>,
     zeta_clamp: ZetaClampRule,
 ) -> Result<XcGridOutput, GridError> {
     let n_spin = density.n_spin();
@@ -158,7 +158,7 @@ pub fn compute_xc_grid<C: Comm>(
         }
         if grad_fit.step_vectors() != spec.step_vectors() {
             return Err(GridError::GridMismatch {
-                detail: "GradFit27 step vectors do not match density RealField".to_string(),
+                detail: "GGA gradient step vectors do not match density RealField".to_string(),
             });
         }
         eval_gga_pbe_distributed(
@@ -254,7 +254,7 @@ fn eval_gga_pbe_distributed<C: Comm>(
     density: &RealField,
     pcc_density: &RealField,
     halo_plan: &HaloPlan,
-    grad_fit: &GradFit27,
+    grad_fit: &GgaGradient,
     local_len: usize,
     zeta_clamp: ZetaClampRule,
     v_xc: &mut RealField,
@@ -269,7 +269,7 @@ fn eval_gga_pbe_distributed<C: Comm>(
     let mut n_tilde = density.clone();
     n_tilde.axpy_mut(1.0, pcc_density)?;
 
-    // Pass 1: exchange halo and evaluate ∇ñ_σ via the 27-point fit for each spin channel.
+    // Pass 1: exchange halo and evaluate ∇ñ_σ with the selected gradient rule for each spin channel.
     let mut halo_buf = HaloBuffer::zeros(halo_plan);
     let mut grads: Vec<Vec<[f64; 3]>> = (0..n_spin).map(|_| vec![[0.0; 3]; local_len]).collect();
     for (s, grad_s) in grads.iter_mut().enumerate() {
@@ -341,7 +341,7 @@ fn eval_gga_pbe_distributed<C: Comm>(
         [sum_u, sum_d]
     };
 
-    // Pass 2: compute ∇ · (∂e/∂∇ñ_σ) via the same 27-point fit + HaloPlan.
+    // Pass 2: compute ∇ · (∂e/∂∇ñ_σ) via the same gradient rule + HaloPlan.
     let mut comp_field = RealField::zeros(spec, partition, rank, 1)?;
     let mut div_buf = vec![0.0f64; local_len];
     for (s, comps) in de_dgrad.iter().enumerate() {

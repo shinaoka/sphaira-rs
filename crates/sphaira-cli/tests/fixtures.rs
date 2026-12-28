@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use sphaira_cli::{ForceOutput, Input, RunOptions, RunResult, System, run_scf};
 use sphaira_comm::{SelfComm, SpeciesId};
-use sphaira_grid::{GgaStressForm, OrbitalPrecision, ZetaClampRule};
+use sphaira_grid::{GgaGradientRule, OrbitalPrecision, ZetaClampRule};
 use sphaira_scf::{Scf, ScfParams, ScfResult, Stress};
 use sphaira_structure::Structure;
 use sphaira_twocenter::VnaOverlapPrecision;
@@ -44,12 +44,13 @@ fn run(
     run_with_forces(root, name, max_iterations, precision, ForceOutput::Off).scf
 }
 
-fn run_with_forces(
+fn run_with_forces_and_rule(
     root: &Path,
     name: &str,
     max_iterations: Option<usize>,
     precision: OrbitalPrecision,
     forces: ForceOutput,
+    gga_gradient: GgaGradientRule,
 ) -> RunResult {
     let deck = read(&root.join(format!("#2/{name}/{name}.dat")));
     let mut input = Input::parse(&deck).unwrap();
@@ -65,7 +66,8 @@ fn run_with_forces(
     } else {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/DFT_DATA19")
     };
-    // Fixture comparisons select the book §4.3 asymmetric ζ clamp rule.
+    // Fixture comparisons select the book §4.3 asymmetric ζ clamp rule and, for skewed GGA
+    // fixtures, the 27-point comparison gradient rule (§4.5.4).
     run_scf(
         &input,
         &data,
@@ -73,12 +75,30 @@ fn run_with_forces(
             precision,
             zeta_clamp: ZetaClampRule::Reference,
             forces,
+            gga_gradient,
             ..RunOptions::default()
         },
         &SelfComm,
         &mut std::io::sink(),
     )
     .unwrap()
+}
+
+fn run_with_forces(
+    root: &Path,
+    name: &str,
+    max_iterations: Option<usize>,
+    precision: OrbitalPrecision,
+    forces: ForceOutput,
+) -> RunResult {
+    run_with_forces_and_rule(
+        root,
+        name,
+        max_iterations,
+        precision,
+        forces,
+        GgaGradientRule::Voronoi,
+    )
 }
 
 /// The `Name.  value` line of the converged energy decomposition in a `.out` file.
@@ -361,7 +381,20 @@ fn fixture_benzene_total_energy() {
 fn check_acceptance(name: &str) {
     let Some(root) = fixtures() else { return };
     let reference = read(&root.join(format!("#2/{name}/{name}.out")));
-    let result = run(&root, name, None, OrbitalPrecision::F32);
+    let gga_gradient = if name == "GaAs" {
+        GgaGradientRule::Fit27
+    } else {
+        GgaGradientRule::Voronoi
+    };
+    let result = run_with_forces_and_rule(
+        &root,
+        name,
+        None,
+        OrbitalPrecision::F32,
+        ForceOutput::Off,
+        gga_gradient,
+    )
+    .scf;
     assert!(result.converged);
     let got = result.history.last().unwrap().energy.total();
     assert_terms(name, &[("Utot", got, converged_value(&reference, "Utot"))]);
@@ -724,11 +757,15 @@ fn check_stress(name: &str, known: &[&str]) {
 
     let mut wrong = Vec::new();
     for precision in [OrbitalPrecision::F32, OrbitalPrecision::F64] {
+        let gga_gradient = match name {
+            "GaAs" | "Diamond_Skew_PBE" => GgaGradientRule::Fit27,
+            _ => GgaGradientRule::Voronoi,
+        };
         let options = RunOptions {
             precision,
             zeta_clamp: ZetaClampRule::Reference,
             forces: ForceOutput::Off,
-            gga_stress: GgaStressForm::Covariant,
+            gga_gradient,
             ..RunOptions::default()
         };
         let result = run_scf(&input, &data, options, &SelfComm, &mut std::io::sink()).unwrap();
@@ -901,6 +938,8 @@ fn check_stress_finite_difference(name: &str) {
         vna_overlap_precision: VnaOverlapPrecision::F64,
         orbital_precision: OrbitalPrecision::F64,
         zeta_clamp: ZetaClampRule::Reference,
+        gga_gradient: GgaGradientRule::Voronoi,
+        gga_voronoi_coefficients: None,
         mixing: input.mixing,
     };
     let check = |result: &ScfResult| {
@@ -910,12 +949,16 @@ fn check_stress_finite_difference(name: &str) {
     let mut scf = Scf::new(&structure, &species, params.clone(), &SelfComm).unwrap();
     let result = scf.run(&SelfComm, |_| {}).unwrap();
     check(&result);
-    let stress = scf
-        .forces_and_stress(&result, GgaStressForm::Exact, &SelfComm)
-        .unwrap()
-        .1
-        .total;
+    let stress = scf.forces_and_stress(&result, &SelfComm).unwrap().1.total;
     params.ngrid = Some(scf.grid_divisions());
+    if input.xc.is_gga() {
+        params.gga_voronoi_coefficients = Some(
+            *scf.gga_gradient()
+                .expect("GGA operator")
+                .voronoi_coefficients()
+                .unwrap(),
+        );
+    }
     let origin = scf.grid_origin();
 
     let energy = |[gamma, eta]: [usize; 2], h: f64| -> f64 {

@@ -5,8 +5,8 @@
 //! `cargo test --release -p sphaira-scf --test stress -- --ignored --nocapture`.
 
 use sphaira_comm::{Comm, SelfComm, SimComm};
-use sphaira_grid::{GgaStressForm, XcFunctional};
-use sphaira_scf::{Forces, ScfResult, Stress};
+use sphaira_grid::{GgaGradientRule, XcFunctional};
+use sphaira_scf::{Forces, Scf, ScfResult, Stress};
 
 mod common;
 
@@ -51,9 +51,7 @@ fn strained(case: &Case, strain: &Matrix) -> Case {
 /// Forces and stress without strain, printed with every term.
 fn forces_and_stress<C: Comm>(case: &Case, comm: &C) -> (Forces, Stress) {
     case.run(comm, |scf, result| {
-        let both = scf
-            .forces_and_stress(result, GgaStressForm::Exact, comm)
-            .unwrap();
+        let both = scf.forces_and_stress(result, comm).unwrap();
         assert_eq!(both.0, scf.forces(result, comm).unwrap());
         both
     })
@@ -74,6 +72,24 @@ fn atomic_xc_stress(stress: &Stress, [g, e]: [usize; 2]) -> f64 {
         &stress.atomic_xc_quadrature,
     ];
     terms.iter().map(|t| 0.5 * (t[g][e] + t[e][g])).sum()
+}
+
+/// The same case with the unstrained Voronoi coefficients `c_d` fixed in `ScfParams`
+/// (`grid-poisson-xc.md` §4.5.3), as required by the finite-difference stress test.
+fn with_fixed_voronoi_coefficients(case: &Case) -> Case {
+    if !case.params.xc.is_gga() || case.params.gga_gradient != GgaGradientRule::Voronoi {
+        return case.clone();
+    }
+    let structure = case.structure();
+    let scf = Scf::new(&structure, &case.species, case.params.clone(), &SelfComm).unwrap();
+    let coefficients = *scf
+        .gga_gradient()
+        .expect("GGA operator")
+        .voronoi_coefficients()
+        .unwrap();
+    let mut out = case.clone();
+    out.params.gga_voronoi_coefficients = Some(coefficients);
+    out
 }
 
 /// `|Σ - ΔA/2h|` (Ha) for one step and component.
@@ -145,6 +161,7 @@ fn compare(
 ///   truncated. A grid point that crosses this radius changes the energy by about `1e-10` Ha. This
 ///   limits the diamond cases to a few `1e-6` Ha.
 fn check_all_steps(name: &str, case: &Case) {
+    let case = &with_fixed_voronoi_coefficients(case);
     let stress = forces_and_stress(case, &SelfComm).1;
     println!("{name}: analytic stress (Ha) = {:?}", stress.total);
     for (label, term) in stress.terms() {
@@ -198,15 +215,16 @@ fn h2_stress_is_the_strain_derivative_of_the_free_energy_for_every_rank_count() 
     case.params.ngrid = Some([12; 3]);
     case.params.grid_origin = Some([-5.05, -4.93, -5.11]);
     case.params.temperature = 20_000.0;
-    let (_, reference) = forces_and_stress(&case, &SelfComm);
-    let differences = compare(&case, "H2 small", &reference, &[[0, 0], [0, 1]], &[1e-4]);
+    let case = &with_fixed_voronoi_coefficients(&case);
+    let (_, reference) = forces_and_stress(case, &SelfComm);
+    let differences = compare(case, "H2 small", &reference, &[[0, 0], [0, 1]], &[1e-4]);
     assert!(
         differences[0].iter().all(|d| d.total < 1e-6),
         "{differences:?}"
     );
 
     // Three ranks for two atoms: one rank owns no rows.
-    for (_, stress) in SimComm::run(3, |comm| forces_and_stress(&case, comm)) {
+    for (_, stress) in SimComm::run(3, |comm| forces_and_stress(case, comm)) {
         for ((label, a), (_, b)) in stress.terms().iter().zip(reference.terms()) {
             for (x, y) in a.as_flattened().iter().zip(b.as_flattened()) {
                 assert!((x - y).abs() < 1e-10, "{label}: {a:?} {b:?}");

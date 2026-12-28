@@ -11,8 +11,8 @@
 //!
 //!   The two directions form an exact algebraic adjoint pair `⟨G x, y⟩ = ⟨x, S y⟩`.
 //! - [`HaloPlan`] exchanges a width-1 periodic boundary layer around each rank's local grid pencil
-//!   **including all face, edge, and corner points** (all 26 neighbors for the two passes of the
-//!   27-point GGA gradient fit, `grid-poisson-xc.md` §4.5).
+//!   **including all face, edge, and corner points** (all 26 neighbors, covering the 27-point
+//!   stencil of both GGA gradient rules, `grid-poisson-xc.md` §4.5).
 
 use std::fmt;
 use std::sync::Arc;
@@ -470,8 +470,8 @@ impl HaloBuffer {
 /// Precomputed width-1 periodic halo exchange plan including face, edge, and corner points
 /// (`data-structures.md` §6.2, `grid-poisson-xc.md` §4.5).
 ///
-/// Built once per grid partition and reused across every pass and spin channel of the 27-point
-/// GGA gradient/divergence evaluation. Boundary points owned by this rank itself (for example
+/// Built once per grid partition and reused across every pass and spin channel of the GGA
+/// gradient/divergence evaluation (default Voronoi rule or 27-point comparison option). Boundary points owned by this rank itself (for example
 /// periodic wrapping along the local `i_3` axis or single-rank runs) are satisfied by direct local
 /// copies with zero communication.
 #[derive(Clone, PartialEq, Eq)]

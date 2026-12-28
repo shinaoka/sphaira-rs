@@ -15,7 +15,7 @@ use std::path::Path;
 
 use sphaira_atomdata::SpeciesData;
 use sphaira_comm::{Comm, SelfComm, SimComm, SpeciesId};
-use sphaira_grid::{OrbitalPrecision, PccOpenCore, XcFunctional, ZetaClampRule};
+use sphaira_grid::{GgaGradientRule, OrbitalPrecision, PccOpenCore, XcFunctional, ZetaClampRule};
 use sphaira_scf::{ClusterScf, IterationRecord, MixingMethod, MixingParams, ScfParams, SolverPath};
 use sphaira_structure::{KGridMethod, Structure};
 use sphaira_twocenter::VnaOverlapPrecision;
@@ -92,6 +92,8 @@ fn non_magnetic_h2_spin_on_reproduces_spin_off() {
             vna_overlap_precision: VnaOverlapPrecision::F32,
             orbital_precision: OrbitalPrecision::F64,
             zeta_clamp: ZetaClampRule::default(),
+            gga_gradient: GgaGradientRule::Voronoi,
+            gga_voronoi_coefficients: None,
             mixing: MixingParams {
                 method,
                 start_pulay: 5,
@@ -170,6 +172,8 @@ fn spin_flip_symmetry_hydrogen_atom_and_distributed_consistency() {
         vna_overlap_precision: VnaOverlapPrecision::F32,
         orbital_precision: OrbitalPrecision::F64,
         zeta_clamp: ZetaClampRule::default(),
+        gga_gradient: GgaGradientRule::Voronoi,
+        gga_voronoi_coefficients: None,
         mixing: MixingParams {
             method: MixingMethod::RmmDiisk,
             start_pulay: 4,
@@ -271,6 +275,8 @@ fn default_symmetric_clamp_keeps_hydrogen_spin_flip_symmetry_for_lsda_pw_and_gga
             vna_overlap_precision: VnaOverlapPrecision::F32,
             orbital_precision: OrbitalPrecision::F64,
             zeta_clamp: ZetaClampRule::default(),
+            gga_gradient: GgaGradientRule::Voronoi,
+            gga_voronoi_coefficients: None,
             mixing: MixingParams {
                 method: MixingMethod::RmmDiisk,
                 start_pulay: 4,
@@ -331,6 +337,8 @@ fn hydrogen_utot_with_default_bound_is_close_to_unbounded() {
             vna_overlap_precision: VnaOverlapPrecision::F32,
             orbital_precision: OrbitalPrecision::F64,
             zeta_clamp: ZetaClampRule::default(),
+            gga_gradient: GgaGradientRule::Voronoi,
+            gga_voronoi_coefficients: None,
             mixing: MixingParams {
                 method: MixingMethod::RmmDiisk,
                 start_pulay: 4,
@@ -392,6 +400,8 @@ fn pcc_open_core_spin_flip_symmetry_and_distinct_from_balanced() {
         vna_overlap_precision: VnaOverlapPrecision::F32,
         orbital_precision: OrbitalPrecision::F64,
         zeta_clamp: ZetaClampRule::default(),
+        gga_gradient: GgaGradientRule::Voronoi,
+        gga_voronoi_coefficients: None,
         mixing: MixingParams {
             method: MixingMethod::RmmDiis,
             start_pulay: 5,
@@ -462,6 +472,8 @@ fn non_magnetic_h2_spin_on_reproduces_spin_off_on_band_path() {
         vna_overlap_precision: VnaOverlapPrecision::F32,
         orbital_precision: OrbitalPrecision::F64,
         zeta_clamp: ZetaClampRule::default(),
+        gga_gradient: GgaGradientRule::Voronoi,
+        gga_voronoi_coefficients: None,
         mixing: MixingParams {
             method: MixingMethod::RmmDiisk,
             init_weight: 0.3,
@@ -545,6 +557,8 @@ fn spin_polarized_band_path_reports_per_channel_band_energies() {
         vna_overlap_precision: VnaOverlapPrecision::F32,
         orbital_precision: OrbitalPrecision::F64,
         zeta_clamp: ZetaClampRule::default(),
+        gga_gradient: GgaGradientRule::Voronoi,
+        gga_voronoi_coefficients: None,
         mixing: MixingParams {
             method: MixingMethod::RmmDiisk,
             start_pulay: 4,
