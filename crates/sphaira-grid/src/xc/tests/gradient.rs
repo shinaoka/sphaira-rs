@@ -713,3 +713,21 @@ fn voronoi_rejects_a_neighbour_outside_the_27_point_stencil() {
         "expected an error for a non-reduced basis, got {result:?}"
     );
 }
+
+#[test]
+fn voronoi_fixed_coefficients_reject_asymmetric_pairs_and_center() {
+    let h = [[0.20, 0.0, 0.0], [0.07, 0.19, 0.0], [0.03, 0.05, 0.21]];
+    let coefficients = *voronoi(h).voronoi_coefficients().unwrap();
+    let mut asymmetric = coefficients;
+    asymmetric[0] += 1.0;
+    assert!(matches!(
+        GgaGradient::voronoi_with_fixed_coefficients(h, asymmetric),
+        Err(GridError::InvalidParameter { .. })
+    ));
+    let mut center = coefficients;
+    center[13] = 1.0;
+    assert!(matches!(
+        GgaGradient::voronoi_with_fixed_coefficients(h, center),
+        Err(GridError::InvalidParameter { .. })
+    ));
+}

@@ -18,7 +18,7 @@ use tenferro_tensor::TypedTensor;
 
 use crate::error::GridError;
 use crate::plans::HaloBuffer;
-use crate::spec::{GridSpec, vec_norm};
+use crate::spec::{GridSpec, dot, vec_norm};
 
 /// GGA density-gradient rule (`grid-poisson-xc.md` §4.5).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -107,7 +107,7 @@ impl GgaGradient {
         match rule {
             GgaGradientRule::Voronoi => {
                 let coefficients = voronoi_coefficients(h, scale)?;
-                Self::voronoi_with_coefficients(h, coefficients, scale)
+                Self::voronoi_with_coefficients(h, coefficients)
             }
             GgaGradientRule::Fit27 => {
                 let weights = fit27_weights(h, scale)?;
@@ -131,24 +131,41 @@ impl GgaGradient {
     /// # Errors
     ///
     /// [`GridError::InvalidParameter`] if `step_vectors` are non-finite or degenerate, if any
-    /// coefficient is non-finite or negative, or if the moment matrix `Σ_d c_d d d^T` is singular.
+    /// coefficient is non-finite or negative, if the central coefficient is non-zero, if opposite
+    /// stencil coefficients differ, or if the moment matrix `Σ_d c_d d d^T` is singular.
     pub fn voronoi_with_fixed_coefficients(
         step_vectors: [[f64; 3]; 3],
         coefficients: [f64; 27],
     ) -> Result<Self, GridError> {
-        let scale = validate_step_vectors(step_vectors)?;
+        validate_step_vectors(step_vectors)?;
         if !coefficients.iter().all(|c| c.is_finite() && *c >= 0.0) {
             return Err(GridError::InvalidParameter {
                 detail: "Voronoi coefficients must be finite and non-negative".to_string(),
             });
         }
-        Self::voronoi_with_coefficients(step_vectors, coefficients, scale)
+        if coefficients[13] != 0.0 {
+            return Err(GridError::InvalidParameter {
+                detail: "the Voronoi coefficient of the central stencil point must be zero"
+                    .to_string(),
+            });
+        }
+        let max_c = coefficients.iter().fold(0.0f64, |m, &c| m.max(c));
+        for m in 0..13 {
+            if (coefficients[m] - coefficients[26 - m]).abs() > 1e-12 * max_c {
+                return Err(GridError::InvalidParameter {
+                    detail: format!(
+                        "Voronoi coefficients of opposite stencil points {m} and {} differ; they must be equal",
+                        26 - m
+                    ),
+                });
+            }
+        }
+        Self::voronoi_with_coefficients(step_vectors, coefficients)
     }
 
     fn voronoi_with_coefficients(
         h: [[f64; 3]; 3],
         coefficients: [f64; 27],
-        _scale: f64,
     ) -> Result<Self, GridError> {
         let mut moment = [[0.0f64; 3]; 3];
         let mut rhs = vec![0.0f64; 3 * 27];
@@ -429,10 +446,6 @@ fn stencil_displacement(h: [[f64; 3]; 3], m: usize) -> [f64; 3] {
         j as f64 * h[0][1] + k as f64 * h[1][1] + l as f64 * h[2][1],
         j as f64 * h[0][2] + k as f64 * h[1][2] + l as f64 * h[2][2],
     ]
-}
-
-fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
 fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {

@@ -951,7 +951,14 @@ fn check_stress_finite_difference(name: &str) {
     check(&result);
     let stress = scf.forces_and_stress(&result, &SelfComm).unwrap().1.total;
     params.ngrid = Some(scf.grid_divisions());
-    params.gga_voronoi_coefficients = Some(*scf.gga_gradient().voronoi_coefficients().unwrap());
+    if input.xc.is_gga() {
+        params.gga_voronoi_coefficients = Some(
+            *scf.gga_gradient()
+                .expect("GGA operator")
+                .voronoi_coefficients()
+                .unwrap(),
+        );
+    }
     let origin = scf.grid_origin();
 
     let energy = |[gamma, eta]: [usize; 2], h: f64| -> f64 {

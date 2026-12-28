@@ -77,12 +77,16 @@ fn atomic_xc_stress(stress: &Stress, [g, e]: [usize; 2]) -> f64 {
 /// The same case with the unstrained Voronoi coefficients `c_d` fixed in `ScfParams`
 /// (`grid-poisson-xc.md` §4.5.3), as required by the finite-difference stress test.
 fn with_fixed_voronoi_coefficients(case: &Case) -> Case {
-    if case.params.gga_gradient != GgaGradientRule::Voronoi {
+    if !case.params.xc.is_gga() || case.params.gga_gradient != GgaGradientRule::Voronoi {
         return case.clone();
     }
     let structure = case.structure();
     let scf = Scf::new(&structure, &case.species, case.params.clone(), &SelfComm).unwrap();
-    let coefficients = *scf.gga_gradient().voronoi_coefficients().unwrap();
+    let coefficients = *scf
+        .gga_gradient()
+        .expect("GGA operator")
+        .voronoi_coefficients()
+        .unwrap();
     let mut out = case.clone();
     out.params.gga_voronoi_coefficients = Some(coefficients);
     out

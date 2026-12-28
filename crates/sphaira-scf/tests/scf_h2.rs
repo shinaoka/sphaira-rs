@@ -115,3 +115,52 @@ fn cluster_scf_alias_matches_scf() {
     let _ = check;
     let _: fn(sphaira_scf::driver::ClusterScf<'_>) -> Scf<'_> = |s| s;
 }
+
+#[test]
+fn lda_accepts_a_non_reduced_grid_basis_that_gga_rejects() {
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/DFT_DATA19");
+    let species = [SpeciesData::from_files(
+        "H5.0-s1",
+        false,
+        &data.join("PAO"),
+        &data.join("VPS/H_PBE19.vps"),
+    )
+    .unwrap()];
+    let structure = Structure::new(
+        [[8.0, 0.0, 0.0], [0.0, 8.0, 0.0], [20.0, 0.5, 8.0]],
+        vec![[1.0, 1.0, 1.0], [2.4, 1.0, 1.0]],
+        vec![SpeciesId::new(0); 2],
+        vec![[0.5, 0.5]; 2],
+    )
+    .unwrap();
+    let params = ScfParams {
+        xc: XcFunctional::LdaCaPz,
+        spin_polarized: false,
+        pcc_open_core: Vec::new(),
+        solver: SolverPath::Cluster,
+        kgrid: [1, 1, 1],
+        kgrid_method: KGridMethod::GCenter,
+        energy_cutoff_ry: 0.0,
+        ngrid: Some([4, 4, 4]),
+        grid_origin: None,
+        temperature: 300.0,
+        charge: 0.0,
+        max_iterations: 1,
+        criterion: 1e-9,
+        vna_projector: true,
+        vna_overlap_precision: VnaOverlapPrecision::F32,
+        orbital_precision: OrbitalPrecision::F64,
+        zeta_clamp: ZetaClampRule::default(),
+        gga_gradient: GgaGradientRule::Voronoi,
+        gga_voronoi_coefficients: None,
+        mixing: MixingParams::default(),
+    };
+    let mut scf = Scf::new(&structure, &species, params.clone(), &SelfComm).unwrap();
+    assert!(scf.gga_gradient().is_none());
+    let result = scf.run(&SelfComm, |_| {}).unwrap();
+    assert_eq!(result.history.len(), 1);
+
+    let mut gga = params;
+    gga.xc = XcFunctional::GgaPbe;
+    assert!(Scf::new(&structure, &species, gga, &SelfComm).is_err());
+}

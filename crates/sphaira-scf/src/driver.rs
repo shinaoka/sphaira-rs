@@ -177,7 +177,7 @@ pub struct Scf<'a> {
     pub(crate) fields: ConstantFields,
     pub(crate) correction: AtomicXcCorrection,
     pub(crate) halo: HaloPlan,
-    pub(crate) gga_gradient: GgaGradient,
+    pub(crate) gga_gradient: Option<GgaGradient>,
     pub(crate) poisson: LocalPoissonSolver,
 }
 
@@ -323,17 +323,30 @@ impl<'a> Scf<'a> {
             AtomicXcQuadrature::default(),
         )?;
         let halo = HaloPlan::build(comm, Arc::clone(&grid_partition))?;
-        let gga_gradient = match (params.gga_gradient, params.gga_voronoi_coefficients) {
-            (GgaGradientRule::Voronoi, Some(coefficients)) => {
-                GgaGradient::voronoi_with_fixed_coefficients(*spec.step_vectors(), coefficients)?
+        let gga_gradient = if params.xc.is_gga() {
+            match (params.gga_gradient, params.gga_voronoi_coefficients) {
+                (GgaGradientRule::Voronoi, Some(coefficients)) => {
+                    Some(GgaGradient::voronoi_with_fixed_coefficients(
+                        *spec.step_vectors(),
+                        coefficients,
+                    )?)
+                }
+                (_, Some(_)) => {
+                    return Err(ScfError::Input {
+                        detail:
+                            "gga_voronoi_coefficients is only valid with gga_gradient = voronoi"
+                                .to_string(),
+                    });
+                }
+                (rule, None) => Some(GgaGradient::from_grid_spec(&spec, rule)?),
             }
-            (_, Some(_)) => {
+        } else {
+            if params.gga_voronoi_coefficients.is_some() {
                 return Err(ScfError::Input {
-                    detail: "gga_voronoi_coefficients is only valid with gga_gradient = voronoi"
-                        .to_string(),
+                    detail: "gga_voronoi_coefficients is only valid for GGA-PBE".to_string(),
                 });
             }
-            (rule, None) => GgaGradient::from_grid_spec(&spec, rule)?,
+            None
         };
         let poisson = LocalPoissonSolver::new(spec, PoissonConfig::default())?;
 
@@ -383,9 +396,10 @@ impl<'a> Scf<'a> {
         self.spheres.spec().origin()
     }
 
-    /// The GGA density-gradient operator of this grid (`grid-poisson-xc.md` §4.5).
-    pub fn gga_gradient(&self) -> &GgaGradient {
-        &self.gga_gradient
+    /// The GGA density-gradient operator of this grid (`grid-poisson-xc.md` §4.5), or `None` for
+    /// the LDA and LSDA functionals.
+    pub fn gga_gradient(&self) -> Option<&GgaGradient> {
+        self.gga_gradient.as_ref()
     }
 
     /// Irreducible k-point mesh.
@@ -423,12 +437,16 @@ impl<'a> Scf<'a> {
     ) -> Result<Potentials, ScfError> {
         let delta_n = self.difference_density(density)?;
         let delta_v_h = self.poisson.solve(comm, &delta_n)?.potential;
+        let gga_ctx = self
+            .gga_gradient
+            .as_ref()
+            .map(|gradient| (&self.halo, gradient));
         let xc = compute_xc_grid(
             comm,
             self.params.xc,
             density,
             &self.fields.pcc_density,
-            Some((&self.halo, &self.gga_gradient)),
+            gga_ctx,
             self.params.zeta_clamp,
         )?;
         Ok(Potentials { delta_v_h, xc })

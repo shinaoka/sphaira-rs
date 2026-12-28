@@ -286,12 +286,16 @@ impl Scf<'_> {
             &self.frozen,
             comm,
         )?;
+        let gga_ctx = self
+            .gga_gradient
+            .as_ref()
+            .map(|gradient| (&self.halo, gradient));
         let gga_gradient = compute_gga_gradient_stress(
             comm,
             self.params.xc,
             &state.electron_density,
             &self.fields.pcc_density,
-            Some((&self.halo, &self.gga_gradient)),
+            gga_ctx,
             self.params.zeta_clamp,
         )?;
 

@@ -504,10 +504,6 @@ fn gga_gradient_stress_matches_strained_energy_of_fixed_grid_values() {
                 RealField::from_data(spec, Arc::clone(&partition), 0, n_spin, values.clone())
                     .unwrap()
             };
-            let base_field = field_for(Arc::clone(&base_spec));
-            let mut base_pcc = base_field.clone();
-            base_pcc.scale_mut(0.2);
-
             let setup = |component, h, rule: Option<GgaGradientRule>, fixed: bool| {
                 let (_, spec) = structure_and_spec(divisions, component, h);
                 let field = field_for(Arc::clone(&spec));
