@@ -142,7 +142,7 @@ impl Scf<'_> {
     /// The forces are those of [`Self::forces`]. The conditions under which the stress is the
     /// derivative of the free energy are the same: a converged SCF and
     /// [`ScfResult::overlap_modified`] equal to `0`. For GGA the stress uses the rule selected by
-    /// [`ScfParams::gga_gradient`]; the default Voronoi-neighbour rule is exact with `c_d` held
+    /// [`crate::ScfParams::gga_gradient`]; the default Voronoi-neighbour rule is exact with `c_d` held
     /// fixed (`grid-poisson-xc.md` §4.5.3).
     ///
     /// # Errors

@@ -2,7 +2,8 @@
 //!
 //! One skewed diamond cell with displaced atoms is rotated by three generic rotations that do not
 //! map the axes onto each other; the grid divisions stay with the lattice vectors. LSDA-PW is the
-//! control and GGA-PBE exposes the orientation dependence of the 27-point density-gradient fit.
+//! control and GGA-PBE checks the default orientation-independent Voronoi density-gradient rule;
+//! the 27-point comparison option is checked separately for its orientation dependence.
 //! The full table is heavy:
 //! `cargo test --release -p sphaira-scf --test rotation_invariance -- --ignored --nocapture --test-threads=1`.
 

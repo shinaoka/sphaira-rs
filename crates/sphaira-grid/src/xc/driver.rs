@@ -1,6 +1,6 @@
 //! Distributed grid XC driver and grid energy evaluators `UH1` and `Uxc`
 //! (`grid-poisson-xc.md` §4.1–§4.5, §4.7; `energy-force.md`, "Terms evaluated on the grid" and
-//! "Atomic-density correction to exchange-correlation", book commit `34c1c3c`).
+//! "Atomic-density correction to exchange-correlation", book commit `d84ae9d`).
 //!
 //! - Physics kernels in [`crate::xc::functionals`] and [`crate::xc::gradient`] never communicate.
 //! - [`compute_xc_grid`] is a thin driver that communicates only through [`HaloPlan`] (for GGA

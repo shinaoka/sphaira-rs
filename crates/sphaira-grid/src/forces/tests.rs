@@ -23,8 +23,7 @@ use crate::spheres::{
 use crate::test_util::max_finite_residual;
 use crate::xc::{
     AtomicXcQuadrature, GgaGradient, GgaGradientRule, XcFunctional, ZetaClampRule,
-    compute_atomic_xc_grid_term,
-    compute_atomic_xc_quadrature_term, compute_u_h1, compute_xc_grid,
+    compute_atomic_xc_grid_term, compute_atomic_xc_quadrature_term, compute_u_h1, compute_xc_grid,
 };
 use sphaira_twocenter::{
     compute_pair_energy, compute_pair_energy_forces, compute_screening_factors,

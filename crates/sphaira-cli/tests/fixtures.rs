@@ -949,11 +949,7 @@ fn check_stress_finite_difference(name: &str) {
     let mut scf = Scf::new(&structure, &species, params.clone(), &SelfComm).unwrap();
     let result = scf.run(&SelfComm, |_| {}).unwrap();
     check(&result);
-    let stress = scf
-        .forces_and_stress(&result, &SelfComm)
-        .unwrap()
-        .1
-        .total;
+    let stress = scf.forces_and_stress(&result, &SelfComm).unwrap().1.total;
     params.ngrid = Some(scf.grid_divisions());
     params.gga_voronoi_coefficients = Some(*scf.gga_gradient().voronoi_coefficients().unwrap());
     let origin = scf.grid_origin();

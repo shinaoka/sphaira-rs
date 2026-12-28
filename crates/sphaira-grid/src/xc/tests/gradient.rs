@@ -468,7 +468,6 @@ fn distributed_xc_grid_matches_across_ranks_including_empty_ranks_and_is_bitwise
     }
 }
 
-
 fn voronoi(h: [[f64; 3]; 3]) -> GgaGradient {
     GgaGradient::from_step_vectors(h, GgaGradientRule::Voronoi).unwrap()
 }
@@ -519,7 +518,10 @@ fn voronoi_gradient_exact_for_quadratic_polynomials_on_skewed_cell() {
     let got = fit.eval_stencil(&quadratic_stencil(h, r0, poly2));
     let exact = grad2(r0);
     let err = max_finite_residual((0..3).map(|d| (got[d] - exact[d]).abs()));
-    assert!(err < 1e-13, "Voronoi skewed quadratic gradient error {err:.3e}");
+    assert!(
+        err < 1e-13,
+        "Voronoi skewed quadratic gradient error {err:.3e}"
+    );
 
     for m in 0..27 {
         if m == 13 {
@@ -565,16 +567,20 @@ fn voronoi_gradient_matches_central_differences_on_orthogonal_and_fcc_grids() {
     let fit_fcc = voronoi(fcc);
     let mut norms = Vec::new();
     for m in 0..27 {
-        let w = [fit_fcc.weights()[0][m], fit_fcc.weights()[1][m], fit_fcc.weights()[2][m]];
+        let w = [
+            fit_fcc.weights()[0][m],
+            fit_fcc.weights()[1][m],
+            fit_fcc.weights()[2][m],
+        ];
         let norm = (w[0] * w[0] + w[1] * w[1] + w[2] * w[2]).sqrt();
         if norm > 1e-14 {
             norms.push(norm);
         }
     }
     assert_eq!(norms.len(), 12, "fcc Voronoi neighbours: {norms:?}");
-    let (min, max) = norms
-        .iter()
-        .fold((f64::INFINITY, 0.0f64), |(lo, hi), &x| (lo.min(x), hi.max(x)));
+    let (min, max) = norms.iter().fold((f64::INFINITY, 0.0f64), |(lo, hi), &x| {
+        (lo.min(x), hi.max(x))
+    });
     assert!(
         max - min < 1e-12,
         "fcc Voronoi weights are not equal: min={min:.15} max={max:.15}"
@@ -594,9 +600,21 @@ fn voronoi_gradient_is_rotation_covariant() {
     let (s, c) = (angle.sin(), angle.cos());
     let [x, y, z] = axis;
     let r = [
-        [c + (1.0 - c) * x * x, (1.0 - c) * x * y - s * z, (1.0 - c) * x * z + s * y],
-        [(1.0 - c) * x * y + s * z, c + (1.0 - c) * y * y, (1.0 - c) * y * z - s * x],
-        [(1.0 - c) * x * z - s * y, (1.0 - c) * y * z + s * x, c + (1.0 - c) * z * z],
+        [
+            c + (1.0 - c) * x * x,
+            (1.0 - c) * x * y - s * z,
+            (1.0 - c) * x * z + s * y,
+        ],
+        [
+            (1.0 - c) * x * y + s * z,
+            c + (1.0 - c) * y * y,
+            (1.0 - c) * y * z - s * x,
+        ],
+        [
+            (1.0 - c) * x * z - s * y,
+            (1.0 - c) * y * z + s * x,
+            c + (1.0 - c) * z * z,
+        ],
     ];
     let apply = |v: [f64; 3]| -> [f64; 3] {
         std::array::from_fn(|i| r[i][0] * v[0] + r[i][1] * v[1] + r[i][2] * v[2])
@@ -604,8 +622,16 @@ fn voronoi_gradient_is_rotation_covariant() {
     let hr = h.map(apply);
     let fit_r = voronoi(hr);
     for m in 0..27 {
-        let w = [fit.weights()[0][m], fit.weights()[1][m], fit.weights()[2][m]];
-        let wr = [fit_r.weights()[0][m], fit_r.weights()[1][m], fit_r.weights()[2][m]];
+        let w = [
+            fit.weights()[0][m],
+            fit.weights()[1][m],
+            fit.weights()[2][m],
+        ];
+        let wr = [
+            fit_r.weights()[0][m],
+            fit_r.weights()[1][m],
+            fit_r.weights()[2][m],
+        ];
         let expected = apply(w);
         for axis in 0..3 {
             assert!(
@@ -624,7 +650,11 @@ fn voronoi_fixed_coefficients_transform_with_the_grid() {
     let base = voronoi(h);
     let coefficients = *base.voronoi_coefficients().unwrap();
     let eps = 1e-3;
-    let strain = [[eps, 0.5 * eps, 0.0], [0.5 * eps, -0.5 * eps, 0.25 * eps], [0.0, 0.25 * eps, 0.3 * eps]];
+    let strain = [
+        [eps, 0.5 * eps, 0.0],
+        [0.5 * eps, -0.5 * eps, 0.25 * eps],
+        [0.0, 0.25 * eps, 0.3 * eps],
+    ];
     let apply = |v: [f64; 3]| -> [f64; 3] {
         std::array::from_fn(|g| v[g] + (0..3).map(|e| strain[g][e] * v[e]).sum::<f64>())
     };
@@ -645,18 +675,24 @@ fn voronoi_fixed_coefficients_transform_with_the_grid() {
             let cols: Vec<usize> = (0..3).filter(|&x| x != j).collect();
             let s = m[rows[0]][cols[0]] * m[rows[1]][cols[1]]
                 - m[rows[0]][cols[1]] * m[rows[1]][cols[0]];
-            if (i + j) % 2 == 0 { s } else { -s }
+            if (i + j).is_multiple_of(2) { s } else { -s }
         };
         let det = m[0][0] * cof(0, 0) + m[0][1] * cof(0, 1) + m[0][2] * cof(0, 2);
-        let inv: [[f64; 3]; 3] =
-            std::array::from_fn(|i| std::array::from_fn(|j| cof(j, i) / det));
+        let inv: [[f64; 3]; 3] = std::array::from_fn(|i| std::array::from_fn(|j| cof(j, i) / det));
         std::array::from_fn(|i| std::array::from_fn(|j| inv[j][i]))
     };
     for m in 0..27 {
-        let w = [base.weights()[0][m], base.weights()[1][m], base.weights()[2][m]];
-        let ws = [strained.weights()[0][m], strained.weights()[1][m], strained.weights()[2][m]];
-        let expected: [f64; 3] =
-            std::array::from_fn(|a| (0..3).map(|b| inv_t[a][b] * w[b]).sum());
+        let w = [
+            base.weights()[0][m],
+            base.weights()[1][m],
+            base.weights()[2][m],
+        ];
+        let ws = [
+            strained.weights()[0][m],
+            strained.weights()[1][m],
+            strained.weights()[2][m],
+        ];
+        let expected: [f64; 3] = std::array::from_fn(|a| (0..3).map(|b| inv_t[a][b] * w[b]).sum());
         for axis in 0..3 {
             assert!(
                 (ws[axis] - expected[axis]).abs() < 1e-12,

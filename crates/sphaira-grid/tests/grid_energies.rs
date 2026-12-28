@@ -17,10 +17,9 @@ use sphaira_blocks::BlockMatrix;
 use sphaira_comm::{AtomId, Cell, SelfComm, SpeciesId, Spin};
 use sphaira_grid::{
     AtomSpheres, AtomicXcQuadrature, ConstantFields, GgaGradient, GgaGradientRule, GridPartition,
-    GridSpec, HaloPlan,
-    LocalPoissonSolver, OrbitalPrecision, PccOpenCore, PoissonConfig, PoissonSolver, RealField,
-    SpeciesGridTables, SpherePlan, XcFunctional, ZetaClampRule, build_electron_density,
-    compute_atomic_xc_correction, compute_u_h1, compute_xc_grid,
+    GridSpec, HaloPlan, LocalPoissonSolver, OrbitalPrecision, PccOpenCore, PoissonConfig,
+    PoissonSolver, RealField, SpeciesGridTables, SpherePlan, XcFunctional, ZetaClampRule,
+    build_electron_density, compute_atomic_xc_correction, compute_u_h1, compute_xc_grid,
 };
 use sphaira_structure::{AtomPartition, FrozenSettings, OrbitalLayout, PairGraph, Structure};
 use sphaira_twocenter::{

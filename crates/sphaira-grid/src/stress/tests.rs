@@ -229,7 +229,9 @@ impl FixedRhoCase {
         let v_hartree = solver.solve(comm, &delta_n).unwrap().potential;
         let halo = HaloPlan::build(comm, Arc::clone(&partition)).unwrap();
         let fit = match coefficients {
-            Some(c) => GgaGradient::voronoi_with_fixed_coefficients(*spec.step_vectors(), c).unwrap(),
+            Some(c) => {
+                GgaGradient::voronoi_with_fixed_coefficients(*spec.step_vectors(), c).unwrap()
+            }
             None => GgaGradient::from_grid_spec(&spec, GgaGradientRule::Voronoi).unwrap(),
         };
         let xc = compute_xc_grid(
@@ -481,8 +483,8 @@ fn hartree_stress_matches_strained_energy_of_fixed_grid_values() {
     }
 }
 
-/// GGA energy of fixed grid values: the exact form holds for every component, the covariant one
-/// only for the diagonal.
+/// GGA energy of fixed grid values: the Voronoi rule with fixed `c_d` matches every component;
+/// the 27-point comparison option with the covariant form matches only the diagonal.
 #[test]
 fn gga_gradient_stress_matches_strained_energy_of_fixed_grid_values() {
     for divisions in [[8, 6, 8], [7, 9, 7]] {
@@ -495,7 +497,8 @@ fn gga_gradient_stress_matches_strained_energy_of_fixed_grid_values() {
                 .map(|x| 0.05 + 0.1 * x)
                 .collect();
             let base_spec = structure_and_spec(divisions, [0, 0], 0.0).1;
-            let base_fit = GgaGradient::from_grid_spec(&base_spec, GgaGradientRule::Voronoi).unwrap();
+            let base_fit =
+                GgaGradient::from_grid_spec(&base_spec, GgaGradientRule::Voronoi).unwrap();
             let coefficients = *base_fit.voronoi_coefficients().unwrap();
             let field_for = |spec: Arc<GridSpec>| {
                 RealField::from_data(spec, Arc::clone(&partition), 0, n_spin, values.clone())
@@ -547,7 +550,10 @@ fn gga_gradient_stress_matches_strained_energy_of_fixed_grid_values() {
                     ZetaClampRule::default(),
                 )
                 .unwrap();
-                add(&mut stress, &volume_stress(energy([0, 0], 0.0, rule, fixed)));
+                add(
+                    &mut stress,
+                    &volume_stress(energy([0, 0], 0.0, rule, fixed)),
+                );
                 stress
             };
 

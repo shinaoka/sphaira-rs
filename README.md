@@ -126,9 +126,12 @@ forces (`Cluster` and `Band`, non-spin-polarized and collinear spin, LDA and GGA
 - In the library, `Scf::forces_and_stress` returns `Forces` and `Stress` of the same final state. `Stress` has the
   pressure and the gradient with respect to the lattice vectors (`Stress::lattice_gradient`) as methods.
 - The warnings of the forces (SCF not converged, eigenvalues of the overlap matrix replaced) apply to the stress too.
-- `--gga-stress covariant` selects the textbook form of the GGA term, which the reference uses. The default (`exact`) is
-  the derivative of the discretized energy; the two differ in the off-diagonal components (by up to `8e-5` Ha in a
-  skewed diamond cell).
+- GGA density gradients use the orientation-independent Voronoi-neighbour rule by default (`grid-poisson-xc.md`
+  §4.5.1). `--gga-gradient fit27` selects the 27-point polynomial fit for comparison with the reference fixtures
+  (§4.5.2); the fixture tests of the skewed GGA systems select it and keep their gates. For the default rule the GGA
+  stress term is the exact derivative of the discretized energy with the Voronoi coefficients `c_d` held fixed under
+  strain (§4.5.3); the 27-point option uses the same TN23 covariant form as the reference, which is exact for a
+  diagonal strain but not for a shear.
 
 Measured against central differences of `A` after a full SCF (public data, `f64` orbital values and projector
 overlaps, `scf.criterion 1e-13`), the largest of the six components in Ha per cell, for each strain step. "Without" is
@@ -149,7 +152,7 @@ does not vanish (`8.8e-10`) at the radius where it is truncated.
 
 A finite-difference step is safe only when no quadrature point crosses the `r_s = 1` jump of the Perdew-Zunger
 correlation energy inside the interval; no general limit is known
-([book](https://github.com/shinaoka/ab-initio-common-rust-substrate/blob/73312ac/src/methods/lcao-openmx/modules/energy-force.md#finite-differences-and-the-jump-of-the-correlation-energy)).
+([book](https://github.com/shinaoka/ab-initio-common-rust-substrate/blob/d84ae9d/src/methods/lcao-openmx/modules/energy-force.md#finite-differences-and-the-jump-of-the-correlation-energy)).
 Measured in the book: a strain step of `1e-5` is safe in the five periodic stress systems (agreement within `7.2e-7` Ha
 with `f64` orbitals and projector overlaps, `scf.criterion 1e-13`); at `1e-4` the largest deviation is `5.1e-5` Ha
 (Ndia2), and at `5e-4` with `f32` grid orbitals it is still `6.5e-5` Ha. In Ndia2 a `Uxc` step lies between `1e-4` and

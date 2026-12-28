@@ -33,8 +33,9 @@
 //! derivative of the same radial interpolant and `real_ylm_with_gradient` (no second orbital
 //! cache).
 //!
-//! For collinear GGA, the 27-point `v_{xc,σ}` is already the exact derivative of the discretized
-//! GGA energy (`grid-poisson-xc.md` §4.5), so no separate GGA force term is added.
+//! For collinear GGA, `v_{xc,σ}` from the selected gradient rule (default Voronoi or 27-point
+//! comparison option) is already the exact derivative of the discretized GGA energy
+//! (`grid-poisson-xc.md` §4.5), so no separate GGA force term is added.
 
 use sphaira_atomdata::SpeciesData;
 use sphaira_blocks::BlockMatrix;

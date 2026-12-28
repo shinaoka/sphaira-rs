@@ -287,9 +287,7 @@ pub fn run_forces_and_stress(cases: &[Case]) -> Vec<Output> {
                     let last = result.history.last().unwrap();
                     assert!(result.converged, "not converged: NormRD {:e}", last.norm_rd);
                     assert_eq!(result.overlap_modified, 0, "S was regularized");
-                    let (forces, stress) = scf
-                        .forces_and_stress(&result, &SelfComm)
-                        .unwrap();
+                    let (forces, stress) = scf.forces_and_stress(&result, &SelfComm).unwrap();
                     let xc_grid_energy = result.final_state.as_ref().unwrap().xc_grid_energy;
                     results.lock().unwrap()[index] = Some(Output {
                         free_energy: last.energy.free_energy(),

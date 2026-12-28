@@ -102,10 +102,7 @@ impl GgaGradient {
     /// [`GridError::InvalidParameter`] if the step vectors are non-finite or degenerate, if the
     /// 27-point linear system is singular, or if a Voronoi neighbour lies outside the width-1
     /// 27-point stencil.
-    pub fn from_step_vectors(
-        h: [[f64; 3]; 3],
-        rule: GgaGradientRule,
-    ) -> Result<Self, GridError> {
+    pub fn from_step_vectors(h: [[f64; 3]; 3], rule: GgaGradientRule) -> Result<Self, GridError> {
         let scale = validate_step_vectors(h)?;
         match rule {
             GgaGradientRule::Voronoi => {
@@ -140,10 +137,7 @@ impl GgaGradient {
         coefficients: [f64; 27],
     ) -> Result<Self, GridError> {
         let scale = validate_step_vectors(step_vectors)?;
-        if !coefficients
-            .iter()
-            .all(|c| c.is_finite() && *c >= 0.0)
-        {
+        if !coefficients.iter().all(|c| c.is_finite() && *c >= 0.0) {
             return Err(GridError::InvalidParameter {
                 detail: "Voronoi coefficients must be finite and non-negative".to_string(),
             });
@@ -177,9 +171,11 @@ impl GgaGradient {
                 moment_col_major[col * 3 + row] = moment[row][col];
             }
         }
-        let lhs = TypedTensor::<f64>::from_vec_col_major(vec![3, 3], moment_col_major)
-            .map_err(|e| GridError::InvalidParameter {
-                detail: format!("failed to build 3x3 Voronoi moment tensor: {e}"),
+        let lhs =
+            TypedTensor::<f64>::from_vec_col_major(vec![3, 3], moment_col_major).map_err(|e| {
+                GridError::InvalidParameter {
+                    detail: format!("failed to build 3x3 Voronoi moment tensor: {e}"),
+                }
             })?;
         let rhs = TypedTensor::<f64>::from_vec_col_major(vec![3, 27], rhs).map_err(|e| {
             GridError::InvalidParameter {
@@ -192,9 +188,11 @@ impl GgaGradient {
             .map_err(|e| GridError::InvalidParameter {
                 detail: format!("Voronoi moment matrix solve failed (degenerate grid?): {e}"),
             })?;
-        let data = solution.host_data().map_err(|e| GridError::InvalidParameter {
-            detail: format!("failed to read Voronoi weights: {e}"),
-        })?;
+        let data = solution
+            .host_data()
+            .map_err(|e| GridError::InvalidParameter {
+                detail: format!("failed to read Voronoi weights: {e}"),
+            })?;
         if data.len() != 3 * 27 || !data.iter().all(|v| v.is_finite()) {
             return Err(GridError::InvalidParameter {
                 detail: "Voronoi weights are non-finite (degenerate grid)".to_string(),
@@ -586,8 +584,7 @@ fn voronoi_coefficients(h: [[f64; 3]; 3], scale: f64) -> Result<[f64; 27], GridE
 
     // Check the divergence theorem identity M = 2 ΔV I on the reconstructed faces.
     let mut moment = [[0.0f64; 3]; 3];
-    for m in 0..27 {
-        let c = coefficients[m];
+    for (m, &c) in coefficients.iter().enumerate() {
         if c == 0.0 {
             continue;
         }
@@ -628,9 +625,7 @@ fn combine_lattice(h: [[f64; 3]; 3], m: [i64; 3]) -> [f64; 3] {
 }
 
 fn canonical_sign(n: [i64; 3]) -> bool {
-    n.iter()
-        .find(|&&x| x != 0)
-        .is_some_and(|&x| x > 0)
+    n.iter().find(|&&x| x != 0).is_some_and(|&x| x > 0)
 }
 
 fn stencil_index(m: [i64; 3]) -> Option<usize> {
@@ -680,8 +675,7 @@ fn voronoi_face_area(
         let a = dot(*d2, e1);
         let b = dot(*d2, e2);
         let c = 0.5 * dot(*d2, *d2) - dot(*d2, x0);
-        let tolerance =
-            1e-12 * (dot(*d2, *d2) + (a.abs() + b.abs()) * bound + c.abs());
+        let tolerance = 1e-12 * (dot(*d2, *d2) + (a.abs() + b.abs()) * bound + c.abs());
         clip_polygon(&mut polygon, a, b, c, tolerance);
         if polygon.len() < 3 {
             return 0.0;
@@ -752,9 +746,11 @@ fn gram_schmidt(b: &[[f64; 3]; 3]) -> ([[f64; 3]; 3], [[f64; 3]; 3]) {
     (bstar, mu)
 }
 
+type ReducedBasis = ([[f64; 3]; 3], [[i64; 3]; 3]);
+
 /// LLL-reduces the step-vector basis, returning the reduced basis and the unimodular integer
 /// transform `b_i = Σ_j transform[i][j] h_j`.
-fn reduce_basis(h: [[f64; 3]; 3]) -> Result<([[f64; 3]; 3], [[i64; 3]; 3]), GridError> {
+fn reduce_basis(h: [[f64; 3]; 3]) -> Result<ReducedBasis, GridError> {
     let mut b = h;
     let mut transform = [[1i64, 0, 0], [0, 1, 0], [0, 0, 1]];
     let delta = 0.99;

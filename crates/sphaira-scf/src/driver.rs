@@ -19,10 +19,10 @@ use sphaira_comm::{Comm, Spin};
 use sphaira_grid::{
     AtomSpheres, AtomicXcCorrection, AtomicXcQuadrature, ConstantFields, GgaGradient,
     GgaGradientRule, GridPartition, GridSpec, HaloPlan, LocalPoissonSolver, OrbitalPrecision,
-    PccOpenCore, PoissonConfig,
-    PoissonSolver, RealField, RecipField, SpeciesGridTables, SpherePlan, XcFunctional,
-    XcGridOutput, ZetaClampRule, build_electron_density, build_grid_matrix_elements_add_into,
-    compute_atomic_xc_correction, compute_u_h1, compute_u_xc, compute_xc_grid,
+    PccOpenCore, PoissonConfig, PoissonSolver, RealField, RecipField, SpeciesGridTables,
+    SpherePlan, XcFunctional, XcGridOutput, ZetaClampRule, build_electron_density,
+    build_grid_matrix_elements_add_into, compute_atomic_xc_correction, compute_u_h1, compute_u_xc,
+    compute_xc_grid,
 };
 use sphaira_structure::{
     AtomPartition, FrozenSettings, KGridMethod, KMesh, KTaskPartition, OrbitalLayout, PairGraph,
