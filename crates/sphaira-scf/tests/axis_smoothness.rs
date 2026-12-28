@@ -4,7 +4,7 @@
 //! tilted about the origin toward `x` and toward `y` by `0`, `1e-10`, `1e-8`, `1e-6` and `1e-4`
 //! rad. The analytic two-center derivatives are regular in Cartesian components at the pole, so
 //! every force and stress component must approach the value at exactly `0` smoothly (linearly in
-//! the angle). One small case runs by default; the full cases are heavy:
+//! the angle). Two small cases run by default; the full cases are heavy:
 //! `cargo test --release -p sphaira-scf --test axis_smoothness -- --ignored --nocapture --test-threads=1`.
 
 use sphaira_scf::{Forces, Stress};
@@ -19,8 +19,10 @@ use common::{
 const ANGLES: [f64; 5] = [0.0, 1e-10, 1e-8, 1e-6, 1e-4];
 
 /// Largest allowed change from the angle-0 value, per radian of tilt. Measured ratios are at most
-/// `0.05` (H2O) and `0.19` (diamond) for total force/stress, and `3.5` (H2O) and `1.2` (diamond)
-/// per term.
+/// `0.05` (full H2O) and `0.19` (diamond) for total force/stress, and `3.5` (full H2O) and `1.2`
+/// (diamond) per term. The small H2O case (`cube(12.5)`) gives at most `0.245` for total force and
+/// `0.121` for total stress, and up to `1.83` per force term and `3.53` per stress term; there is
+/// no jump at `1e-8`.
 const FORCE_SLOPE: f64 = 10.0;
 const STRESS_SLOPE: f64 = 10.0;
 const TERM_SLOPE: f64 = 100.0;

@@ -335,7 +335,7 @@ fn skewed_diamond_lsda_full_rotation_invariance_known_gap() {
 /// The atom-centered XC terms of book#17 are excluded, as in the LSDA control; this test must pass
 /// once book#18 is fixed.
 #[test]
-#[ignore = "heavy; known gap: 27-point GGA gradient fit (book#18) and atom-centered XC quadrature (book#17)"]
+#[ignore = "heavy; known gap: 27-point GGA gradient fit (book#18; book#17 terms excluded)"]
 fn skewed_diamond_pbe_rotation_invariance_known_gap() {
     let rots = rotations();
     for grid in GRIDS {

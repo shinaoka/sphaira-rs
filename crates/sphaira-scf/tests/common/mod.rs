@@ -102,7 +102,7 @@ pub fn h2o_axis_z() -> Case {
 /// Small off-axis H2O case: one O-H bond along `+z`, the second in the `xz` plane, coarse grid.
 pub fn h2o_axis_z_small() -> Case {
     let mut case = h2o_axis_z();
-    case.lattice = cube(12.0);
+    case.lattice = cube(12.5);
     case.params.ngrid = Some([16, 16, 16]);
     case.params.grid_origin = Some([-6.0, -6.0, -6.0]);
     case
