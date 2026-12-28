@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use sphaira_comm::Comm;
 use sphaira_grid::{
-    AtomicXcQuadrature, GgaStressForm, PoissonSolver, compute_atomic_density_grid_forces,
+    AtomicXcQuadrature, PoissonSolver, compute_atomic_density_grid_forces,
     compute_atomic_xc_grid_term_forces_and_stress,
     compute_atomic_xc_quadrature_term_forces_and_stress, compute_basis_grid_forces,
     compute_gga_gradient_stress, compute_partial_core_grid_forces, compute_v_na_grid_forces,
@@ -141,8 +141,9 @@ impl Scf<'_> {
     ///
     /// The forces are those of [`Self::forces`]. The conditions under which the stress is the
     /// derivative of the free energy are the same: a converged SCF and
-    /// [`ScfResult::overlap_modified`] equal to `0`. `gga_form` is ignored by the LDA functionals;
-    /// [`GgaStressForm::Exact`] is the derivative of the energy.
+    /// [`ScfResult::overlap_modified`] equal to `0`. For GGA the stress uses the rule selected by
+    /// [`ScfParams::gga_gradient`]; the default Voronoi-neighbour rule is exact with `c_d` held
+    /// fixed (`grid-poisson-xc.md` §4.5.3).
     ///
     /// # Errors
     ///
@@ -150,7 +151,6 @@ impl Scf<'_> {
     pub fn forces_and_stress<C: Comm>(
         &mut self,
         result: &ScfResult,
-        gga_form: GgaStressForm,
         comm: &C,
     ) -> Result<(Forces, Stress), ScfError> {
         let (Some(state), Some(last)) = (&result.final_state, result.history.last()) else {
@@ -291,9 +291,8 @@ impl Scf<'_> {
             self.params.xc,
             &state.electron_density,
             &self.fields.pcc_density,
-            Some((&self.halo, &self.fit)),
+            Some((&self.halo, &self.gga_gradient)),
             self.params.zeta_clamp,
-            gga_form,
         )?;
 
         // The kernel returns the movement and the volume term together.

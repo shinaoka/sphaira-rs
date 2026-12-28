@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use sphaira_atomdata::SpeciesData;
 use sphaira_comm::{Comm, SelfComm, SpeciesId};
-use sphaira_grid::{GgaStressForm, OrbitalPrecision, XcFunctional, ZetaClampRule};
+use sphaira_grid::{GgaGradientRule, OrbitalPrecision, XcFunctional, ZetaClampRule};
 use sphaira_scf::{
     EnergyTerms, Forces, MixingMethod, MixingParams, Scf, ScfParams, ScfResult, SolverPath, Stress,
 };
@@ -54,6 +54,8 @@ fn params(ngrid: [usize; 3]) -> ScfParams {
         vna_overlap_precision: VnaOverlapPrecision::F64,
         orbital_precision: OrbitalPrecision::F64,
         zeta_clamp: ZetaClampRule::default(),
+        gga_gradient: GgaGradientRule::Voronoi,
+        gga_voronoi_coefficients: None,
         mixing: MixingParams {
             method: MixingMethod::RmmDiis,
             start_pulay: 4,
@@ -286,7 +288,7 @@ pub fn run_forces_and_stress(cases: &[Case]) -> Vec<Output> {
                     assert!(result.converged, "not converged: NormRD {:e}", last.norm_rd);
                     assert_eq!(result.overlap_modified, 0, "S was regularized");
                     let (forces, stress) = scf
-                        .forces_and_stress(&result, GgaStressForm::Exact, &SelfComm)
+                        .forces_and_stress(&result, &SelfComm)
                         .unwrap();
                     let xc_grid_energy = result.final_state.as_ref().unwrap().xc_grid_energy;
                     results.lock().unwrap()[index] = Some(Output {

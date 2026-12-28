@@ -22,7 +22,7 @@ use crate::poisson::{CoulombCutoff, LocalPoissonSolver, PoissonConfig, PoissonSo
 use crate::spec::GridSpec;
 use crate::spheres::{AtomSpheres, OrbitalPrecision};
 use crate::test_util::max_finite_residual;
-use crate::xc::{XcGridOutput, compute_u_h1, compute_xc_grid};
+use crate::xc::{GgaGradient, GgaGradientRule, XcGridOutput, compute_u_h1, compute_xc_grid};
 
 type Matrix = [[f64; 3]; 3];
 
@@ -141,7 +141,7 @@ struct GridState {
     xc: XcGridOutput,
     solver: LocalPoissonSolver,
     halo: HaloPlan,
-    fit: GradFit27,
+    fit: GgaGradient,
     /// `UH1 + Uxc`, plus `Una` with `V_NA` on the grid.
     energy: f64,
 }
@@ -185,6 +185,15 @@ impl FixedRhoCase {
     }
 
     fn state(&self, component: [usize; 2], h: f64) -> GridState {
+        self.state_with_coefficients(component, h, None)
+    }
+
+    fn state_with_coefficients(
+        &self,
+        component: [usize; 2],
+        h: f64,
+        coefficients: Option<[f64; 27]>,
+    ) -> GridState {
         let comm = &SelfComm;
         let (structure, spec) = structure_and_spec(self.divisions, component, h);
         let partition = Arc::new(GridPartition::new(self.divisions, 1).unwrap());
@@ -219,7 +228,10 @@ impl FixedRhoCase {
             LocalPoissonSolver::new(Arc::clone(&spec), PoissonConfig::default()).unwrap();
         let v_hartree = solver.solve(comm, &delta_n).unwrap().potential;
         let halo = HaloPlan::build(comm, Arc::clone(&partition)).unwrap();
-        let fit = GradFit27::from_grid_spec(&spec).unwrap();
+        let fit = match coefficients {
+            Some(c) => GgaGradient::voronoi_with_fixed_coefficients(*spec.step_vectors(), c).unwrap(),
+            None => GgaGradient::from_grid_spec(&spec, GgaGradientRule::Voronoi).unwrap(),
+        };
         let xc = compute_xc_grid(
             comm,
             self.functional,
@@ -259,7 +271,7 @@ impl FixedRhoCase {
     }
 
     /// All grid terms of the stress at zero strain, not symmetrized.
-    fn stress(&self, form: GgaStressForm) -> Matrix {
+    fn stress(&self) -> Matrix {
         let comm = &SelfComm;
         let mut state = self.state([0, 0], 0.0);
         let mut v_eff = state.xc.v_xc.clone();
@@ -320,7 +332,6 @@ impl FixedRhoCase {
             &state.pcc,
             Some((&state.halo, &state.fit)),
             ZetaClampRule::default(),
-            form,
         );
         add(&mut total, &gga.unwrap());
         total
@@ -343,9 +354,15 @@ impl FixedRhoCase {
     }
 
     fn assert_matches_strained_energy(&self, name: &str) {
-        let stress = self.stress(GgaStressForm::default());
+        let stress = self.stress();
+        let coefficients = *self
+            .state([0, 0], 0.0)
+            .fit
+            .voronoi_coefficients()
+            .expect("default Voronoi operator");
         let [diagonal, shear] = residuals(name, &stress, 1e-4, |component, h| {
-            self.state(component, h).energy
+            self.state_with_coefficients(component, h, Some(coefficients))
+                .energy
         });
         assert!(
             diagonal.max(shear) < 1e-6,
@@ -477,18 +494,36 @@ fn gga_gradient_stress_matches_strained_energy_of_fixed_grid_values() {
                 .iter()
                 .map(|x| 0.05 + 0.1 * x)
                 .collect();
-            let setup = |component, h| {
+            let base_spec = structure_and_spec(divisions, [0, 0], 0.0).1;
+            let base_fit = GgaGradient::from_grid_spec(&base_spec, GgaGradientRule::Voronoi).unwrap();
+            let coefficients = *base_fit.voronoi_coefficients().unwrap();
+            let field_for = |spec: Arc<GridSpec>| {
+                RealField::from_data(spec, Arc::clone(&partition), 0, n_spin, values.clone())
+                    .unwrap()
+            };
+            let base_field = field_for(Arc::clone(&base_spec));
+            let mut base_pcc = base_field.clone();
+            base_pcc.scale_mut(0.2);
+
+            let setup = |component, h, rule: Option<GgaGradientRule>, fixed: bool| {
                 let (_, spec) = structure_and_spec(divisions, component, h);
-                let fit = GradFit27::from_grid_spec(&spec).unwrap();
-                let field =
-                    RealField::from_data(spec, Arc::clone(&partition), 0, n_spin, values.clone())
-                        .unwrap();
+                let field = field_for(Arc::clone(&spec));
                 let mut pcc = field.clone();
                 pcc.scale_mut(0.2);
+                let fit = match (rule, fixed) {
+                    (None, true) => GgaGradient::voronoi_with_fixed_coefficients(
+                        *spec.step_vectors(),
+                        coefficients,
+                    )
+                    .unwrap(),
+                    (Some(rule), false) => GgaGradient::from_grid_spec(&spec, rule).unwrap(),
+                    _ => unreachable!(),
+                };
                 (field, pcc, fit)
             };
-            let energy = |component, h| {
-                let (field, pcc, fit) = setup(component, h);
+
+            let energy = |component, h, rule: Option<GgaGradientRule>, fixed: bool| {
+                let (field, pcc, fit) = setup(component, h, rule, fixed);
                 compute_xc_grid(
                     &SelfComm,
                     XcFunctional::GgaPbe,
@@ -501,8 +536,8 @@ fn gga_gradient_stress_matches_strained_energy_of_fixed_grid_values() {
                 .grid_energy
                 .total
             };
-            let (field, pcc, fit) = setup([0, 0], 0.0);
-            let check = |form| {
+            let stress = |rule: Option<GgaGradientRule>, fixed: bool| {
+                let (field, pcc, fit) = setup([0, 0], 0.0, rule, fixed);
                 let mut stress = compute_gga_gradient_stress(
                     &SelfComm,
                     XcFunctional::GgaPbe,
@@ -510,24 +545,32 @@ fn gga_gradient_stress_matches_strained_energy_of_fixed_grid_values() {
                     &pcc,
                     Some((&halo, &fit)),
                     ZetaClampRule::default(),
-                    form,
                 )
                 .unwrap();
-                add(&mut stress, &volume_stress(energy([0, 0], 0.0)));
-                let name = format!("GGA {divisions:?} n_spin={n_spin} {form:?}");
-                residuals(&name, &stress, 1e-4, energy)
+                add(&mut stress, &volume_stress(energy([0, 0], 0.0, rule, fixed)));
+                stress
             };
-            let [diagonal, shear] = check(GgaStressForm::Exact);
+
+            let voronoi_stress = stress(None, true);
+            let name = format!("Voronoi GGA {divisions:?} n_spin={n_spin}");
+            let [diagonal, shear] = residuals(&name, &voronoi_stress, 1e-4, |component, h| {
+                energy(component, h, None, true)
+            });
             assert!(
                 diagonal.max(shear) < 1e-6,
-                "exact form: {diagonal:.3e} Ha (diagonal), {shear:.3e} Ha (shear)"
+                "{name}: fixed-c residual {diagonal:.3e} Ha (diagonal), {shear:.3e} Ha (shear)"
             );
-            let [diagonal, shear] = check(GgaStressForm::Covariant);
+
+            let fit27_stress = stress(Some(GgaGradientRule::Fit27), false);
+            let name = format!("Fit27 GGA {divisions:?} n_spin={n_spin}");
+            let [diagonal, shear] = residuals(&name, &fit27_stress, 1e-4, |component, h| {
+                energy(component, h, Some(GgaGradientRule::Fit27), false)
+            });
             assert!(
                 diagonal < 1e-6,
-                "covariant form, diagonal: {diagonal:.3e} Ha"
+                "{name}: covariant diagonal {diagonal:.3e} Ha"
             );
-            assert!(shear > 1e-4, "covariant form, shear: {shear:.3e} Ha");
+            assert!(shear > 1e-4, "{name}: covariant shear {shear:.3e} Ha");
         }
     }
 }
@@ -545,7 +588,6 @@ fn gga_gradient_stress_rejects_spin_polarized_lda_like_xc_driver() {
         &field,
         None,
         ZetaClampRule::default(),
-        GgaStressForm::default(),
     );
     assert!(matches!(stress, Err(GridError::InvalidParameter { .. })));
     let xc = compute_xc_grid(
@@ -572,7 +614,6 @@ fn gga_gradient_stress_is_zero_for_lda() {
         &field,
         None,
         ZetaClampRule::default(),
-        GgaStressForm::default(),
     )
     .unwrap();
     assert_eq!(stress, [[0.0; 3]; 3]);
@@ -639,20 +680,17 @@ fn all_terms<C: Comm>(comm: &C, case: &FixedRhoCase, serial: &GridState) -> Vec<
             .hartree_stress(comm, &local(&serial.delta_n))
             .unwrap(),
     ];
-    for form in [GgaStressForm::Exact, GgaStressForm::Covariant] {
-        out.push(
-            compute_gga_gradient_stress(
-                comm,
-                XcFunctional::GgaPbe,
-                &density,
-                &pcc,
-                Some((&halo, &serial.fit)),
-                ZetaClampRule::default(),
-                form,
-            )
-            .unwrap(),
-        );
-    }
+    out.push(
+        compute_gga_gradient_stress(
+            comm,
+            XcFunctional::GgaPbe,
+            &density,
+            &pcc,
+            Some((&halo, &serial.fit)),
+            ZetaClampRule::default(),
+        )
+        .unwrap(),
+    );
     out
 }
 
@@ -714,7 +752,7 @@ fn invalid_input_on_one_rank_fails_on_every_rank() {
         let halo = HaloPlan::build(comm, Arc::clone(&grid)).unwrap();
         let field =
             |n_spin| RealField::zeros(Arc::clone(&spec), Arc::clone(&grid), rank, n_spin).unwrap();
-        let gga = |field: &RealField, ctx: Option<(&HaloPlan, &GradFit27)>| {
+        let gga = |field: &RealField, ctx: Option<(&HaloPlan, &GgaGradient)>| {
             compute_gga_gradient_stress(
                 comm,
                 XcFunctional::GgaPbe,
@@ -722,7 +760,6 @@ fn invalid_input_on_one_rank_fails_on_every_rank() {
                 field,
                 ctx,
                 ZetaClampRule::default(),
-                GgaStressForm::default(),
             )
         };
         let expect_agreed = |result: Result<Matrix, GridError>| match result {
@@ -730,9 +767,13 @@ fn invalid_input_on_one_rank_fails_on_every_rank() {
             Err(GridError::InvalidParameter { .. } | GridError::GridMismatch { .. }) if bad => {}
             other => panic!("rank {rank}: {other:?}"),
         };
-        let fit = GradFit27::from_grid_spec(if bad { &other_spec } else { &spec }).unwrap();
+        let fit = GgaGradient::from_grid_spec(
+            if bad { &other_spec } else { &spec },
+            GgaGradientRule::Voronoi,
+        )
+        .unwrap();
         expect_agreed(gga(&field(1), Some((&halo, &fit))));
-        let fit = GradFit27::from_grid_spec(&spec).unwrap();
+        let fit = GgaGradient::from_grid_spec(&spec, GgaGradientRule::Voronoi).unwrap();
         expect_agreed(gga(&field(1), (!bad).then_some((&halo, &fit))));
         // Different spin counts are valid on every rank alone.
         let result = gga(&field(if bad { 2 } else { 1 }), Some((&halo, &fit)));

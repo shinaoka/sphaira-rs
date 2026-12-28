@@ -17,8 +17,9 @@ use sphaira_atomdata::{GlobalTables, SpeciesData};
 use sphaira_blocks::BlockMatrix;
 use sphaira_comm::{Comm, Spin};
 use sphaira_grid::{
-    AtomSpheres, AtomicXcCorrection, AtomicXcQuadrature, ConstantFields, GradFit27, GridPartition,
-    GridSpec, HaloPlan, LocalPoissonSolver, OrbitalPrecision, PccOpenCore, PoissonConfig,
+    AtomSpheres, AtomicXcCorrection, AtomicXcQuadrature, ConstantFields, GgaGradient,
+    GgaGradientRule, GridPartition, GridSpec, HaloPlan, LocalPoissonSolver, OrbitalPrecision,
+    PccOpenCore, PoissonConfig,
     PoissonSolver, RealField, RecipField, SpeciesGridTables, SpherePlan, XcFunctional,
     XcGridOutput, ZetaClampRule, build_electron_density, build_grid_matrix_elements_add_into,
     compute_atomic_xc_correction, compute_u_h1, compute_u_xc, compute_xc_grid,
@@ -89,6 +90,16 @@ pub struct ScfParams {
     /// [`ZetaClampRule::Reference`] for comparisons with the reference fixtures. Ignored by
     /// `LDA` and `LSDA-CA`.
     pub zeta_clamp: ZetaClampRule,
+    /// GGA density-gradient rule (`grid-poisson-xc.md` §4.5). Defaults to the orientation-independent
+    /// Voronoi-neighbour rule; select [`GgaGradientRule::Fit27`] for comparisons with the reference
+    /// fixtures.
+    pub gga_gradient: GgaGradientRule,
+    /// Optional fixed Voronoi face coefficients `c_d` from an unstrained grid, in the 27-point
+    /// stencil order of [`GgaGradient::weights`] (`grid-poisson-xc.md` §4.5.3). Used by
+    /// finite-difference stress tests and cell optimization to hold `c_d` fixed under strain.
+    /// `None` recomputes them from the grid metric. Must be `None` unless `gga_gradient` is
+    /// [`GgaGradientRule::Voronoi`].
+    pub gga_voronoi_coefficients: Option<[f64; 27]>,
     /// `scf.Mixing.*`.
     pub mixing: MixingParams,
 }
@@ -166,7 +177,7 @@ pub struct Scf<'a> {
     pub(crate) fields: ConstantFields,
     pub(crate) correction: AtomicXcCorrection,
     pub(crate) halo: HaloPlan,
-    pub(crate) fit: GradFit27,
+    pub(crate) gga_gradient: GgaGradient,
     pub(crate) poisson: LocalPoissonSolver,
 }
 
@@ -312,7 +323,18 @@ impl<'a> Scf<'a> {
             AtomicXcQuadrature::default(),
         )?;
         let halo = HaloPlan::build(comm, Arc::clone(&grid_partition))?;
-        let fit = GradFit27::from_grid_spec(&spec)?;
+        let gga_gradient = match (params.gga_gradient, params.gga_voronoi_coefficients) {
+            (GgaGradientRule::Voronoi, Some(coefficients)) => {
+                GgaGradient::voronoi_with_fixed_coefficients(*spec.step_vectors(), coefficients)?
+            }
+            (_, Some(_)) => {
+                return Err(ScfError::Input {
+                    detail: "gga_voronoi_coefficients is only valid with gga_gradient = voronoi"
+                        .to_string(),
+                });
+            }
+            (rule, None) => GgaGradient::from_grid_spec(&spec, rule)?,
+        };
         let poisson = LocalPoissonSolver::new(spec, PoissonConfig::default())?;
 
         let n_valence: f64 = structure
@@ -341,7 +363,7 @@ impl<'a> Scf<'a> {
             fields,
             correction,
             halo,
-            fit,
+            gga_gradient,
             poisson,
         })
     }
@@ -359,6 +381,11 @@ impl<'a> Scf<'a> {
     /// Grid origin in bohr, usable as [`ScfParams::grid_origin`] of a displaced structure.
     pub fn grid_origin(&self) -> [f64; 3] {
         self.spheres.spec().origin()
+    }
+
+    /// The GGA density-gradient operator of this grid (`grid-poisson-xc.md` §4.5).
+    pub fn gga_gradient(&self) -> &GgaGradient {
+        &self.gga_gradient
     }
 
     /// Irreducible k-point mesh.
@@ -401,7 +428,7 @@ impl<'a> Scf<'a> {
             self.params.xc,
             density,
             &self.fields.pcc_density,
-            Some((&self.halo, &self.fit)),
+            Some((&self.halo, &self.gga_gradient)),
             self.params.zeta_clamp,
         )?;
         Ok(Potentials { delta_v_h, xc })

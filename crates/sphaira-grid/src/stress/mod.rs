@@ -1,5 +1,4 @@
-//! Stress of the real-space grid terms (`energy-force.md`, "Stress"; `grid-poisson-xc.md` §4.5,
-//! "Strain derivative of the fit").
+//! Stress of the real-space grid terms (`energy-force.md`, "Stress"; `grid-poisson-xc.md` §4.5).
 //!
 //! The stress is `Σ_γη = ∂U/∂ε_γη` (Hartree) under `r → (1 + ε) r`, applied to the lattice, the
 //! atoms and the grid origin together with fixed division numbers, so the grid points move with
@@ -24,7 +23,7 @@ use crate::field::RealField;
 use crate::forces::agree_on_inputs;
 use crate::plans::{HaloBuffer, HaloPlan};
 use crate::xc::driver::{validate_functional_spin, validate_matching_fields};
-use crate::xc::{GradFit27, XcFunctional, ZetaClampRule, eval_gga_pbe};
+use crate::xc::{GgaGradient, XcFunctional, ZetaClampRule, eval_gga_pbe};
 
 #[cfg(test)]
 mod tests;
@@ -46,29 +45,18 @@ pub fn volume_stress(energy: f64) -> [[f64; 3]; 3] {
     stress
 }
 
-/// Form of the GGA gradient stress (`energy-force.md`, "Contributions of each term", GGA).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub enum GgaStressForm {
-    /// Strain derivative of the 27-point fit weights
-    /// ([`GradFit27::strain_weights`]): the exact derivative of the discretized energy.
-    #[default]
-    Exact,
-    /// `-ΔV Σ_p Σ_σ ∂_γ ñ_σ ∂e_xc/∂(∂_η ñ_σ)` with the 27-point gradients (TN23, Appendix A), for
-    /// comparison with the reference only. It assumes that the discrete gradient transforms like a
-    /// vector, which holds for a diagonal strain but not for a shear: the off-diagonal components
-    /// have an error of `O(h²)`.
-    Covariant,
-}
-
 /// GGA part of the XC stress (Hartree, indexed `[γ][η]`, not symmetrized) that remains at fixed
-/// grid values (`energy-force.md`, "Contributions of each term", GGA; `grid-poisson-xc.md` §4.5,
-/// "Strain derivative of the fit"):
+/// grid values (`energy-force.md`, "Contributions of each term", GGA; `grid-poisson-xc.md`
+/// §4.5.3):
 ///
 /// ```text
-/// Σ_γη = ΔV Σ_p Σ_σ Σ_a [∂e_xc/∂(∂_a ñ_σ)]_p (D^{γη}_a ñ_σ)_p
+/// Σ_γη = -ΔV Σ_p Σ_σ ∂_γ ñ_σ ∂e_xc/∂(∂_η ñ_σ)
 /// ```
 ///
-/// Zero for the LDA functionals, for which `gga_ctx` is ignored. The arguments are those of
+/// This is the exact derivative of the discretized energy for the default Voronoi-neighbour rule
+/// with the coefficients `c_d` held fixed under strain. The 27-point comparison option uses the
+/// same TN23 covariant form, which is exact for a diagonal strain but not for a shear. Zero for
+/// the LDA functionals, for which `gga_ctx` is ignored. The arguments are those of
 /// [`compute_xc_grid`](crate::compute_xc_grid) and must be the ones of the energy. Collective.
 ///
 /// # Errors
@@ -77,7 +65,7 @@ pub enum GgaStressForm {
 ///   `density` (`LdaCaPz` with `n_spin == 2`), or if `functional.is_gga()` and `gga_ctx` is
 ///   `None`.
 /// * [`GridError::GridMismatch`] if `density`, `pcc_density`, the halo plan or the step vectors of
-///   the fit disagree, or if the ranks passed different spin counts.
+///   the gradient disagree, or if the ranks passed different spin counts.
 /// * [`GridError::CommMismatch`] if `comm` disagrees with the fields.
 /// * [`GridError::PeerRankFailed`] if one of the above happened on another rank only.
 pub fn compute_gga_gradient_stress<C: Comm>(
@@ -85,9 +73,8 @@ pub fn compute_gga_gradient_stress<C: Comm>(
     functional: XcFunctional,
     density: &RealField,
     pcc_density: &RealField,
-    gga_ctx: Option<(&HaloPlan, &GradFit27)>,
+    gga_ctx: Option<(&HaloPlan, &GgaGradient)>,
     zeta_clamp: ZetaClampRule,
-    form: GgaStressForm,
 ) -> Result<[[f64; 3]; 3], GridError> {
     let valid = validate_functional_spin(functional, density.n_spin())
         .and_then(|()| validate_matching_fields(comm, density, pcc_density, true))
@@ -110,53 +97,23 @@ pub fn compute_gga_gradient_stress<C: Comm>(
     // n_spin == 1 stores one of two equal channels.
     let g_s = if n_spin == 1 { 2.0 } else { 1.0 };
     let dv = density.spec().voxel_volume();
-    match form {
-        GgaStressForm::Exact => {
-            // moments[a][d] = Σ_p Σ_σ ∂e/∂(∂_a ñ_σ)(r_p) ñ_σ(r_p + d); the strain weights do not
-            // depend on the point, so they are applied after the sum.
-            let mut local = [[0.0f64; 27]; 3];
-            for_each_gga_point(density, &halos, fit, zeta_clamp, |stencil, _, de_dgrad| {
-                for (row, f) in local.iter_mut().zip(de_dgrad) {
-                    for (dst, v) in row.iter_mut().zip(stencil) {
-                        *dst += f * v;
-                    }
-                }
-            });
-            let mut moments = [[0.0f64; 27]; 3];
-            comm.allreduce_ordered(local.as_flattened(), moments.as_flattened_mut());
-            // contraction-kernel-ok: nine sums of 81 products, once per call.
-            Ok(fit.strain_weights().map(|row| {
-                row.map(|weights| {
-                    let sum: f64 = weights
-                        .as_flattened()
-                        .iter()
-                        .zip(moments.as_flattened())
-                        .map(|(w, m)| w * m)
-                        .sum();
-                    g_s * dv * sum
-                })
-            }))
+    let mut local = [[0.0f64; 3]; 3];
+    for_each_gga_point(density, &halos, fit, zeta_clamp, |_, grad, de_dgrad| {
+        for (row, g) in local.iter_mut().zip(grad) {
+            for (dst, f) in row.iter_mut().zip(de_dgrad) {
+                *dst -= g * f;
+            }
         }
-        GgaStressForm::Covariant => {
-            let mut local = [[0.0f64; 3]; 3];
-            for_each_gga_point(density, &halos, fit, zeta_clamp, |_, grad, de_dgrad| {
-                for (row, g) in local.iter_mut().zip(grad) {
-                    for (dst, f) in row.iter_mut().zip(de_dgrad) {
-                        *dst -= g * f;
-                    }
-                }
-            });
-            let mut sum = [[0.0f64; 3]; 3];
-            comm.allreduce_ordered(local.as_flattened(), sum.as_flattened_mut());
-            Ok(sum.map(|row| row.map(|x| g_s * dv * x)))
-        }
-    }
+    });
+    let mut sum = [[0.0f64; 3]; 3];
+    comm.allreduce_ordered(local.as_flattened(), sum.as_flattened_mut());
+    Ok(sum.map(|row| row.map(|x| g_s * dv * x)))
 }
 
 fn validate_gga_context(
     functional: XcFunctional,
     density: &RealField,
-    gga_ctx: Option<(&HaloPlan, &GradFit27)>,
+    gga_ctx: Option<(&HaloPlan, &GgaGradient)>,
 ) -> Result<(), GridError> {
     if !functional.is_gga() {
         return Ok(());
@@ -173,7 +130,7 @@ fn validate_gga_context(
     }
     if fit.step_vectors() != density.spec().step_vectors() {
         return Err(GridError::GridMismatch {
-            detail: "GradFit27 step vectors do not match density RealField".to_string(),
+            detail: "GGA gradient step vectors do not match density RealField".to_string(),
         });
     }
     Ok(())
@@ -184,7 +141,7 @@ fn validate_gga_context(
 fn for_each_gga_point(
     density: &RealField,
     halos: &[HaloBuffer],
-    fit: &GradFit27,
+    fit: &GgaGradient,
     zeta_clamp: ZetaClampRule,
     mut visit: impl FnMut(&[f64; 27], [f64; 3], [f64; 3]),
 ) {

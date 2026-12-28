@@ -22,7 +22,8 @@ use crate::spheres::{
 };
 use crate::test_util::max_finite_residual;
 use crate::xc::{
-    AtomicXcQuadrature, GradFit27, XcFunctional, ZetaClampRule, compute_atomic_xc_grid_term,
+    AtomicXcQuadrature, GgaGradient, GgaGradientRule, XcFunctional, ZetaClampRule,
+    compute_atomic_xc_grid_term,
     compute_atomic_xc_quadrature_term, compute_u_h1, compute_xc_grid,
 };
 use sphaira_twocenter::{
@@ -266,7 +267,7 @@ fn grid_energy_fixed_rho(
     let u_h1 = compute_u_h1(&SelfComm, &density, &na, &hartree.potential).unwrap();
 
     let halo = HaloPlan::build(&SelfComm, Arc::clone(gpart)).unwrap();
-    let fit = GradFit27::from_grid_spec(spec).unwrap();
+    let fit = GgaGradient::from_grid_spec(spec, GgaGradientRule::Voronoi).unwrap();
     let xc = compute_xc_grid(
         &SelfComm,
         case.functional,
@@ -352,7 +353,7 @@ fn analytic_forces_fixed_rho(
     let mut solver = LocalPoissonSolver::new(Arc::clone(spec), PoissonConfig::default()).unwrap();
     let hartree = solver.solve(&SelfComm, &delta_n).unwrap();
     let halo = HaloPlan::build(&SelfComm, Arc::clone(gpart)).unwrap();
-    let fit = GradFit27::from_grid_spec(spec).unwrap();
+    let fit = GgaGradient::from_grid_spec(spec, GgaGradientRule::Voronoi).unwrap();
     let xc = compute_xc_grid(
         &SelfComm,
         case.functional,

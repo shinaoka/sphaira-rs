@@ -6,7 +6,7 @@
 //! The full table is heavy:
 //! `cargo test --release -p sphaira-scf --test rotation_invariance -- --ignored --nocapture --test-threads=1`.
 
-use sphaira_grid::{GradFit27, XcFunctional};
+use sphaira_grid::{GgaGradient, GgaGradientRule, XcFunctional};
 use sphaira_scf::{EnergyTerms, Forces, Stress};
 
 mod common;
@@ -330,13 +330,11 @@ fn skewed_diamond_lsda_full_rotation_invariance_known_gap() {
     }
 }
 
-/// Acceptance test for book#18: the 27-point GGA gradient fit on a skewed grid is not rotation
-/// invariant; see <https://github.com/shinaoka/ab-initio-common-rust-substrate/issues/18>.
-/// The atom-centered XC terms of book#17 are excluded, as in the LSDA control; this test must pass
-/// once book#18 is fixed.
+/// Rotation gate for the default Voronoi-neighbour GGA gradient rule (book#18). The atom-centered
+/// XC terms of book#17 are excluded, as in the LSDA control.
 #[test]
-#[ignore = "heavy; known gap: 27-point GGA gradient fit (book#18) and atom-centered XC quadrature (book#17)"]
-fn skewed_diamond_pbe_rotation_invariance_known_gap() {
+#[ignore = "heavy"]
+fn skewed_diamond_pbe_rotation_invariance() {
     let rots = rotations();
     for grid in GRIDS {
         let base = skewed_diamond(XcFunctional::GgaPbe, grid);
@@ -389,14 +387,13 @@ fn skewed_diamond_pbe_rotation_invariance_known_gap() {
     }
 }
 
-/// Isolates the first step that breaks orientation invariance: the 27-point gradient fit on a
-/// skewed grid has orientation-dependent weights (the 27 monomials are not closed under rotation),
-/// and its gradient error is second order in the grid spacing. The anisotropic Gaussian field turns
-/// with the grid as in the SCF rotation: the rotated-grid fit is evaluated on the unrotated stencil
-/// values (the co-rotated field's values), its gradient is rotated back with `transpose(r)`, and
-/// compared with the unrotated fit's gradient `g0`.
+/// The 27-point comparison option is not rotation invariant: the 27 monomials are not closed under
+/// rotation, and its gradient error is second order in the grid spacing. The anisotropic Gaussian
+/// field turns with the grid as in the SCF rotation: the rotated-grid fit is evaluated on the
+/// unrotated stencil values (the co-rotated field's values), its gradient is rotated back with
+/// `transpose(r)`, and compared with the unrotated fit's gradient `g0`.
 #[test]
-fn gradient_fit_orientation_error_scales_with_grid_spacing() {
+fn fit_27_gradient_orientation_error_scales_with_grid_spacing() {
     let lattice = [[3.46, 3.33, 0.11], [3.29, 0.09, 3.42], [0.08, 3.38, 3.31]];
     let rots = rotations();
     let center = [0.37, -0.21, 0.13];
@@ -430,12 +427,12 @@ fn gradient_fit_orientation_error_scales_with_grid_spacing() {
     let mut previous = f64::INFINITY;
     for n in [12usize, 18, 24] {
         let h0 = lattice.map(|v| v.map(|x| x / n as f64));
-        let fit0 = GradFit27::from_step_vectors(h0).unwrap();
+        let fit0 = GgaGradient::from_step_vectors(h0, GgaGradientRule::Fit27).unwrap();
         let g0 = fit0.eval_stencil(&stencil(&h0));
         let mut diff = 0.0f64;
         for (_, r) in &rots {
             let hr = h0.map(|v| apply_rotation(r, v));
-            let fitr = GradFit27::from_step_vectors(hr).unwrap();
+            let fitr = GgaGradient::from_step_vectors(hr, GgaGradientRule::Fit27).unwrap();
             let gr = fitr.eval_stencil(&stencil(&h0));
             let gr_back = apply_rotation(&transpose(r), gr);
             for i in 0..3 {

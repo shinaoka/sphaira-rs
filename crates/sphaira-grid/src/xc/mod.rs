@@ -1,4 +1,4 @@
-//! Exchange-correlation functionals, 27-point GGA gradient fit, atomic-density XC correction,
+//! Exchange-correlation functionals, GGA gradient rules, atomic-density XC correction,
 //! and grid energies (`grid-poisson-xc.md` §4.1–§4.5, §4.7, §7; `energy-force.md`,
 //! "Terms evaluated on the grid" and "Atomic-density correction to exchange-correlation",
 //! book commit `34c1c3c`).
@@ -22,5 +22,5 @@ pub use functionals::{
     XcFunctional, ZetaClampRule, eval_gga_pbe, eval_gga_pbe_unpolarized, eval_lda_ca_pz,
     eval_lsda_ca_pz, eval_lsda_pw92,
 };
-pub use gradient::GradFit27;
+pub use gradient::{GgaGradient, GgaGradientRule};
 pub use lebedev::{DEFAULT_LEBEDEV_POINTS, LebedevRule, SUPPORTED_LEBEDEV_ORDERS};

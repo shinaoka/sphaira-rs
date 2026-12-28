@@ -6,7 +6,7 @@ use std::path::Path;
 
 use sphaira_atomdata::SpeciesData;
 use sphaira_comm::{Comm, SelfComm, SimComm, SpeciesId};
-use sphaira_grid::{OrbitalPrecision, XcFunctional, ZetaClampRule};
+use sphaira_grid::{GgaGradientRule, OrbitalPrecision, XcFunctional, ZetaClampRule};
 use sphaira_scf::{EnergyTerms, MixingMethod, MixingParams, Scf, ScfParams, SolverPath};
 use sphaira_structure::{KGridMethod, Structure};
 use sphaira_twocenter::VnaOverlapPrecision;
@@ -45,6 +45,8 @@ fn run<C: Comm>(comm: &C) -> (bool, Vec<EnergyTerms>, Vec<Vec<f64>>) {
         vna_overlap_precision: VnaOverlapPrecision::F32,
         orbital_precision: OrbitalPrecision::F64,
         zeta_clamp: ZetaClampRule::default(),
+        gga_gradient: GgaGradientRule::Voronoi,
+        gga_voronoi_coefficients: None,
         mixing: MixingParams {
             method: MixingMethod::RmmDiis,
             start_pulay: 5,

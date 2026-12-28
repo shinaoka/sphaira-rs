@@ -10,13 +10,13 @@ use crate::partition::GridPartition;
 use crate::plans::HaloPlan;
 use crate::spec::GridSpec;
 use crate::test_util::max_finite_residual;
-use crate::xc::{GradFit27, XcFunctional, ZetaClampRule, compute_xc_grid};
+use crate::xc::{GgaGradient, GgaGradientRule, XcFunctional, ZetaClampRule, compute_xc_grid};
 
 #[test]
 fn grad_fit_27_exact_for_quadratic_polynomials_on_skewed_cell() {
     // Exact skewed step matrix from book `tools/check_grid_poisson_xc.py`.
     let h = [[0.20, 0.0, 0.0], [0.07, 0.19, 0.0], [0.03, 0.05, 0.21]];
-    let fit = GradFit27::from_step_vectors(h).unwrap();
+    let fit = GgaGradient::from_step_vectors(h, GgaGradientRule::Fit27).unwrap();
 
     // Arbitrary quadratic polynomial: c0 + c1 x + c2 y + c3 z + c4 x^2 + c5 y^2 + c6 z^2
     // + c7 x y + c8 y z + c9 z x.
@@ -69,7 +69,7 @@ fn grad_fit_27_exact_for_quadratic_polynomials_on_skewed_cell() {
         [0.012, 0.038, 0.004],
         [0.006, 0.01, 0.042],
     ];
-    let fit_fine = GradFit27::from_step_vectors(h_fine).unwrap();
+    let fit_fine = GgaGradient::from_step_vectors(h_fine, GgaGradientRule::Fit27).unwrap();
     let mut stencil_fine = [0.0f64; 27];
     let mut m = 0usize;
     for j in -1..=1 {
@@ -105,7 +105,7 @@ fn grad_fit_27_exact_for_quadratic_polynomials_on_skewed_cell() {
 #[test]
 fn grad_fit_27_matches_central_differences_on_orthogonal_grid_and_is_antisymmetric() {
     let h = [[0.20, 0.0, 0.0], [0.0, 0.25, 0.0], [0.0, 0.0, 0.30]];
-    let fit = GradFit27::from_step_vectors(h).unwrap();
+    let fit = GgaGradient::from_step_vectors(h, GgaGradientRule::Fit27).unwrap();
     let w = fit.weights();
 
     // Central difference indices in row-major (j, k, l) ∈ {-1, 0, 1}^3:
@@ -135,7 +135,7 @@ fn grad_fit_27_matches_central_differences_on_orthogonal_grid_and_is_antisymmetr
     // Even on a skewed cell, inversion symmetry d_{-m} = -d_m implies w[axis][26 - m] == -w[axis][m],
     // making the discrete gradient operator exactly skew-adjoint (D^T = -D) on any periodic grid.
     let h_skew = [[0.20, 0.0, 0.0], [0.07, 0.19, 0.0], [0.03, 0.05, 0.21]];
-    let fit_skew = GradFit27::from_step_vectors(h_skew).unwrap();
+    let fit_skew = GgaGradient::from_step_vectors(h_skew, GgaGradientRule::Fit27).unwrap();
     for axis in 0..3 {
         for m in 0..27 {
             let sum = fit_skew.weights()[axis][m] + fit_skew.weights()[axis][26 - m];
@@ -162,10 +162,10 @@ fn gga_same_partition_different_fit_step_vector_returns_grid_mismatch() {
     let pcc = RealField::zeros(Arc::clone(&spec), partition, 0, 1).unwrap();
     let mut density = pcc.clone();
     density.spin_slice_mut(Spin::new(0)).fill(0.1);
-    let matching_fit = GradFit27::from_grid_spec(&spec).unwrap();
+    let matching_fit = GgaGradient::from_grid_spec(&spec, GgaGradientRule::Fit27).unwrap();
     let mut wrong_steps = *spec.step_vectors();
     wrong_steps[0][0] *= 1.25;
-    let wrong_fit = GradFit27::from_step_vectors(wrong_steps).unwrap();
+    let wrong_fit = GgaGradient::from_step_vectors(wrong_steps, GgaGradientRule::Fit27).unwrap();
     let evaluate = |fit| {
         compute_xc_grid(
             &SelfComm,
@@ -199,7 +199,7 @@ fn gga_pbe_two_pass_potential_matches_discrete_variational_derivative_on_skewed_
     let spec = Arc::new(GridSpec::from_divisions(&s, [8, 9, 10], Some([0.0; 3])).unwrap());
     let part = Arc::new(GridPartition::new(spec.divisions(), 1).unwrap());
     let halo = HaloPlan::build(&SelfComm, Arc::clone(&part)).unwrap();
-    let fit = GradFit27::from_grid_spec(&spec).unwrap();
+    let fit = GgaGradient::from_grid_spec(&spec, GgaGradientRule::Fit27).unwrap();
     let [n0, n1, n2] = spec.divisions();
 
     let build_periodic = |f: &dyn Fn(f64, f64, f64) -> f64| -> Vec<f64> {
@@ -310,7 +310,7 @@ fn distributed_xc_grid_matches_across_ranks_including_empty_ranks_and_is_bitwise
     // Compare across P = 1, 2, 3, 5 and P = 9 (which has empty ranks on 2D pencils of 4x5x6).
     let spec = Arc::new(GridSpec::from_divisions(&s, [2, 3, 4], Some([0.0; 3])).unwrap());
     let [n0, n1, n2] = spec.divisions();
-    let fit = Arc::new(GradFit27::from_grid_spec(&spec).unwrap());
+    let fit = Arc::new(GgaGradient::from_grid_spec(&spec, GgaGradientRule::Fit27).unwrap());
 
     let mut nu_full = Vec::with_capacity(spec.n_points());
     let mut nd_full = Vec::with_capacity(spec.n_points());
@@ -468,82 +468,212 @@ fn distributed_xc_grid_matches_across_ranks_including_empty_ranks_and_is_bitwise
     }
 }
 
+
+fn voronoi(h: [[f64; 3]; 3]) -> GgaGradient {
+    GgaGradient::from_step_vectors(h, GgaGradientRule::Voronoi).unwrap()
+}
+
+fn quadratic_stencil(h: [[f64; 3]; 3], r0: [f64; 3], poly: impl Fn([f64; 3]) -> f64) -> [f64; 27] {
+    let mut stencil = [0.0f64; 27];
+    let mut m = 0usize;
+    for j in -1..=1 {
+        for k in -1..=1 {
+            for l in -1..=1 {
+                let r = [
+                    r0[0] + j as f64 * h[0][0] + k as f64 * h[1][0] + l as f64 * h[2][0],
+                    r0[1] + j as f64 * h[0][1] + k as f64 * h[1][1] + l as f64 * h[2][1],
+                    r0[2] + j as f64 * h[0][2] + k as f64 * h[1][2] + l as f64 * h[2][2],
+                ];
+                stencil[m] = poly(r);
+                m += 1;
+            }
+        }
+    }
+    stencil
+}
+
 #[test]
-fn grad_fit_27_strain_weights_match_strained_fit() {
-    for h in [
-        [[0.20, 0.0, 0.0], [0.07, 0.19, 0.0], [0.03, 0.05, 0.21]],
-        [[0.9, 0.05, -0.02], [0.17, 1.1, 0.06], [-0.1, 0.13, 0.7]],
-        [[0.04, 0.0, 0.0], [0.0, 0.05, 0.0], [0.0, 0.0, 0.03]],
-    ] {
-        let fit = GradFit27::from_step_vectors(h).unwrap();
-        let scale = max_finite_residual(fit.weights().as_flattened().iter().map(|w| w.abs()));
-        for gamma in 0..3 {
-            for eta in 0..3 {
-                let got = &fit.strain_weights()[gamma][eta];
-                // One component of a general strain: x_γ → x_γ + ε x_η.
-                let strained = |eps: f64| {
-                    let mut steps = h;
-                    for v in &mut steps {
-                        v[gamma] += eps * v[eta];
-                    }
-                    *GradFit27::from_step_vectors(steps).unwrap().weights()
-                };
-                let eps = 1e-5;
-                let (plus, minus) = (strained(eps), strained(-eps));
-                for a in 0..3 {
-                    let fd_error = max_finite_residual(
-                        (0..27)
-                            .map(|m| (got[a][m] - (plus[a][m] - minus[a][m]) / (2.0 * eps)).abs()),
-                    );
-                    assert!(
-                        fd_error < 1e-8 * scale,
-                        "h={h:?} [{gamma}][{eta}] a={a}: {fd_error:.3e}, scale {scale:.3e}"
-                    );
-                    if gamma == eta {
-                        let error = max_finite_residual((0..27).map(|m| {
-                            let want = if a == gamma {
-                                -fit.weights()[a][m]
-                            } else {
-                                0.0
-                            };
-                            (got[a][m] - want).abs()
-                        }));
-                        assert!(
-                            error < 1e-12 * scale,
-                            "h={h:?} diagonal {gamma}, a={a}: {error:.3e}, scale {scale:.3e}"
-                        );
-                    }
-                }
-            }
+fn voronoi_gradient_exact_for_quadratic_polynomials_on_skewed_cell() {
+    let h = [[0.20, 0.0, 0.0], [0.07, 0.19, 0.0], [0.03, 0.05, 0.21]];
+    let fit = voronoi(h);
+    let c = [0.7, -1.2, 0.85, -0.4, 0.6, -0.9, 0.35, 1.1, -0.55, 0.45];
+    let poly2 = |[x, y, z]: [f64; 3]| -> f64 {
+        c[0] + c[1] * x
+            + c[2] * y
+            + c[3] * z
+            + c[4] * x * x
+            + c[5] * y * y
+            + c[6] * z * z
+            + c[7] * x * y
+            + c[8] * y * z
+            + c[9] * z * x
+    };
+    let grad2 = |[x, y, z]: [f64; 3]| -> [f64; 3] {
+        [
+            c[1] + 2.0 * c[4] * x + c[7] * y + c[9] * z,
+            c[2] + 2.0 * c[5] * y + c[7] * x + c[8] * z,
+            c[3] + 2.0 * c[6] * z + c[8] * y + c[9] * x,
+        ]
+    };
+    let r0 = [0.3, -0.2, 0.5];
+    let got = fit.eval_stencil(&quadratic_stencil(h, r0, poly2));
+    let exact = grad2(r0);
+    let err = max_finite_residual((0..3).map(|d| (got[d] - exact[d]).abs()));
+    assert!(err < 1e-13, "Voronoi skewed quadratic gradient error {err:.3e}");
+
+    for m in 0..27 {
+        if m == 13 {
+            continue;
         }
-        // Fixed stencil values of f = x_0: under the shear x_0 -> x_0 + eps x_1 the gradient
-        // derivative is [0, -1, 0]. A transposed component or strain index would give another
-        // vector; this must hold on the skewed cells too.
-        let mut f = [0.0f64; 27];
-        let mut m = 0;
-        for j in -1..=1 {
-            for k in -1..=1 {
-                for l in -1..=1 {
-                    f[m] = j as f64 * h[0][0] + k as f64 * h[1][0] + l as f64 * h[2][0];
-                    m += 1;
-                }
-            }
-        }
-        let want = [0.0, -1.0, 0.0];
-        for (a, &w) in want.iter().enumerate() {
-            let got: f64 = (0..27)
-                .map(|m| fit.strain_weights()[0][1][a][m] * f[m])
-                .sum();
+        let sum = fit.weights()[0][m] + fit.weights()[0][26 - m];
+        let sum_y = fit.weights()[1][m] + fit.weights()[1][26 - m];
+        let sum_z = fit.weights()[2][m] + fit.weights()[2][26 - m];
+        assert!(
+            sum.abs() < 1e-13 && sum_y.abs() < 1e-13 && sum_z.abs() < 1e-13,
+            "Voronoi antisymmetry violated at m={m}: {sum:.3e} {sum_y:.3e} {sum_z:.3e}"
+        );
+    }
+}
+
+#[test]
+fn voronoi_gradient_matches_central_differences_on_orthogonal_and_fcc_grids() {
+    let h = [[0.20, 0.0, 0.0], [0.0, 0.25, 0.0], [0.0, 0.0, 0.30]];
+    let fit = voronoi(h);
+    let expected = [
+        (0usize, 22usize, 4usize, 1.0 / (2.0 * 0.20)),
+        (1, 16, 10, 1.0 / (2.0 * 0.25)),
+        (2, 14, 12, 1.0 / (2.0 * 0.30)),
+    ];
+    for (axis, plus, minus, value) in expected {
+        for m in 0..27 {
+            let want = if m == plus {
+                value
+            } else if m == minus {
+                -value
+            } else {
+                0.0
+            };
             assert!(
-                (got - w).abs() < 1e-12,
-                "h={h:?} D^{{01}}_f a={a}: {got:.3e}, want {w:.3e}"
+                (fit.weights()[axis][m] - want).abs() < 1e-13,
+                "orthogonal Voronoi axis={axis} m={m}: got {} want {want}",
+                fit.weights()[axis][m]
             );
         }
-        // A shear is not a rotation of the weights, even on the orthogonal grid: a covariant
-        // gradient would give w^{01}_1 = -w_0, which the 27-point fit does not satisfy.
-        let non_covariance = max_finite_residual(
-            (0..27).map(|m| (fit.strain_weights()[0][1][1][m] + fit.weights()[0][m]).abs()),
-        );
-        assert!(non_covariance > 0.1 * scale, "{non_covariance:.3e}");
     }
+
+    let fcc = [[0.0, 2.7, 2.7], [2.7, 0.0, 2.7], [2.7, 2.7, 0.0]];
+    let fit_fcc = voronoi(fcc);
+    let mut norms = Vec::new();
+    for m in 0..27 {
+        let w = [fit_fcc.weights()[0][m], fit_fcc.weights()[1][m], fit_fcc.weights()[2][m]];
+        let norm = (w[0] * w[0] + w[1] * w[1] + w[2] * w[2]).sqrt();
+        if norm > 1e-14 {
+            norms.push(norm);
+        }
+    }
+    assert_eq!(norms.len(), 12, "fcc Voronoi neighbours: {norms:?}");
+    let (min, max) = norms
+        .iter()
+        .fold((f64::INFINITY, 0.0f64), |(lo, hi), &x| (lo.min(x), hi.max(x)));
+    assert!(
+        max - min < 1e-12,
+        "fcc Voronoi weights are not equal: min={min:.15} max={max:.15}"
+    );
+}
+
+#[test]
+fn voronoi_gradient_is_rotation_covariant() {
+    let h = [[0.20, 0.0, 0.0], [0.07, 0.19, 0.0], [0.03, 0.05, 0.21]];
+    let fit = voronoi(h);
+    let axis = {
+        let v = [1.0f64, 2.0, 3.0];
+        let n = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+        [v[0] / n, v[1] / n, v[2] / n]
+    };
+    let angle = 0.7f64;
+    let (s, c) = (angle.sin(), angle.cos());
+    let [x, y, z] = axis;
+    let r = [
+        [c + (1.0 - c) * x * x, (1.0 - c) * x * y - s * z, (1.0 - c) * x * z + s * y],
+        [(1.0 - c) * x * y + s * z, c + (1.0 - c) * y * y, (1.0 - c) * y * z - s * x],
+        [(1.0 - c) * x * z - s * y, (1.0 - c) * y * z + s * x, c + (1.0 - c) * z * z],
+    ];
+    let apply = |v: [f64; 3]| -> [f64; 3] {
+        std::array::from_fn(|i| r[i][0] * v[0] + r[i][1] * v[1] + r[i][2] * v[2])
+    };
+    let hr = h.map(apply);
+    let fit_r = voronoi(hr);
+    for m in 0..27 {
+        let w = [fit.weights()[0][m], fit.weights()[1][m], fit.weights()[2][m]];
+        let wr = [fit_r.weights()[0][m], fit_r.weights()[1][m], fit_r.weights()[2][m]];
+        let expected = apply(w);
+        for axis in 0..3 {
+            assert!(
+                (wr[axis] - expected[axis]).abs() < 1e-12,
+                "Voronoi rotation covariance m={m} axis={axis}: {} vs {}",
+                wr[axis],
+                expected[axis]
+            );
+        }
+    }
+}
+
+#[test]
+fn voronoi_fixed_coefficients_transform_with_the_grid() {
+    let h = [[0.20, 0.0, 0.0], [0.07, 0.19, 0.0], [0.03, 0.05, 0.21]];
+    let base = voronoi(h);
+    let coefficients = *base.voronoi_coefficients().unwrap();
+    let eps = 1e-3;
+    let strain = [[eps, 0.5 * eps, 0.0], [0.5 * eps, -0.5 * eps, 0.25 * eps], [0.0, 0.25 * eps, 0.3 * eps]];
+    let apply = |v: [f64; 3]| -> [f64; 3] {
+        std::array::from_fn(|g| v[g] + (0..3).map(|e| strain[g][e] * v[e]).sum::<f64>())
+    };
+    let hs = h.map(apply);
+    let strained = GgaGradient::voronoi_with_fixed_coefficients(hs, coefficients).unwrap();
+    let inv_t: [[f64; 3]; 3] = {
+        let mut a = [[0.0f64; 3]; 3];
+        for g in 0..3 {
+            for e in 0..3 {
+                a[g][e] = (if g == e { 1.0 } else { 0.0 }) + strain[g][e];
+            }
+        }
+        // (I + eps)^{-T} by series is accurate to O(eps^2) ~ 1e-6; use exact 3x3 inverse via
+        // Cramer's rule for the check.
+        let m = a;
+        let cof = |i: usize, j: usize| -> f64 {
+            let rows: Vec<usize> = (0..3).filter(|&x| x != i).collect();
+            let cols: Vec<usize> = (0..3).filter(|&x| x != j).collect();
+            let s = m[rows[0]][cols[0]] * m[rows[1]][cols[1]]
+                - m[rows[0]][cols[1]] * m[rows[1]][cols[0]];
+            if (i + j) % 2 == 0 { s } else { -s }
+        };
+        let det = m[0][0] * cof(0, 0) + m[0][1] * cof(0, 1) + m[0][2] * cof(0, 2);
+        let inv: [[f64; 3]; 3] =
+            std::array::from_fn(|i| std::array::from_fn(|j| cof(j, i) / det));
+        std::array::from_fn(|i| std::array::from_fn(|j| inv[j][i]))
+    };
+    for m in 0..27 {
+        let w = [base.weights()[0][m], base.weights()[1][m], base.weights()[2][m]];
+        let ws = [strained.weights()[0][m], strained.weights()[1][m], strained.weights()[2][m]];
+        let expected: [f64; 3] =
+            std::array::from_fn(|a| (0..3).map(|b| inv_t[a][b] * w[b]).sum());
+        for axis in 0..3 {
+            assert!(
+                (ws[axis] - expected[axis]).abs() < 1e-12,
+                "fixed-c Voronoi transform m={m} axis={axis}: {} vs {}",
+                ws[axis],
+                expected[axis]
+            );
+        }
+    }
+}
+
+#[test]
+fn voronoi_rejects_a_neighbour_outside_the_27_point_stencil() {
+    let h = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [2.4, 0.1, 1.0]];
+    let result = GgaGradient::from_step_vectors(h, GgaGradientRule::Voronoi);
+    assert!(
+        matches!(result, Err(GridError::InvalidParameter { .. })),
+        "expected an error for a non-reduced basis, got {result:?}"
+    );
 }
