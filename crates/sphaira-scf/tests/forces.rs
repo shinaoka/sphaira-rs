@@ -8,7 +8,7 @@ use sphaira_scf::Forces;
 
 mod common;
 
-use common::{Case, cube, diamond, h2, h2o, o2, run_all};
+use common::{Case, cube, diamond, diamond_axis_z, h2, h2o, h2o_axis_z, o2, run_all};
 
 /// Target of sphaira-rs#77 in Ha/bohr (the book's guideline is `1e-4`).
 /// The Perdew-Zunger jump at `r_s = 1` can exceed it at a single step; see [`check_all_steps`].
@@ -118,6 +118,18 @@ fn h2_force_is_the_derivative_of_the_free_energy_for_every_rank_count() {
             }
         }
     }
+}
+
+#[test]
+#[ignore = "heavy"]
+fn h2o_axis_z_force_matches_finite_difference() {
+    check_all_steps("H2O_axis_z", &h2o_axis_z(), 1);
+}
+
+#[test]
+#[ignore = "heavy"]
+fn diamond_axis_z_force_matches_finite_difference() {
+    check_all_steps("Diamond_axis_z", &diamond_axis_z(), 1);
 }
 
 #[test]

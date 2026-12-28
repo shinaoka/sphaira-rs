@@ -6,11 +6,11 @@
 
 use sphaira_comm::{Comm, SelfComm, SimComm};
 use sphaira_grid::{GgaStressForm, XcFunctional};
-use sphaira_scf::{Forces, ScfResult, SolverPath, Stress};
+use sphaira_scf::{Forces, ScfResult, Stress};
 
 mod common;
 
-use common::{Case, cube, diamond, h2, h2o, o2, run_all};
+use common::{Case, cube, diamond_axis_z, h2, h2o, h2o_axis_z, o2, run_all, skewed_diamond};
 
 /// Target of sphaira-rs#101 in Ha per cell (the book's guideline is `1e-4`).
 const TARGET: f64 = 1e-5;
@@ -215,26 +215,34 @@ fn h2_stress_is_the_strain_derivative_of_the_free_energy_for_every_rank_count() 
     }
 }
 
-/// Skewed diamond cell with displaced atoms and an anisotropic k mesh.
-fn skewed_diamond(xc: XcFunctional) -> Case {
-    let mut case = diamond();
-    case.lattice = [[3.46, 3.33, 0.11], [3.29, 0.09, 3.42], [0.08, 3.38, 3.31]];
-    case.params.kgrid = [3, 2, 2];
-    case.params.xc = xc;
-    assert_eq!(case.params.solver, SolverPath::Band);
-    case
-}
-
 #[test]
 #[ignore = "heavy"]
 fn skewed_diamond_lda_stress_matches_finite_difference() {
-    check_all_steps("Diamond LDA", &skewed_diamond(XcFunctional::LdaCaPz));
+    check_all_steps(
+        "Diamond LDA",
+        &skewed_diamond(XcFunctional::LdaCaPz, [12; 3]),
+    );
 }
 
 #[test]
 #[ignore = "heavy"]
 fn skewed_diamond_gga_stress_matches_finite_difference() {
-    check_all_steps("Diamond PBE", &skewed_diamond(XcFunctional::GgaPbe));
+    check_all_steps(
+        "Diamond PBE",
+        &skewed_diamond(XcFunctional::GgaPbe, [12; 3]),
+    );
+}
+
+#[test]
+#[ignore = "heavy"]
+fn h2o_axis_z_stress_matches_finite_difference() {
+    check_all_steps("H2O_axis_z", &h2o_axis_z());
+}
+
+#[test]
+#[ignore = "heavy"]
+fn diamond_axis_z_stress_matches_finite_difference() {
+    check_all_steps("Diamond_axis_z", &diamond_axis_z());
 }
 
 #[test]
