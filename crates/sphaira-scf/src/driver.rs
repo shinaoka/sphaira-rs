@@ -79,6 +79,11 @@ pub struct ScfParams {
     pub criterion: f64,
     /// `scf.ProExpn.VNA`: neutral-atom potential by projector expansion (`true`) or on the grid.
     pub vna_projector: bool,
+    /// Number of Lebedev angular points for the atom-centered atomic-density XC correction
+    /// (`scf.Num.Leb.Grid`, `grid-poisson-xc.md` §4.7). The default is
+    /// [`sphaira_grid::DEFAULT_LEBEDEV_POINTS`] (`590`); other values must be in
+    /// [`sphaira_grid::SUPPORTED_LEBEDEV_ORDERS`].
+    pub n_lebedev: usize,
     /// Precision of the projector overlaps of the neutral-atom expansion (`neutral-atom.md` §1.5).
     /// `F32` is the reference's storage; its rounding (about `1e-8` Ha in `Utot`) limits finite
     /// differences of the energy, for which `F64` is needed.
@@ -320,7 +325,10 @@ impl<'a> Scf<'a> {
             &grid_tables,
             &fields.atomic_density,
             &fields.pcc_density,
-            AtomicXcQuadrature::default(),
+            AtomicXcQuadrature {
+                n_lebedev: params.n_lebedev,
+                ..AtomicXcQuadrature::default()
+            },
         )?;
         let halo = HaloPlan::build(comm, Arc::clone(&grid_partition))?;
         let gga_gradient = if params.xc.is_gga() {
@@ -411,6 +419,14 @@ impl<'a> Scf<'a> {
     /// arithmetic).
     pub fn solver_path(&self) -> SolverPath {
         self.solver_path
+    }
+
+    /// Atom-centered atomic-density XC quadrature with the configured angular grid.
+    pub(crate) fn atomic_xc_quadrature(&self) -> AtomicXcQuadrature {
+        AtomicXcQuadrature {
+            n_lebedev: self.params.n_lebedev,
+            ..AtomicXcQuadrature::default()
+        }
     }
 
     /// `δn = n - n^a`, where `n = 2 n_0` (`n_spin = 1`) or `n = n_↑ + n_↓` (`n_spin = 2`).

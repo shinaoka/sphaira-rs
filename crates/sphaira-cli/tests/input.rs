@@ -1,7 +1,7 @@
 //! The input reader on fixed texts.
 
 use sphaira_cli::{Input, InputError};
-use sphaira_grid::{PccOpenCore, XcFunctional};
+use sphaira_grid::{DEFAULT_LEBEDEV_POINTS, PccOpenCore, SUPPORTED_LEBEDEV_ORDERS, XcFunctional};
 use sphaira_scf::{MixingMethod, SolverPath};
 use sphaira_structure::KGridMethod;
 use sphaira_structure::units::BOHR_IN_ANGSTROM;
@@ -53,9 +53,27 @@ fn reads_keywords_units_and_defaults() {
     assert_eq!(input.energy_cutoff_ry, 220.0);
     assert_eq!(input.max_iterations, 40);
     assert!(input.vna_projector);
+    assert_eq!(input.n_lebedev, DEFAULT_LEBEDEV_POINTS);
     assert!(!input.stress_tensor);
     let with_stress = Input::parse(&format!("{DECK}scf.stress.tensor on\n")).unwrap();
     assert!(with_stress.stress_tensor);
+}
+
+#[test]
+fn reads_lebedev_angular_grid_setting() {
+    assert_eq!(DEFAULT_LEBEDEV_POINTS, 590);
+    for &n in SUPPORTED_LEBEDEV_ORDERS {
+        let deck = format!("{DECK}scf.Num.Leb.Grid {n}\n");
+        let input = Input::parse(&deck).unwrap();
+        assert_eq!(input.n_lebedev, n);
+    }
+    for bad in ["42", "0", "580", "590.0", "many"] {
+        let deck = format!("{DECK}scf.Num.Leb.Grid {bad}\n");
+        assert!(
+            matches!(Input::parse(&deck), Err(InputError::Value { .. })),
+            "{bad}"
+        );
+    }
 }
 
 #[test]

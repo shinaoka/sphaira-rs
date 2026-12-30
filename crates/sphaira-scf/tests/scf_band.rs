@@ -9,7 +9,9 @@ use std::path::Path;
 
 use sphaira_atomdata::SpeciesData;
 use sphaira_comm::{Comm, SelfComm, SimComm, SpeciesId};
-use sphaira_grid::{GgaGradientRule, OrbitalPrecision, XcFunctional, ZetaClampRule};
+use sphaira_grid::{
+    DEFAULT_LEBEDEV_POINTS, GgaGradientRule, OrbitalPrecision, XcFunctional, ZetaClampRule,
+};
 use sphaira_scf::{EnergyTerms, MixingMethod, MixingParams, Scf, ScfParams, SolverPath};
 use sphaira_structure::{KGridMethod, KTaskPartition, Structure};
 use sphaira_twocenter::VnaOverlapPrecision;
@@ -52,6 +54,7 @@ fn band_params(method: MixingMethod, kgrid: [usize; 3], kgrid_method: KGridMetho
         max_iterations: 60,
         criterion: 1e-7,
         vna_projector: true,
+        n_lebedev: DEFAULT_LEBEDEV_POINTS,
         vna_overlap_precision: VnaOverlapPrecision::F32,
         orbital_precision: OrbitalPrecision::F64,
         zeta_clamp: ZetaClampRule::default(),

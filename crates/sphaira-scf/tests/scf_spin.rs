@@ -15,7 +15,10 @@ use std::path::Path;
 
 use sphaira_atomdata::SpeciesData;
 use sphaira_comm::{Comm, SelfComm, SimComm, SpeciesId};
-use sphaira_grid::{GgaGradientRule, OrbitalPrecision, PccOpenCore, XcFunctional, ZetaClampRule};
+use sphaira_grid::{
+    DEFAULT_LEBEDEV_POINTS, GgaGradientRule, OrbitalPrecision, PccOpenCore, XcFunctional,
+    ZetaClampRule,
+};
 use sphaira_scf::{ClusterScf, IterationRecord, MixingMethod, MixingParams, ScfParams, SolverPath};
 use sphaira_structure::{KGridMethod, Structure};
 use sphaira_twocenter::VnaOverlapPrecision;
@@ -89,6 +92,7 @@ fn non_magnetic_h2_spin_on_reproduces_spin_off() {
             max_iterations: 40,
             criterion: 1e-10,
             vna_projector: true,
+            n_lebedev: DEFAULT_LEBEDEV_POINTS,
             vna_overlap_precision: VnaOverlapPrecision::F32,
             orbital_precision: OrbitalPrecision::F64,
             zeta_clamp: ZetaClampRule::default(),
@@ -169,6 +173,7 @@ fn spin_flip_symmetry_hydrogen_atom_and_distributed_consistency() {
         max_iterations: 40,
         criterion: 1e-10,
         vna_projector: true,
+        n_lebedev: DEFAULT_LEBEDEV_POINTS,
         vna_overlap_precision: VnaOverlapPrecision::F32,
         orbital_precision: OrbitalPrecision::F64,
         zeta_clamp: ZetaClampRule::default(),
@@ -272,6 +277,7 @@ fn default_symmetric_clamp_keeps_hydrogen_spin_flip_symmetry_for_lsda_pw_and_gga
             max_iterations: 40,
             criterion: 1e-10,
             vna_projector: true,
+            n_lebedev: DEFAULT_LEBEDEV_POINTS,
             vna_overlap_precision: VnaOverlapPrecision::F32,
             orbital_precision: OrbitalPrecision::F64,
             zeta_clamp: ZetaClampRule::default(),
@@ -334,6 +340,7 @@ fn hydrogen_utot_with_default_bound_is_close_to_unbounded() {
             max_iterations: 40,
             criterion: 1e-10,
             vna_projector: true,
+            n_lebedev: DEFAULT_LEBEDEV_POINTS,
             vna_overlap_precision: VnaOverlapPrecision::F32,
             orbital_precision: OrbitalPrecision::F64,
             zeta_clamp: ZetaClampRule::default(),
@@ -397,6 +404,7 @@ fn pcc_open_core_spin_flip_symmetry_and_distinct_from_balanced() {
         max_iterations: 40,
         criterion: 1e-9,
         vna_projector: true,
+        n_lebedev: DEFAULT_LEBEDEV_POINTS,
         vna_overlap_precision: VnaOverlapPrecision::F32,
         orbital_precision: OrbitalPrecision::F64,
         zeta_clamp: ZetaClampRule::default(),
@@ -469,6 +477,7 @@ fn non_magnetic_h2_spin_on_reproduces_spin_off_on_band_path() {
         max_iterations: 60,
         criterion: 1e-7,
         vna_projector: true,
+        n_lebedev: DEFAULT_LEBEDEV_POINTS,
         vna_overlap_precision: VnaOverlapPrecision::F32,
         orbital_precision: OrbitalPrecision::F64,
         zeta_clamp: ZetaClampRule::default(),
@@ -554,6 +563,7 @@ fn spin_polarized_band_path_reports_per_channel_band_energies() {
         max_iterations: 40,
         criterion: 1e-10,
         vna_projector: true,
+        n_lebedev: DEFAULT_LEBEDEV_POINTS,
         vna_overlap_precision: VnaOverlapPrecision::F32,
         orbital_precision: OrbitalPrecision::F64,
         zeta_clamp: ZetaClampRule::default(),

@@ -51,6 +51,23 @@ fn exact_sphere_even_monomial(a: usize, b: usize, c: usize) -> f64 {
     4.0 * PI * num_a * num_b * num_c / den
 }
 
+/// Compensated (Neumaier) sum: the larger Lebedev rules have enough positive weights that a naive
+/// `f64` sum drifts by more than the `1e-13` weight-sum tolerance.
+fn accurate_sum(values: impl IntoIterator<Item = f64>) -> f64 {
+    let mut sum = 0.0;
+    let mut compensation = 0.0;
+    for value in values {
+        let next = sum + value;
+        if sum.abs() >= value.abs() {
+            compensation += (sum - next) + value;
+        } else {
+            compensation += (value - next) + sum;
+        }
+        sum = next;
+    }
+    sum + compensation
+}
+
 #[test]
 fn lebedev_rules_are_exact_up_to_declared_algebraic_degree() {
     for &n_pts in SUPPORTED_LEBEDEV_ORDERS {
@@ -59,7 +76,7 @@ fn lebedev_rules_are_exact_up_to_declared_algebraic_degree() {
         assert!(!rule.is_empty());
 
         // Unit norm and positive weights summing to 4π.
-        let w_sum: f64 = rule.weights().iter().copied().sum();
+        let w_sum = accurate_sum(rule.weights().iter().copied());
         assert!(
             (w_sum - 4.0 * PI).abs() < 1e-13,
             "N={n_pts}: weight sum residual {:.3e}",
@@ -106,6 +123,56 @@ fn lebedev_rules_are_exact_up_to_declared_algebraic_degree() {
             worst < 1e-13,
             "Lebedev N={n_pts} (deg={deg}) max monomial error {worst:.3e}"
         );
+
+        // The monomial check above is ill-conditioned at high degree (many exact monomial
+        // values are below its absolute tolerance), so it cannot detect an overstated degree.
+        // The Legendre projection `Σ_a w_a P_l(u·u_a) / 4π` is zero for `1 <= l <= L` and
+        // non-zero at `l = L + 1`; the recurrence keeps it well-conditioned.
+        for raw_u in [
+            [0.31f64, 0.52, 0.79],
+            [-0.62, 0.17, 0.765],
+            [0.13, -0.87, 0.474],
+            [-0.41, -0.28, 0.868],
+        ] {
+            let norm = (raw_u[0] * raw_u[0] + raw_u[1] * raw_u[1] + raw_u[2] * raw_u[2]).sqrt();
+            let u = [raw_u[0] / norm, raw_u[1] / norm, raw_u[2] / norm];
+            let t: Vec<f64> = rule
+                .points()
+                .iter()
+                .map(|p| u[0] * p[0] + u[1] * p[1] + u[2] * p[2])
+                .collect();
+            let mut p_prev = vec![1.0; t.len()];
+            let mut p_curr = t.clone();
+            let max_l = deg + 1;
+            let mut projection = vec![0.0; max_l + 1];
+            for (l, slot) in projection.iter_mut().enumerate().skip(1) {
+                *slot = accurate_sum(rule.weights().iter().zip(&p_curr).map(|(&w, &p)| w * p))
+                    / (4.0 * PI);
+                let next: Vec<f64> = t
+                    .iter()
+                    .enumerate()
+                    .map(|(i, &ti)| {
+                        (((2 * l + 1) as f64) * ti * p_curr[i] - (l as f64) * p_prev[i])
+                            / ((l + 1) as f64)
+                    })
+                    .collect();
+                p_prev = p_curr;
+                p_curr = next;
+            }
+            for (offset, &value) in projection[1..=deg].iter().enumerate() {
+                let l = offset + 1;
+                assert!(
+                    value.abs() < 1e-12,
+                    "Lebedev N={n_pts} (deg={deg}) Legendre l={l} residual {value:.3e}"
+                );
+            }
+            assert!(
+                projection[deg + 1].abs() > 1e-4,
+                "Lebedev N={n_pts} (deg={deg}) Legendre l={} is unexpectedly exact ({:.3e})",
+                deg + 1,
+                projection[deg + 1]
+            );
+        }
     }
 
     // Verify spherical harmonic orthonormality on the default 590-point rule up to l = 6.

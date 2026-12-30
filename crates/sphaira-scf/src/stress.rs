@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use sphaira_comm::Comm;
 use sphaira_grid::{
-    AtomicXcQuadrature, PoissonSolver, compute_atomic_density_grid_forces,
+    PoissonSolver, compute_atomic_density_grid_forces,
     compute_atomic_xc_grid_term_forces_and_stress,
     compute_atomic_xc_quadrature_term_forces_and_stress, compute_basis_grid_forces,
     compute_gga_gradient_stress, compute_partial_core_grid_forces, compute_v_na_grid_forces,
@@ -276,7 +276,7 @@ impl Scf<'_> {
             rho.graph(),
             rho.partition(),
             &self.grid_tables,
-            AtomicXcQuadrature::default(),
+            self.atomic_xc_quadrature(),
         )?;
         let pair = compute_pair_energy_forces_and_stress(
             structure,

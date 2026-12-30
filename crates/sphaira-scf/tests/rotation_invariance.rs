@@ -331,6 +331,136 @@ fn skewed_diamond_lsda_full_rotation_invariance_known_gap() {
     }
 }
 
+/// Measurement helper for book#17: LSDA skew-diamond rotation deviation for every Lebedev order
+/// of the extended setting (grid 12x12x12, the cell of the known-gap test). Prints the per-term
+/// maxima over the three rotations and the base-energy change against the default 590.
+/// The three rotations understate the worst case at high order: over 32 rotations the worst
+/// `max abs ΔUtot` is about 9.6e-7 Ha at 2030, 5.0e-6 Ha at 974 and 7.9e-6 Ha at 770
+/// (against 1.6e-7, 3.4e-6 and 3.3e-6 Ha for the three rotations).
+#[test]
+#[ignore = "heavy; Lebedev-order measurement for book#17"]
+fn skewed_diamond_lsda_lebedev_order_table() {
+    let orders = [590usize, 770, 974, 1202, 1454, 1730, 2030];
+    let rots = rotations();
+    let grid = [12usize, 12, 12];
+    let mut default_base = None;
+    for &n in &orders {
+        let mut base = skewed_diamond(XcFunctional::LsdaPw92, grid);
+        base.params.n_lebedev = n;
+        let mut cases = vec![base.clone()];
+        cases.extend(rots.iter().map(|(_, r)| rotate_case(&base, r)));
+        let outputs = run_forces_and_stress(&cases);
+        let reference = &outputs[0];
+        let base_terms = energy_terms(&reference.energy);
+        if n == 590 {
+            default_base = Some((
+                reference.energy,
+                reference.xc_grid_energy,
+                reference.atomic_xc_correction(),
+            ));
+        }
+        let mut max_energy_terms = [0.0f64; 10];
+        let mut max_force_terms = [0.0f64; 9];
+        let mut max_stress_terms = [0.0f64; 14];
+        let mut max_df = 0.0f64;
+        let mut max_ds = 0.0f64;
+        for (i, (_, r)) in rots.iter().enumerate() {
+            let out = &outputs[i + 1];
+            for (j, ((_, value), (_, base_value))) in energy_terms(&out.energy)
+                .iter()
+                .zip(base_terms.iter())
+                .enumerate()
+            {
+                max_energy_terms[j] = max_energy_terms[j].max((value - base_value).abs());
+            }
+            let rt = transpose(r);
+            let force_back: Vec<[f64; 3]> = out
+                .forces
+                .total
+                .iter()
+                .map(|v| apply_rotation(&rt, *v))
+                .collect();
+            max_df = max_df.max(max_force_change(&force_back, &reference.forces.total));
+            let rotated_force_terms = force_terms_back(r, &out.forces);
+            for (k, ((_, term), (_, base_term))) in rotated_force_terms
+                .iter()
+                .zip(reference.forces.terms().iter())
+                .enumerate()
+            {
+                max_force_terms[k] = max_force_terms[k].max(max_force_change(term, base_term));
+            }
+            let mut stress_back = [[0.0; 3]; 3];
+            for a in 0..3 {
+                for b in 0..3 {
+                    let mut sum = 0.0;
+                    for k in 0..3 {
+                        for l in 0..3 {
+                            sum += rt[a][k] * out.stress.total[k][l] * rt[b][l];
+                        }
+                    }
+                    stress_back[a][b] = sum;
+                }
+            }
+            max_ds = max_ds.max(max_stress_change(&stress_back, &reference.stress.total));
+            let rotated_stress_terms = stress_terms_back(r, &out.stress);
+            for (k, ((_, term), (_, base_term))) in rotated_stress_terms
+                .iter()
+                .zip(reference.stress.terms().iter())
+                .enumerate()
+            {
+                max_stress_terms[k] = max_stress_terms[k].max(max_stress_change(term, base_term));
+            }
+        }
+        println!("=== N={n} grid {}x{}x{} ===", grid[0], grid[1], grid[2]);
+        for (j, (name, _)) in base_terms.iter().enumerate() {
+            println!(
+                "  energy {name:<5} max|rot diff| {:.6e}",
+                max_energy_terms[j]
+            );
+        }
+        println!("  max |dF| {max_df:.6e} max |dS| {max_ds:.6e}");
+        for (k, (name, _)) in reference.forces.terms().iter().enumerate() {
+            println!(
+                "  force  {name:<14} max|rot diff| {:.6e}",
+                max_force_terms[k]
+            );
+        }
+        for (k, (name, _)) in reference.stress.terms().iter().enumerate() {
+            println!(
+                "  stress {name:<18} max|rot diff| {:.6e}",
+                max_stress_terms[k]
+            );
+        }
+        if let Some((default_energy, default_grid, default_correction)) = default_base {
+            println!(
+                "  base Utot {:.12e} dUtot_vs_590 {:+.6e}",
+                reference.energy.total(),
+                reference.energy.total() - default_energy.total()
+            );
+            println!(
+                "  base Uxc0 {:.12e} dUxc0_vs_590 {:+.6e}",
+                reference.energy.u_xc0,
+                reference.energy.u_xc0 - default_energy.u_xc0
+            );
+            println!(
+                "  base Uxc1 {:.12e} dUxc1_vs_590 {:+.6e}",
+                reference.energy.u_xc1,
+                reference.energy.u_xc1 - default_energy.u_xc1
+            );
+            println!(
+                "  base E_xc_grid {:.12e} dE_xc_grid_vs_590 {:+.6e}",
+                reference.xc_grid_energy,
+                reference.xc_grid_energy - default_grid
+            );
+            println!(
+                "  base atomic_corr {:.12e} d_corr_vs_590 {:+.6e}",
+                reference.atomic_xc_correction(),
+                reference.atomic_xc_correction() - default_correction
+            );
+        }
+    }
+}
+
 /// Rotation gate for the default Voronoi-neighbour GGA gradient rule (book#18). The atom-centered
 /// XC terms of book#17 are excluded, as in the LSDA control.
 #[test]
