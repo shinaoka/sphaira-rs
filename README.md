@@ -85,6 +85,11 @@ and only `ζ < -1` becomes `-0.99`) is selected explicitly with `--zeta-clamp re
 (`ZetaClampRule::Reference` in the library) for comparison with the reference; the fixture tests select it.
 `LSDA-CA` is unchanged.
 
+The angular Lebedev grid of the atom-centered atomic-density XC correction (`scf.Num.Leb.Grid`,
+`grid-poisson-xc.md` §4.7) defaults to 590 points. The input accepts the reference orders 50, 110,
+194, 302, 434, 590 and the extended standard orders 770, 974, 1202, 1454, 1730 and 2030; any other
+value is an input error. The default stays at 590 for now.
+
 ### Forces
 
 After the SCF loop the CLI prints the total force on every atom in Hartree/bohr; `--forces terms` adds every term and
