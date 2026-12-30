@@ -287,7 +287,8 @@ Its comparison with the local solver is run with
 ## License
 
 `sphaira-rs` is licensed under either of [Apache License 2.0](LICENSE-APACHE) or [MIT license](LICENSE-MIT), at your
-option.
+option. Third-party notices, including the BSD-2-Clause and BSD-3-Clause licenses for the SciPy-derived Lebedev
+tables, are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 ### PAO and VPS data (`data/DFT_DATA19/`)
 
