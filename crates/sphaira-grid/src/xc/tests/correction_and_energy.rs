@@ -51,6 +51,23 @@ fn exact_sphere_even_monomial(a: usize, b: usize, c: usize) -> f64 {
     4.0 * PI * num_a * num_b * num_c / den
 }
 
+/// Compensated (Neumaier) sum: the larger Lebedev rules have enough positive weights that a naive
+/// `f64` sum drifts by more than the `1e-13` weight-sum tolerance.
+fn accurate_sum(values: impl IntoIterator<Item = f64>) -> f64 {
+    let mut sum = 0.0;
+    let mut compensation = 0.0;
+    for value in values {
+        let next = sum + value;
+        if sum.abs() >= value.abs() {
+            compensation += (sum - next) + value;
+        } else {
+            compensation += (value - next) + sum;
+        }
+        sum = next;
+    }
+    sum + compensation
+}
+
 #[test]
 fn lebedev_rules_are_exact_up_to_declared_algebraic_degree() {
     for &n_pts in SUPPORTED_LEBEDEV_ORDERS {
@@ -59,7 +76,7 @@ fn lebedev_rules_are_exact_up_to_declared_algebraic_degree() {
         assert!(!rule.is_empty());
 
         // Unit norm and positive weights summing to 4π.
-        let w_sum: f64 = rule.weights().iter().copied().sum();
+        let w_sum = accurate_sum(rule.weights().iter().copied());
         assert!(
             (w_sum - 4.0 * PI).abs() < 1e-13,
             "N={n_pts}: weight sum residual {:.3e}",

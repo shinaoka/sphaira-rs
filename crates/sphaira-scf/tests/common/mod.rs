@@ -10,7 +10,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use sphaira_atomdata::SpeciesData;
 use sphaira_comm::{Comm, SelfComm, SpeciesId};
-use sphaira_grid::{GgaGradientRule, OrbitalPrecision, XcFunctional, ZetaClampRule};
+use sphaira_grid::{
+    DEFAULT_LEBEDEV_POINTS, GgaGradientRule, OrbitalPrecision, XcFunctional, ZetaClampRule,
+};
 use sphaira_scf::{
     EnergyTerms, Forces, MixingMethod, MixingParams, Scf, ScfParams, ScfResult, SolverPath, Stress,
 };
@@ -51,6 +53,7 @@ fn params(ngrid: [usize; 3]) -> ScfParams {
         max_iterations: 100,
         criterion: 1e-13,
         vna_projector: true,
+        n_lebedev: DEFAULT_LEBEDEV_POINTS,
         vna_overlap_precision: VnaOverlapPrecision::F64,
         orbital_precision: OrbitalPrecision::F64,
         zeta_clamp: ZetaClampRule::default(),

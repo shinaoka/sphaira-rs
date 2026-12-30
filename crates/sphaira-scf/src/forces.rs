@@ -5,9 +5,9 @@ use std::sync::Arc;
 use sphaira_blocks::BlockMatrix;
 use sphaira_comm::{Comm, Spin};
 use sphaira_grid::{
-    AtomicXcQuadrature, RealField, compute_atomic_density_grid_forces,
-    compute_atomic_xc_grid_term_forces, compute_atomic_xc_quadrature_term_forces,
-    compute_basis_grid_forces, compute_partial_core_grid_forces, compute_v_na_grid_forces,
+    RealField, compute_atomic_density_grid_forces, compute_atomic_xc_grid_term_forces,
+    compute_atomic_xc_quadrature_term_forces, compute_basis_grid_forces,
+    compute_partial_core_grid_forces, compute_v_na_grid_forces,
 };
 use sphaira_twocenter::{
     compute_kinetic_forces, compute_pair_energy_forces, compute_pulay_forces, compute_vna_forces,
@@ -237,7 +237,7 @@ impl Scf<'_> {
             rho.graph(),
             rho.partition(),
             &self.grid_tables,
-            AtomicXcQuadrature::default(),
+            self.atomic_xc_quadrature(),
         )?;
         let pair = compute_pair_energy_forces(
             structure,

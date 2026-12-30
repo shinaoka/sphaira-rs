@@ -935,6 +935,7 @@ fn check_stress_finite_difference(name: &str) {
         max_iterations: 1000,
         criterion: 1e-13,
         vna_projector: input.vna_projector,
+        n_lebedev: input.n_lebedev,
         vna_overlap_precision: VnaOverlapPrecision::F64,
         orbital_precision: OrbitalPrecision::F64,
         zeta_clamp: ZetaClampRule::Reference,

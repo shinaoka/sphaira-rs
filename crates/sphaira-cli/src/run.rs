@@ -113,6 +113,7 @@ fn params(
         max_iterations: input.max_iterations,
         criterion: input.criterion,
         vna_projector: input.vna_projector,
+        n_lebedev: input.n_lebedev,
         vna_overlap_precision: VnaOverlapPrecision::F32,
         orbital_precision: precision,
         zeta_clamp,

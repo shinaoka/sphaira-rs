@@ -6,7 +6,9 @@ use std::path::Path;
 
 use sphaira_atomdata::SpeciesData;
 use sphaira_comm::{Comm, SelfComm, SimComm, SpeciesId};
-use sphaira_grid::{GgaGradientRule, OrbitalPrecision, XcFunctional, ZetaClampRule};
+use sphaira_grid::{
+    DEFAULT_LEBEDEV_POINTS, GgaGradientRule, OrbitalPrecision, XcFunctional, ZetaClampRule,
+};
 use sphaira_scf::{EnergyTerms, MixingMethod, MixingParams, Scf, ScfParams, SolverPath};
 use sphaira_structure::{KGridMethod, Structure};
 use sphaira_twocenter::VnaOverlapPrecision;
@@ -42,6 +44,7 @@ fn run<C: Comm>(comm: &C) -> (bool, Vec<EnergyTerms>, Vec<Vec<f64>>) {
         max_iterations: 20,
         criterion: 1e-9,
         vna_projector: true,
+        n_lebedev: DEFAULT_LEBEDEV_POINTS,
         vna_overlap_precision: VnaOverlapPrecision::F32,
         orbital_precision: OrbitalPrecision::F64,
         zeta_clamp: ZetaClampRule::default(),
@@ -148,6 +151,7 @@ fn lda_accepts_a_non_reduced_grid_basis_that_gga_rejects() {
         max_iterations: 1,
         criterion: 1e-9,
         vna_projector: true,
+        n_lebedev: DEFAULT_LEBEDEV_POINTS,
         vna_overlap_precision: VnaOverlapPrecision::F32,
         orbital_precision: OrbitalPrecision::F64,
         zeta_clamp: ZetaClampRule::default(),

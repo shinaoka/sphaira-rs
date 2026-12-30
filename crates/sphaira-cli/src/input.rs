@@ -9,7 +9,7 @@
 
 use std::collections::HashMap;
 
-use sphaira_grid::{PccOpenCore, XcFunctional};
+use sphaira_grid::{DEFAULT_LEBEDEV_POINTS, PccOpenCore, SUPPORTED_LEBEDEV_ORDERS, XcFunctional};
 use sphaira_scf::{MixingMethod, MixingParams, SolverPath};
 use sphaira_structure::KGridMethod;
 use sphaira_structure::units::BOHR_IN_ANGSTROM;
@@ -113,6 +113,8 @@ pub struct Input {
     pub charge: f64,
     /// `scf.ProExpn.VNA`.
     pub vna_projector: bool,
+    /// `scf.Num.Leb.Grid` (default [`DEFAULT_LEBEDEV_POINTS`], `590`).
+    pub n_lebedev: usize,
     /// `scf.stress.tensor` (default `false`).
     pub stress_tensor: bool,
     /// `scf.Mixing.*`.
@@ -151,6 +153,7 @@ const SCALARS: &[&str] = &[
     "scf.mixing.control.temp",
     "scf.criterion",
     "scf.proexpn.vna",
+    "scf.num.leb.grid",
     "scf.stress.tensor",
     "scf.system.charge",
     "md.type",
@@ -606,6 +609,28 @@ impl Input {
             return Err(InputError::Missing("Atoms.UnitVectors"));
         }
 
+        let n_lebedev = match raw.word("scf.num.leb.grid")? {
+            None => DEFAULT_LEBEDEV_POINTS,
+            Some(w) => {
+                let n: usize = w.parse().map_err(|_| {
+                    value_error(
+                        "scf.Num.Leb.Grid",
+                        format!(
+                            "cannot read `{w}`; supported sizes are {SUPPORTED_LEBEDEV_ORDERS:?}"
+                        ),
+                    )
+                })?;
+                if !SUPPORTED_LEBEDEV_ORDERS.contains(&n) {
+                    return Err(value_error(
+                        "scf.Num.Leb.Grid",
+                        format!(
+                            "unsupported Lebedev grid size {n}; supported sizes are {SUPPORTED_LEBEDEV_ORDERS:?}"
+                        ),
+                    ));
+                }
+                n
+            }
+        };
         let ngrid = raw.triple::<usize>("scf.ngrid")?.filter(|&n| n != [0; 3]);
         let grid_origin = raw.triple::<f64>("scf.fixed.grid")?;
         if grid_origin.is_some_and(|o| o.iter().any(|x| !x.is_finite())) {
@@ -631,6 +656,7 @@ impl Input {
             criterion: raw.parsed("scf.criterion", 1e-6)?,
             charge: raw.parsed("scf.system.charge", 0.0)?,
             vna_projector: raw.switch("scf.proexpn.vna", true)?,
+            n_lebedev,
             stress_tensor: raw.switch("scf.stress.tensor", false)?,
             mixing,
         })
