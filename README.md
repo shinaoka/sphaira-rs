@@ -265,8 +265,9 @@ stand-ins carried until the upstream routine is available:
 - `sphaira_atomdata::spherical_bessel_j` (`crates/sphaira-atomdata/src/bessel/mod.rs`) — waiting on
   [tensor4all/tenferro-sci-rs#13](https://github.com/tensor4all/tenferro-sci-rs/issues/13) (`spherical_jn`).
 - `sphaira_grid::LebedevRule` (`crates/sphaira-grid/src/xc/lebedev.rs`) — octahedral-orbit Lebedev angular quadrature
-  rules (`N = 50, 110, 194, 302, 434, 590`) for the atomic-density XC correction, waiting on upstream `lebedev_rule`
-  in `tenferro-sci-rs` ([tensor4all/tenferro-sci-rs#101](https://github.com/tensor4all/tenferro-sci-rs/issues/101)).
+  rules (`N = 50, 110, 194, 302, 434, 590, 770, 974, 1202, 1454, 1730, 2030`) for the atomic-density XC
+  correction, waiting on upstream `lebedev_rule` in `tenferro-sci-rs`
+  ([tensor4all/tenferro-sci-rs#101](https://github.com/tensor4all/tenferro-sci-rs/issues/101)).
 
 ## Grid partition and pencil-rs
 

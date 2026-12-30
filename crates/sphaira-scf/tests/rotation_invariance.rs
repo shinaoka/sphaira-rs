@@ -334,6 +334,9 @@ fn skewed_diamond_lsda_full_rotation_invariance_known_gap() {
 /// Measurement helper for book#17: LSDA skew-diamond rotation deviation for every Lebedev order
 /// of the extended setting (grid 12x12x12, the cell of the known-gap test). Prints the per-term
 /// maxima over the three rotations and the base-energy change against the default 590.
+/// The three rotations understate the worst case at high order: over 32 rotations the worst
+/// `max abs ΔUtot` is about 9.6e-7 Ha at 2030, 5.0e-6 Ha at 974 and 7.9e-6 Ha at 770
+/// (against 1.6e-7, 3.4e-6 and 3.3e-6 Ha for the three rotations).
 #[test]
 #[ignore = "heavy; Lebedev-order measurement for book#17"]
 fn skewed_diamond_lsda_lebedev_order_table() {
